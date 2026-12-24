@@ -2384,6 +2384,7 @@ impl Viewer {
         let window = |win: Win| match win {
             Win::Main => "main".to_owned(),
             Win::Pop(id) => format!("session {id}'s own window"),
+            Win::Adjutant => "Adjutant's window".to_owned(),
         };
         let said = |state: &State, machine: Option<&str>| match state {
             State::Ready(picture) if picture.text.is_some() => {
@@ -2661,6 +2662,7 @@ impl Workspace {
                 top_inset: self.top_inset,
             }),
             Win::Pop(id) => self.pops.canvas(id),
+            Win::Adjutant => None,
         }
     }
 
@@ -2704,6 +2706,7 @@ impl Workspace {
             match win {
                 Win::Main => main = true,
                 Win::Pop(id) => pops.touch(id),
+                Win::Adjutant => {}
             }
         }
         let written = self.viewer.written.drain(..);
@@ -2724,6 +2727,7 @@ impl Workspace {
         let id = match win {
             Win::Main => self.active,
             Win::Pop(id) => Some(id),
+            Win::Adjutant => None,
         };
         let slot = id.and_then(|id| self.slot(id));
         // (Or to one that may be a picture's: the frame sees to when it is
@@ -2799,6 +2803,7 @@ impl Workspace {
         let id = match win {
             Win::Main => self.active,
             Win::Pop(id) => Some(id),
+            Win::Adjutant => None,
         };
         let Self { viewer, slots, .. } = self;
         let Some(slot) = id.and_then(|id| slots.iter().find(|slot| slot.session.id == id)) else {
@@ -2892,6 +2897,7 @@ impl Workspace {
         match win {
             Win::Main => self.swallow = Some(key),
             Win::Pop(id) => self.pops.swallow(id, key),
+            Win::Adjutant => {}
         }
     }
 
@@ -2962,6 +2968,7 @@ impl Workspace {
         match win {
             Win::Main => self.mouse,
             Win::Pop(id) => self.pops.pointer(id).unwrap_or(Vec2::ZERO),
+            Win::Adjutant => Vec2::ZERO,
         }
     }
 
@@ -3020,6 +3027,7 @@ impl Workspace {
         let (id, corner) = match win {
             Win::Main => (self.active?, self.active_corner()?),
             Win::Pop(id) => (id, self.pops.term_corner(id)?),
+            Win::Adjutant => return None,
         };
         let slot = self.slot(id)?;
         let (col, row) = slot.session.text_cell(path)?;

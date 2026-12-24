@@ -40,6 +40,13 @@
 //! past of a session it joins), the screen is looked at for it. So it is of
 //! any, once something is typed that chooses in no list (`letters_come`).
 //!
+//! A prompt that is handed over from Adjutant (`Handed`) is a lot too, and waits as
+//! the others do, but more strictly: it is somebody else's words in part, and there is
+//! much of it. It is typed only while the box that prompts are typed in is seen, whole
+//! and at rest; only into a program that has pastes marked, and never as keys; and it
+//! waits for as long as the session is open. It goes in in pieces that Claude Code
+//! shows as they are, where it would fold up the whole.
+//!
 //! Nothing here ever presses Return. And to a program that has pastes
 //! marked nothing is sent but inside the marks: outside them a path is a
 //! row of keys, and a space chooses in a menu. A space before the path,
@@ -140,6 +147,8 @@ enum Doing {
     Picture(u64),
     /// Files are copied.
     Files,
+    /// A prompt is handed over.
+    Prompt,
 }
 
 /// What a lot has come to, and goes into the session as.
@@ -152,6 +161,83 @@ enum Ready {
     /// An empty paste, at which Claude Code looks at the clipboard itself:
     /// now or not at all, as later on something else is there.
     Empty,
+    /// A prompt from Adjutant.
+    Handed(Handed),
+}
+
+/// A prompt that is handed over, and how far it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Handed {
+    /// Which request it is for.
+    request: u64,
+    pieces: Vec<String>,
+    /// How many of them have been typed, and when the last was.
+    typed: usize,
+    last: Option<Instant>,
+    /// Since when the box has been seen, in a terminal of this size.
+    seen: Option<(Instant, Grid)>,
+}
+
+/// How long the box has to be there before anything is typed into it: what comes up as
+/// a program starts may give way to a question in the next moment.
+const BOX_SETTLES: Duration = Duration::from_millis(350);
+/// How long after one piece the next goes in. Claude Code takes pastes that come closer
+/// together for one, and folds that up.
+const PIECE_EVERY: Duration = Duration::from_millis(250);
+/// The most Claude Code shows of a paste as it is: past 800 characters, or three lines,
+/// there is only a word in the box that something was pasted, which cannot be changed
+/// there. (See "Paste large content" in its documentation.) And the most pieces: a
+/// longer prompt goes in as one.
+const PIECE_CHARS: usize = 780;
+const PIECE_BREAKS: usize = 2;
+const PIECES_MOST: usize = 24;
+/// How long after a prompt has been typed Return is not taken: it was meant for what
+/// had the keyboard before.
+const RETURN_AFTER: Duration = Duration::from_millis(300);
+
+/// A prompt in the pieces it is typed in. None begins or ends with a line break where
+/// that can be helped, so that none is lost at an edge.
+fn pieces(prompt: &str) -> Vec<String> {
+    // (A line of the prompt that looks like the box's own pointer would be taken for
+    // that between two pieces.)
+    let pointer = |line: &str| line.trim_start().starts_with(['>', '\u{276f}']);
+    let small = |text: &str| {
+        text.chars().count() <= PIECE_CHARS && text.matches('\n').count() <= PIECE_BREAKS
+    };
+    if small(prompt) || prompt.lines().any(pointer) {
+        return vec![prompt.to_owned()];
+    }
+    let mut out = Vec::new();
+    let mut rest = prompt;
+    while !small(rest) {
+        if out.len() + 1 >= PIECES_MOST {
+            return vec![prompt.to_owned()];
+        }
+        // As far as it may go,
+        let (mut most, mut breaks) = (0, 0);
+        for (count, (at, c)) in rest.char_indices().enumerate() {
+            breaks += usize::from(c == '\n');
+            if count >= PIECE_CHARS || breaks > PIECE_BREAKS {
+                break;
+            }
+            most = at + c.len_utf8();
+        }
+        // and there back to a place within a word: nothing that is trimmed is at the
+        // edge then.
+        let inside = |at: usize| {
+            let before = rest[..at].chars().next_back();
+            let after = rest[at..].chars().next();
+            before.is_some_and(char::is_alphanumeric) && after.is_some_and(char::is_alphanumeric)
+        };
+        let cut = (1..=most)
+            .rev()
+            .find(|at| rest.is_char_boundary(*at) && inside(*at));
+        let (piece, after) = rest.split_at(cut.unwrap_or(most));
+        out.push(piece.to_owned());
+        rest = after;
+    }
+    out.push(rest.to_owned());
+    out
 }
 
 /// What was dropped on a session or pasted into it at once.
@@ -361,6 +447,22 @@ impl Coming {
             (0, 0) => None,
             _ => Some(coming_note(pictures, files)),
         }
+    }
+
+    /// The prompt that is the first of them, if it is one.
+    fn handed(&mut self) -> Option<&mut Handed> {
+        match self.lots.first_mut()?.ready.as_mut()? {
+            (Ready::Handed(handed), _) => Some(handed),
+            _ => None,
+        }
+    }
+
+    /// The requests whose prompts are among them.
+    pub(super) fn prompts(&self) -> impl Iterator<Item = u64> {
+        self.lots.iter().filter_map(|lot| match &lot.ready {
+            Some((Ready::Handed(handed), _)) => Some(handed.request),
+            _ => None,
+        })
     }
 
     /// What has arrived and waits, in words; `there`: on another machine.
@@ -869,7 +971,18 @@ impl Workspace {
     pub(super) fn type_arrived(&mut self, id: SessionId) -> bool {
         let before = self.slot(id).and_then(|slot| slot.note.clone());
         let mut went = false;
-        while let Some(ready) = self.first_ready(id) {
+        loop {
+            match self.type_handed(id) {
+                Some(true) => {
+                    went = true;
+                    continue;
+                }
+                Some(false) => break,
+                None => {}
+            }
+            let Some(ready) = self.first_ready(id) else {
+                break;
+            };
             went = true;
             self.goes_in(id, ready);
         }
@@ -885,6 +998,147 @@ impl Workspace {
         went || slot.note != before
     }
 
+    // ---- a prompt that is handed over --------------------------------------
+
+    /// Have a prompt typed into a session, once that takes it, for this request of
+    /// Adjutant's; and then the paths of these files, copied to its machine first if it
+    /// is on another. Nothing of it is sent: Return is the user's.
+    pub(super) fn hand_in(
+        &mut self,
+        id: SessionId,
+        request: u64,
+        prompt: &str,
+        files: Vec<PathBuf>,
+    ) {
+        let mut pieces = pieces(prompt);
+        if !files.is_empty()
+            && let Some(last) = pieces.last_mut()
+        {
+            last.push_str("\n\n");
+        }
+        if let Some((lot, _)) = self.expect(id, Doing::Prompt) {
+            let handed = Handed {
+                request,
+                pieces,
+                typed: 0,
+                last: None,
+                seen: None,
+            };
+            self.lot_ready(lot, Ready::Handed(handed));
+        }
+        if !files.is_empty()
+            && let Some((lot, _)) = self.expect(id, Doing::Files)
+        {
+            self.dropped(lot, files);
+        }
+    }
+
+    /// See to a prompt that is the first of what waits for a session. None if there is
+    /// none; whether something of it was typed, and it is to be seen to again now; or
+    /// else it waits, and the session's label says what for.
+    fn type_handed(&mut self, id: SessionId) -> Option<bool> {
+        let guard_on = self.options.config.billing_guard;
+        let waker = self.waker.clone();
+        let now = Instant::now();
+        let slot = self.slot_mut(id)?;
+        slot.coming.handed()?;
+        if slot.exited || slot.missing {
+            // (What is left of a session takes nothing: see `first_ready`.)
+            return None;
+        }
+        let typed = slot.coming.handed()?.typed;
+        if let Some((why, left)) = keeps_out(slot, guard_on, typed) {
+            slot.coming.handed()?.seen = None;
+            slot.coming.waits = Some(format!("prompt waits {why}"));
+            if let Some(left) = left {
+                slot.coming.wake_after(left, &waker);
+            }
+            return Some(false);
+        }
+        slot.coming.waits = None;
+        let grid = slot.session.grid();
+        let handed = slot.coming.handed()?;
+        // The box is there. It has to stay for a moment, at the size it has: a program
+        // that starts or is resized draws it before it draws a question.
+        let since = match handed.seen {
+            Some((since, of)) if of == grid => since,
+            _ => {
+                handed.seen = Some((now, grid));
+                now
+            }
+        };
+        let settled = since + BOX_SETTLES;
+        let next = handed
+            .last
+            .map_or(settled, |last| settled.max(last + PIECE_EVERY));
+        if now < next {
+            slot.coming.wake_after(next - now, &waker);
+            return Some(false);
+        }
+        let piece = handed.pieces.get(handed.typed).cloned().unwrap_or_default();
+        self.handed_goes_in(id, piece, false);
+        Some(true)
+    }
+
+    /// Type a piece of the prompt that is the first of what waits; `rest`: it is all
+    /// that was left.
+    fn handed_goes_in(&mut self, id: SessionId, piece: String, rest: bool) {
+        if !self.put(id, Piece::Pasted(piece)) {
+            return;
+        }
+        let now = Instant::now();
+        let Some(slot) = self.slot_mut(id) else {
+            return;
+        };
+        let Some(handed) = slot.coming.handed() else {
+            return;
+        };
+        handed.typed += 1;
+        handed.last = Some(now);
+        if rest || handed.typed >= handed.pieces.len() {
+            let request = handed.request;
+            slot.coming.lots.remove(0);
+            slot.drafting = true;
+            slot.handed_at = Some(now);
+            self.prompt_typed(request);
+        }
+    }
+
+    /// A key is about to go into a session. While a prompt is being typed there the
+    /// rest of it goes in first, all at once, so that what is typed comes after it and
+    /// not into its middle. Return does not: whoever pressed it did not mean half a
+    /// prompt, nor one that has only just come. Returns whether the key is dropped.
+    pub(super) fn key_meets_prompt(&mut self, id: SessionId, input: &KeyInput) -> bool {
+        if !is_typing(input) {
+            return false;
+        }
+        let guard_on = self.options.config.billing_guard;
+        let sends = matches!(input.key, Key::Enter | Key::NumpadEnter)
+            || input.key == Key::M && input.mods.contains(Mods::CTRL);
+        let Some(slot) = self.slot_mut(id) else {
+            return false;
+        };
+        let Some(handed) = slot.coming.handed().filter(|handed| handed.typed > 0) else {
+            // (One that is held since before the prompt was there, to answer what was
+            // asked first, is not for it however long that is.)
+            let held = input.action == KeyAction::Repeat;
+            let lately = |at: Instant| held || at.elapsed() < RETURN_AFTER;
+            if !sends || slot.handed_at.is_some_and(lately) {
+                return sends;
+            }
+            slot.handed_at = None;
+            return false;
+        };
+        if sends {
+            return true;
+        }
+        let (typed, rest) = (handed.typed, handed.pieces[handed.typed..].concat());
+        if keeps_out(slot, guard_on, typed).is_none() {
+            self.handed_goes_in(id, rest, true);
+        }
+        false
+    }
+
     /// The first of a session's lots, taken from it, if it is there and
     /// the session takes it now. One that has waited long enough is let go.
     fn first_ready(&mut self, id: SessionId) -> Option<Ready> {
@@ -895,7 +1149,10 @@ impl Workspace {
         if slot.exited || slot.missing {
             // There is nothing to type it into, and will not be: no more
             // of it is read or sent.
-            slot.coming = Coming::default();
+            let lost = std::mem::take(&mut slot.coming);
+            for request in lost.prompts().collect::<Vec<_>>() {
+                self.prompt_lost(request, "the session ended");
+            }
             return None;
         }
         loop {
@@ -933,6 +1190,12 @@ impl Workspace {
         let guard_on = self.options.config.billing_guard;
         let choice = |c: char| c.is_numeric() || c.is_whitespace() || c.is_control();
         let letters = text.is_some_and(|text| !text.chars().all(choice));
+        // (There may be something in its box from now on, until a prompt is sent.)
+        if text.is_some_and(|text| text.chars().any(|c| !c.is_whitespace() && !c.is_control()))
+            && let Some(slot) = self.slot_mut(id)
+        {
+            slot.drafting = true;
+        }
         let Some(slot) = self.slot_mut(id).filter(|_| letters) else {
             return;
         };
@@ -954,6 +1217,8 @@ impl Workspace {
         let piece = match ready {
             Ready::Text(text) => Piece::Pasted(text),
             Ready::Empty => Piece::Empty(Instant::now()),
+            // (Typed by `type_handed`, a piece at a time.)
+            Ready::Handed(_) => return,
             Ready::Paths(_, paths) => {
                 let parted = slot.session.typed_up_to();
                 match (slot.session.marks_pastes(), slot.is_claude()) {
@@ -1001,6 +1266,43 @@ impl Workspace {
     }
 }
 
+/// Why nothing of a prompt is typed into a session now, in words after "prompt waits",
+/// and for how long at the most where that is known. `typed`: how many pieces of it
+/// are there already.
+fn keeps_out(slot: &Slot, guard_on: bool, typed: usize) -> Option<(String, Option<Duration>)> {
+    let stands = Stands::of(slot, guard_on);
+    let because = |why: &str| Some((why.to_owned(), None));
+    if let Some(barred) = stands.barred {
+        return because(match barred {
+            Barred::Restarting => "for the session to be started again",
+            Barred::Unlinked => "for the connection",
+            Barred::Billed => "until you let typing through",
+        });
+    }
+    if !stands.claude {
+        return because("while an editor has Claude's prompt");
+    }
+    if !stands.marks {
+        return because("for Claude to start");
+    }
+    match stands.asked {
+        Asked::Now => return because("for your answer"),
+        Asked::Closing(left) if !left.is_zero() => {
+            return Some(("for your answer".to_owned(), Some(left)));
+        }
+        _ => {}
+    }
+    match slot.session.prompt_box() {
+        None if slot.session.shown() == Shown::Choices => because("for your answer"),
+        None => because("for Claude's prompt box"),
+        // What the user has written there is not run together with it.
+        Some(text) if typed == 0 && slot.drafting && !text.is_empty() => {
+            because("for the box to be empty")
+        }
+        Some(_) => None,
+    }
+}
+
 /// Copy a lot's files to a machine, for as long as they are wanted.
 fn copy(job: Upload) {
     let wanted = || job.wanted.strong_count() > 0;
@@ -1039,6 +1341,44 @@ mod whole;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_goes_in_in_pieces_that_are_shown_as_they_are() {
+        let line = "Find where it is rounded and add a test";
+        let some = |lines: usize| vec![line; lines].join("\n");
+        for prompt in [
+            String::new(),
+            "One line.".to_owned(),
+            some(3),
+            some(4),
+            some(40),
+            "word ".repeat(1500).trim().to_owned(),
+            // Nothing in it is a place within a word.
+            "\u{1f600} ".repeat(2000).trim().to_owned(),
+            "a\n".repeat(20).trim().to_owned(),
+        ] {
+            let pieces = pieces(&prompt);
+            assert_eq!(pieces.concat(), prompt);
+            for piece in &pieces {
+                assert!(piece.chars().count() <= PIECE_CHARS, "{piece:?}");
+                assert!(piece.matches('\n').count() <= PIECE_BREAKS, "{piece:?}");
+            }
+            assert!(pieces.len() <= PIECES_MOST);
+        }
+        for prompt in [some(3), "One line.".to_owned()] {
+            assert_eq!(pieces(&prompt).len(), 1);
+        }
+        // Between two of them there is a word, never a space or a line break.
+        for pair in pieces(&some(40)).windows(2) {
+            assert!(pair[0].ends_with(char::is_alphanumeric));
+            assert!(pair[1].starts_with(char::is_alphanumeric));
+        }
+        // What would be too many, or look like the box itself, goes as one.
+        let long = "word ".repeat(4000);
+        assert_eq!(pieces(&long).as_slice(), std::slice::from_ref(&long));
+        let quotes = format!("{}\n  \u{276f} 1. Yes\n> and that", some(9));
+        assert_eq!(pieces(&quotes).as_slice(), std::slice::from_ref(&quotes));
+    }
 
     #[test]
     fn a_dropped_files_path_is_typed_as_one_word() {

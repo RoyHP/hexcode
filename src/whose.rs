@@ -133,6 +133,14 @@ fn terminal(pid: libc::pid_t) -> Terminal {
     }
 }
 
+/// When one of the user's own processes began, in seconds since the epoch: None if there
+/// is no such process.
+pub fn began(pid: libc::pid_t) -> Option<u64> {
+    // SAFETY: a record of numbers, for which nothing but zeros is one as well.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    (pid > 0 && ask(pid, libc::PROC_PIDTBSDINFO, &mut info)).then_some(info.pbi_start_tvsec)
+}
+
 /// Who started a process, whoever's it is: a window of Terminal's has one of the
 /// system's own among those above it (`login`).
 fn parent(pid: libc::pid_t) -> Option<libc::pid_t> {

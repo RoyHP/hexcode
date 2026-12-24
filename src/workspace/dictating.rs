@@ -539,6 +539,7 @@ impl Workspace {
                     self.pops.scale_of(id)?,
                 )
             }
+            Win::Adjutant => return None,
         };
         Some(([corner.x, corner.y, size.x, size.y], scale))
     }
@@ -805,6 +806,8 @@ impl Workspace {
         match win {
             Win::Main => self.dictation.news = true,
             Win::Pop(id) => self.pops.touch(id),
+            // (None is ever on there.)
+            Win::Adjutant => {}
         }
     }
 
@@ -1548,6 +1551,7 @@ impl Workspace {
                 let place = match on.win {
                     Win::Main => String::new(),
                     Win::Pop(_) => " in its own window".to_owned(),
+                    Win::Adjutant => " in Adjutant's window".to_owned(),
                 };
                 format!(
                     "{phase} session {}{place} settled={:?} open={:?} changed={:?} meter={}/{} names={}{}",

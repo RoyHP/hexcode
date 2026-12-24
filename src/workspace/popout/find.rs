@@ -501,6 +501,7 @@ impl Workspace {
         match win {
             Win::Main => self.find(text),
             Win::Pop(id) => self.pop_find(id, text),
+            Win::Adjutant => {}
         }
     }
 }

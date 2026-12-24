@@ -106,6 +106,7 @@ Keys:
   Cmd+F  find in the terminal    Cmd+G  next match (Shift: the other way)
   Cmd+E  find what is selected
   Cmd+M  machines: status and agent updates
+  Cmd+U  Adjutant's window: mail and tickets (once it is on in the settings)
   Cmd+B  the project's files, and what has changed in it
   Cmd+R  past conversations, by project, to resume one (Cmd+Return there
          resumes it with options chosen for it)
@@ -162,6 +163,13 @@ Testing (no window):
                        options:open[:ID] | options:set:NAME=VALUE,... |
                        options:go |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
+                       adjutant:open[:WxH[:SCALE]] | adjutant:close |
+                       adjutant:show | adjutant:made-up (made-up machines
+                       to choose from) | adjutant:press:BUTTON (as dump
+                       has it) | on:adjutant | shot:adjutant:FILE |
+                       window:adjutant:... (it is to be on in the config,
+                       and what it has is made up: HEXCODE_ADJUTANT=usual,
+                       nothing, unconnected or crowded) |
                        pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
                        pet:winter[:N|:longest|:KIND] (KIND: any, starting,
                        light, heavy, storm, easing, deep, evening, dark,

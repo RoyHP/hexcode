@@ -95,7 +95,7 @@ impl Workspace {
         }
         // The rest of a shortcut that moved the keyboard here from a
         // session's own window, or will move it to one, is nobody's.
-        if self.pops.held_drops(input) {
+        if self.pops.held_drops(input) || self.return_held(input) {
             return KeyOutcome::Handled;
         }
         // So is Cmd+W straight after it brought a session back from one;
@@ -199,6 +199,7 @@ impl Workspace {
                 Key::N => self.open_launcher(),
                 Key::P => self.open_prompts(),
                 Key::M => self.open_machines(),
+                Key::U => self.show_adjutant(),
                 Key::B => self.open_changes(),
                 Key::R => self.open_browser(None),
                 Key::I => self.open_session_options(),
@@ -287,6 +288,15 @@ impl Workspace {
             }
             return KeyOutcome::Handled;
         }
+        if self
+            .active
+            .is_some_and(|id| self.key_meets_prompt(id, input))
+        {
+            return KeyOutcome::Handled;
+        }
+        let Some(slot) = self.active_slot_mut() else {
+            return KeyOutcome::Handled;
+        };
         // Held back from a session billed per token, a key answers
         // nothing there. (A key held down, or pressed, is one the user
         // would expect to see arrive; one let go is not.) All but Escape

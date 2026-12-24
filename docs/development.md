@@ -2098,6 +2098,83 @@ no GPU). What cannot be tested without a person is the microphone itself:
 the question macOS asks, and listening through `AVAudioEngine`, with its
 changes.
 
+## Adjutant's window
+
+Adjutant (mail and tickets, and from there into a session) is in two halves
+with one small interface between them, `src/adjutant/model.rs`: the engine
+says what there is as a `View` and is told what the user did as `Command`s;
+the window shows the one and makes the others. `adjutant::start` is the one
+place where an engine is begun. While the switch in the settings is off
+nothing of it is: no thread, no tag, no key, no file.
+
+The window is laid out with no graphics in it (`window.rs` is what it is
+doing, `layout.rs` what that looks like: a `Page` of marks, words, places to
+click and fields), so that all it does is tested without one. A click is held
+against the page that was last drawn, never against one that has not been
+seen yet. `src/workspace/adjutant.rs` draws a page with what labels and
+panels are drawn with, and does what the window asks of the app. It is drawn
+when something on it changed, and not by the clock.
+
+Every key, click, paste, dropped file and composition names the window it
+came to (`popout::Win`), and one of them has the keyboard. What came to
+Adjutant's window goes into a field of it or nowhere. A key that is held while
+the keyboard goes from one window to the next (Return, after Cmd+Return) is
+nobody's until it is let go of.
+
+### A prompt on its way into a session
+
+A prompt is in part what a stranger wrote, so it is only ever typed, and as
+follows (`src/workspace/adjutant/handing.rs`, `src/workspace/drops.rs`):
+
+- It is made harmless first: no control characters, and no beginning that
+  Claude Code takes for a command (`!`, `/`, `#`, `&`, `@`).
+- It waits, for as long as the session is open, until the program has pastes
+  marked, asks nothing, and shows the box that prompts are typed in (a line
+  across over the pointer, and one under it), which has to stand still for a
+  third of a second in a terminal that keeps its size. Every piece is held to
+  that again.
+- It goes in as marked pastes of no more than 780 characters and two line
+  breaks, a quarter of a second apart: Claude Code folds up a longer one as
+  `[Pasted text #1]`, which cannot be changed there. One with a line that looks
+  like the box itself, or of more than 24 such pieces, goes in whole.
+- No Return is sent, and one that is pressed while it is half in, or just
+  after, is not passed on. Any other key has the rest go in first.
+
+A conversation is known by its machine and its id, never by its name. Before
+one is opened it is looked for among the sessions here; its machine is asked
+whether the folder and the conversation are there and whether anybody has it
+open; and when the answer is in, it is looked for here once more. One that is
+open elsewhere is not started: if the agent there keeps it for nobody yet it is
+taken in (`adopt`), and otherwise that is said. A machine that does not answer
+has nothing started on it.
+
+The agent has two commands for that, and neither writes anything:
+
+- `list-work SINCE`: the forty projects worked in last with a hundred
+  conversations of each, and which of them are open (`history::worked`).
+  Transcripts not written to since `SINCE` are not opened.
+- `look-up DIR ID`, both in hex: whether a folder is there, and a conversation
+  in it (`history::look_up`).
+
+Which conversations are open is what the agent's daemons say, and the notes
+that Claude Code keeps of its own running sessions (`~/.claude/sessions`). What is in
+those is not written down anywhere: a file there that is not understood says
+nothing.
+
+### How the session does
+
+The status of a linked session is the one its label has. The last that Claude
+said in a turn comes with the `Stop` hook (`last_assistant_message`), and is
+passed on only for a session that is linked: on this Mac while there is a file
+`last-<session>` beside the hooks' socket, and on another one while its daemon
+was told so. That is one more frame, `L` (`Frame::Last`), app to agent, one
+byte, said again on every connection. A daemon from before it skips it and
+sends nothing of the kind. No more than the last 4,000 characters are passed.
+
+After this Mac has slept, or while a machine is out of reach, a request says
+that its session is as it was when last heard of, until the machine has
+answered.
+
 ## How the system's text reaches a session
 
 The app's windows are winit's, and winit's view takes text from the
@@ -2375,11 +2452,14 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/pet.rs`, `src/workspace/sky.rs`, `src/workspace/presents.rs` | The pet; the falling snow and the sleigh; the presents it lets go |
 | `src/workspace/unwrapping.rs`, `src/workspace/collected.rs` | A present opened, or a cookie eaten; the card on which one had for the first time is filled in |
 | `src/workspace/describe.rs` | What `dump` says, and what else only tests ask for |
-| `src/adjutant.rs`, `src/adjutant/model.rs` | Adjutant: mail and tickets, and from there into a session; what its window and its engine say to each other |
+| `src/adjutant.rs`, `src/adjutant/model.rs` | Adjutant: mail and tickets, and from there into a session; what its window and its engine say to each other, and where the engine is started |
 | `src/adjutant/engine.rs`, `src/adjutant/engine/` | The engine's thread: what is due and under way, what Claude is asked and when (`think.rs`), what came of it (`hear.rs`), what the user does (`obey.rs`), the view and the files (`show.rs`) |
 | `src/adjutant/book.rs`, `src/adjutant/places.rs`, `src/adjutant/words.rs`, `src/adjutant/store.rs` | What is known and which section a request is in; where one is opened, on which machine and in which conversation; what two texts have in common; the files |
 | `src/adjutant/gmail.rs`, `src/adjutant/mail.rs`, `src/adjutant/clickup.rs`, `src/adjutant/net.rs`, `src/adjutant/keys.rs` | Gmail and signing in to it, reading a mail, ClickUp, what requests to both have in common (limits, pace, failures), and the Keychain |
 | `src/adjutant/asking.rs`, `src/adjutant/claude.rs`, `src/adjutant/money.rs` | What the models are asked, the calls and batches, and what they cost |
+| `src/adjutant/window.rs`, `src/adjutant/layout.rs`, `src/adjutant/page.rs` | Its window without any graphics: what it is doing and what its keys and clicks do, how it is laid out, and what a page of it is |
+| `src/adjutant/edit.rs`, `src/adjutant/text.rs`, `src/adjutant/colours.rs`, `src/adjutant/made_up.rs` | Its small editor; words cut and broken into lines, times and sums; its colours out of the theme's; what tests and pictures have in it |
+| `src/workspace/adjutant.rs`, `src/workspace/adjutant/` | That window among the others, and drawn; a request on its way to a session and back (`handing.rs`); what was worked on, asked of every machine (`macs.rs`) |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… (the app's own) and Emoji & Symbols and no keys |
 | `src/dictation.rs`, `src/dictation/engine.rs`, `src/dictation/helper.swift`, `build.rs` | The app's own dictation: the key, what is heard, the panel and its place; the helper that listens, run as a program apart; the helper itself, in Swift; and how it is built |
@@ -2407,7 +2487,9 @@ pointer, an `opened:` line for each link a click would have opened and an
 `opened file:` line with the command for each file's path, which comes a
 third of a second after the click (a second click in that time means the
 word is being selected)
-(offscreen, nothing is ever really opened), and for a session on
+(offscreen, nothing is ever really opened), what Adjutant's window says and
+the buttons in it (`adjutant:open`, `on:adjutant`, `adjutant:press:BUTTON` and
+`shot:adjutant:FILE` work it, with made-up mail and tickets), and for a session on
 another machine what its connection is doing (`link=connected`,
 `connecting` or `reconnecting`) and whether the sign of no connection is
 on it (`mark=lost` or `unreached`, with where it goes on the preview and on

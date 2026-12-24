@@ -1155,7 +1155,7 @@ fn start(flags: &Flags) -> Said {
 }
 
 /// The conversations that sessions here have open.
-fn open_here() -> Result<Vec<String>, Refusal> {
+pub(super) fn open_here() -> Result<Vec<String>, Refusal> {
     Ok(match state_folder(false)? {
         Some(state) => live(&state)
             .iter()

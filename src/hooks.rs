@@ -60,6 +60,8 @@ pub struct HookEvent {
     pub subagents: Option<Vec<String>>,
     /// Claude Code's own id for the conversation, for resuming it later.
     pub claude_session: Option<String>,
+    /// `Stop`, of a session that it is wanted of: the last that was said.
+    pub said: Option<String>,
     /// A status-line update rather than a hook event proper.
     pub status: Option<StatusInfo>,
 }
@@ -260,6 +262,11 @@ impl HookEvent {
             session,
             outside: payload.get(whose::OUTSIDE).and_then(Value::as_bool) == Some(true),
             claude_session: field("session_id"),
+            // (From another program, and perhaps another machine: no more of it is
+            // taken than would have been sent.)
+            said: field(protocol::LAST_SAID)
+                .filter(|_| name == "Stop")
+                .map(|said| protocol::clip_said(&said)),
             status,
             name,
             notification_type: field("notification_type"),
@@ -329,6 +336,23 @@ impl HookServer {
         self.events.try_recv().ok()
     }
 
+    /// Whether the last that a session says in a turn is wanted with word that the
+    /// turn has ended: its helper looks for a file that says so.
+    pub fn want_last(&self, session: SessionId, wanted: bool) {
+        let file = last_wanted(&self.socket, &session.to_string());
+        let done = if wanted {
+            fs::write(&file, b"")
+        } else {
+            match fs::remove_file(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                done => done,
+            }
+        };
+        if let Err(e) = done {
+            log::warn!("could not say what is wanted of a session: {e}");
+        }
+    }
+
     /// Write the settings file that makes a Claude session report to us,
     /// and return its path for `claude --settings`. `args` is what the
     /// session is started with: its status line is told what of that
@@ -361,6 +385,12 @@ impl Drop for HookServer {
     }
 }
 
+/// The file beside the socket that is there while the last words of a session are
+/// wanted.
+fn last_wanted(socket: &Path, session: &str) -> PathBuf {
+    socket.with_file_name(format!("last-{session}"))
+}
+
 /// Entry point for `hexcode hook <socket> <session>`: forward the hook JSON
 /// on stdin to the app. Never fails and never prints, because a hook's exit
 /// status and output can change what Claude does.
@@ -373,7 +403,8 @@ pub fn run_helper(socket: &Path, session: &str) {
     {
         return;
     }
-    let Some(body) = protocol::slim_hook_payload(&payload) else {
+    let last = last_wanted(socket, session).exists();
+    let Some(body) = protocol::slim_hook(&payload, last) else {
         return;
     };
     tell(socket, session, &body);
@@ -783,5 +814,38 @@ mod tests {
     fn quotes_paths_for_the_shell() {
         assert_eq!(sh_quote("/a b/c"), "'/a b/c'");
         assert_eq!(sh_quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn the_last_that_was_said_is_taken_from_the_end_of_a_turn_alone() {
+        let msg = |name: &str| {
+            format!(
+                "1\n{{\"hook_event_name\":\"{name}\",\"last_assistant_message\":\" Done.\\n\"}}"
+            )
+        };
+        let said = |name: &str| HookEvent::parse(msg(name).as_bytes()).unwrap().said;
+        assert_eq!(said("Stop").as_deref(), Some("Done."));
+        assert_eq!(said("SubagentStop"), None);
+        assert_eq!(said("Notification"), None);
+        // However much another machine sends.
+        let long = format!(
+            "1\n{{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"{}the end\"}}",
+            "é".repeat(50_000)
+        );
+        let said = HookEvent::parse(long.as_bytes()).unwrap().said.unwrap();
+        assert_eq!(said.chars().count(), protocol::LAST_SAID_MAX);
+        assert!(said.starts_with('…') && said.ends_with("the end"));
+    }
+
+    #[test]
+    fn whether_the_last_words_are_wanted_is_a_file_beside_the_socket() {
+        let dir = std::env::temp_dir().join(format!("hexcode-last-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("hooks.sock");
+        let file = last_wanted(&socket, "7");
+        assert_eq!(file, dir.join("last-7"));
+        assert!(!file.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

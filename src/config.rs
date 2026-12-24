@@ -365,6 +365,8 @@ pub enum Change {
     /// Whether what a session on another Mac copies is put on this Mac's
     /// clipboard.
     RemoteClipboard(bool),
+    /// Whether Adjutant is there.
+    Adjutant(bool),
     /// Whether a machine is signed in to this Mac's Claude plan.
     Plan { machine: String, same: bool },
     /// Whether the app's own dictation is there.
@@ -495,6 +497,9 @@ pub struct Config {
     /// Whether what a session on another Mac copies (its programs' `pbcopy`,
     /// or a terminal's own way of copying) is put on this Mac's clipboard.
     pub remote_clipboard: bool,
+    /// Whether Adjutant is there (`"adjutant": true`): mail and tickets in a
+    /// window of their own. It is not until it is switched on.
+    pub adjutant: bool,
     /// Whether all that is said to another Mac shares one ssh connection
     /// (see `remote::link`), or each session and errand has its own. Only
     /// in the file: there is nothing to choose while it works.
@@ -629,6 +634,7 @@ impl Default for Config {
             notify: true,
             billing_guard: true,
             remote_clipboard: true,
+            adjutant: false,
             share_connections: true,
             same_plan: Vec::new(),
             dictation: true,
@@ -750,6 +756,10 @@ impl Config {
                 .get("remote_clipboard")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.remote_clipboard),
+            adjutant: value
+                .get("adjutant")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.adjutant),
             share_connections: value
                 .get("share_connections")
                 .and_then(Value::as_bool)
@@ -930,6 +940,7 @@ impl Config {
             Change::Notify(on) => self.notify = *on,
             Change::BillingGuard(on) => self.billing_guard = *on,
             Change::RemoteClipboard(on) => self.remote_clipboard = *on,
+            Change::Adjutant(on) => self.adjutant = *on,
             Change::Dictation(on) => self.dictation = *on,
             Change::DictationLanguage(language) => self.dictation_language.clone_from(language),
             Change::DictationKey(key) => self.dictation_key = Some(key.clone()),
@@ -1104,6 +1115,10 @@ impl Config {
             }),
             Change::RemoteClipboard(on) => edit_document(path, |document, _| {
                 document["remote_clipboard"] = json!(on);
+                Ok(())
+            }),
+            Change::Adjutant(on) => edit_document(path, |document, _| {
+                document["adjutant"] = json!(on);
                 Ok(())
             }),
             Change::Dictation(on) => edit_document(path, |document, _| {
@@ -1944,6 +1959,15 @@ mod tests {
         assert!(!config.remote_clipboard && Config::from_json(&json!({})).remote_clipboard);
         assert!(Config::from_json(&json!({ "remote_clipboard": "off" })).remote_clipboard);
         assert!(Config::from_json(&json!({ "remote_clipboard": null })).remote_clipboard);
+        // Adjutant is not there unless it is switched on, and by nothing else.
+        for off in [
+            json!({}),
+            json!({ "adjutant": "yes" }),
+            json!({ "adjutant": 1 }),
+        ] {
+            assert!(!Config::from_json(&off).adjutant);
+        }
+        assert!(Config::from_json(&json!({ "adjutant": true })).adjutant);
         // One connection to another Mac is shared unless that is switched
         // off.
         let shares = |value| Config::from_json(&value).share_connections;

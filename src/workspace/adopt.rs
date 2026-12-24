@@ -244,6 +244,15 @@ impl Workspace {
         });
     }
 
+    /// Whether a machine is being asked, or is to be: what it has for this copy of the
+    /// app may still come.
+    pub(super) fn is_looking_at(&self, machine: &Machine) -> bool {
+        let of = &self.adopting;
+        [&of.asking, &of.again, &of.waiting]
+            .iter()
+            .any(|list| list.iter().any(|m| m.same_place(machine)))
+    }
+
     /// See to what has come in: word of sessions started, and machines'
     /// answers. Returns whether anything on screen changed.
     pub(super) fn tend_adopting(&mut self) -> bool {

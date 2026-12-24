@@ -88,6 +88,10 @@ pub(super) struct Slot {
     /// What was dropped on it or pasted into it and is on its way to its
     /// machine, or there and waiting to be typed (see `drops`).
     pub(super) coming: drops::Coming,
+    /// Something was typed into it since a prompt was last sent: its box may not be
+    /// empty. And when a prompt was last put there by Adjutant.
+    pub(super) drafting: bool,
+    pub(super) handed_at: Option<Instant>,
     pub(super) last_draw: Option<Instant>,
     pub(super) launch: Launch,
     /// Name shown under the preview, and its rendered form (rebuilt when

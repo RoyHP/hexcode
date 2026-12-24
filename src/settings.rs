@@ -184,6 +184,8 @@ enum Item {
     /// Whether what a session on another Mac copies is copied here: on
     /// or off.
     RemoteClipboard,
+    /// Whether Adjutant is there: on or off.
+    Adjutant,
     /// Whether the window is dressed up for Valentine's: on or off.
     Valentine,
     /// How it is: the next look, or with the arrows either way.
@@ -568,6 +570,7 @@ impl Settings {
             Change::BillingGuard(_)
             | Change::Notify(_)
             | Change::RemoteClipboard(_)
+            | Change::Adjutant(_)
             | Change::Dictation(_)
             | Change::DictationLanguage(_)
             | Change::DictationKey(_)
@@ -933,6 +936,10 @@ impl Settings {
             Item::RemoteClipboard => {
                 self.focus = item;
                 Action::Change(Change::RemoteClipboard(!self.config.remote_clipboard))
+            }
+            Item::Adjutant => {
+                self.focus = item;
+                Action::Change(Change::Adjutant(!self.config.adjutant))
             }
             Item::Valentine => {
                 self.focus = item;
@@ -1824,6 +1831,27 @@ impl Settings {
             dictating,
         );
 
+        // Adjutant is one switch: the rest of it is settled in its window.
+        c.row();
+        c.row();
+        let end = c.put(3, "Adjutant", DIM, 0);
+        c.put(
+            end + 2,
+            "mail and tickets in a window of their own, and from there into a session",
+            DIM,
+            cell_flags::ITALIC,
+        );
+        c.row();
+        self.switch(
+            &mut c,
+            right,
+            Item::Adjutant,
+            "Adjutant",
+            "⌘U opens it; Gmail, ClickUp and Claude are connected there",
+            self.config.adjutant,
+            true,
+        );
+
         // The seasons, a row to each, in the order they come in the year.
         c.row();
         c.row();
@@ -2503,10 +2531,10 @@ mod tests {
     #[test]
     fn the_seasons_take_no_more_room_than_the_winter_alone_did() {
         // That was a blank row, the heading, and one each for the theme, the
-        // lights and the hat, between the dictation's last row and the blank
-        // one above the file.
+        // lights and the hat, between Adjutant's row and the blank one above
+        // the file.
         let mut s = settings();
-        let (_, above) = where_is(&mut s, Item::DictationTidy);
+        let (_, above) = where_is(&mut s, Item::Adjutant);
         let (_, file) = where_is(&mut s, Item::EditFile);
         assert!(file - above - 2 <= 5, "{above} to {file}");
     }
@@ -2661,6 +2689,28 @@ mod tests {
         // Not while a form is open.
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::RemoteClipboard), Action::None);
+    }
+
+    #[test]
+    fn adjutant_is_off_until_it_is_switched_on_with_its_one_row() {
+        let mut s = settings();
+        assert!(!s.config.adjutant);
+        for on in [true, false] {
+            s.focus = Item::Adjutant;
+            assert_eq!(enter(&mut s), Action::Change(Change::Adjutant(on)));
+            assert_eq!((s.config.adjutant, s.focus), (on, Item::Adjutant));
+        }
+        let (col, row) = where_is(&mut s, Item::Adjutant);
+        let line = text_of(&s.frame());
+        let line = line.lines().nth(usize::from(row)).unwrap();
+        assert!(line.contains("\u{2318}U opens it") && line.trim_end().ends_with("off"));
+        let clicked = s.click(col, row);
+        assert_eq!(
+            made(&mut s, clicked),
+            Action::Change(Change::Adjutant(true))
+        );
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::Adjutant), Action::None);
     }
 
     #[test]

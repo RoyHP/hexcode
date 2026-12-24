@@ -44,6 +44,8 @@ const TITLEBAR_POINTS: f32 = 28.0;
 const FIRST_SIZE: (f64, f64) = (1500.0, 950.0);
 /// The file, beside the session list, remembering where the window was.
 const WINDOW_FILE: &str = "window.json";
+/// And the one remembering where Adjutant's was.
+const ADJUTANT_FILE: &str = "adjutant-window.json";
 /// A window being dragged or resized is written down this often at most.
 const PLACE_SAVE_EVERY: Duration = Duration::from_secs(1);
 
@@ -97,6 +99,14 @@ fn try_again(deadline: &mut Option<Instant>, retry: &mut Option<Duration>) {
     *deadline = Some(deadline.map_or(at, |due| due.min(at)));
 }
 
+/// Where Adjutant's window is, and what its file says of that.
+#[derive(Default)]
+struct Kept {
+    place: Option<WindowPlace>,
+    saved: Option<WindowPlace>,
+    written: Option<Instant>,
+}
+
 struct State {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -132,6 +142,7 @@ struct State {
     place_settled: bool,
     place_saved: Option<WindowPlace>,
     place_written: Instant,
+    adjutant: Kept,
     /// Where the system was last told its windows for typing go in the
     /// window (see `Typing`).
     typing: Typing,
@@ -450,12 +461,17 @@ impl App {
             place_settled: false,
             place_saved: remembered,
             place_written: Instant::now(),
+            adjutant: Kept::default(),
             typing: Typing::default(),
         })
     }
 
     fn window_file(&self) -> Option<std::path::PathBuf> {
         Some(self.options.state_dir.as_ref()?.join(WINDOW_FILE))
+    }
+
+    fn adjutant_file(&self) -> Option<std::path::PathBuf> {
+        Some(self.options.state_dir.as_ref()?.join(ADJUTANT_FILE))
     }
 
     /// Something to call, from any thread, to have the app look at what
@@ -854,6 +870,134 @@ impl State {
         Ok(())
     }
 
+    /// Make Adjutant's window: where it was and as large, if that still makes sense
+    /// on the screens there are. `quiet`: the keyboard stays where it is.
+    fn open_adjutant(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        file: Option<&std::path::Path>,
+        quiet: bool,
+    ) -> Result<()> {
+        if self.pops.get(Win::Adjutant).is_some() {
+            return Ok(());
+        }
+        let saved = file.and_then(WindowPlace::load);
+        let place = saved.map(|place| place.fitted(&screens(event_loop)));
+        let (width, height) = place.map_or(popout::ADJUTANT_FIRST, |p| (p.width, p.height));
+        let attributes = Window::default_attributes()
+            .with_visible(quiet)
+            .with_active(!quiet)
+            .with_title("Adjutant")
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
+            .with_title_hidden(true)
+            .with_option_as_alt(self.option_as_alt)
+            .with_inner_size(LogicalSize::new(width, height))
+            .with_min_inner_size(LogicalSize::new(
+                popout::ADJUTANT_LEAST.0,
+                popout::ADJUTANT_LEAST.1,
+            ))
+            .with_maximized(place.is_some_and(|p| p.zoomed));
+        let attributes = match place.and_then(|p| p.at) {
+            Some((x, y)) => attributes.with_position(LogicalPosition::new(x, y)),
+            None => attributes,
+        };
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .context("create window")?,
+        );
+        window.set_ime_allowed(true);
+        let surface = self
+            .instance
+            .create_surface(window.clone())
+            .context("create surface")?;
+        let gpu = self.workspace.gpu();
+        let caps = surface.get_capabilities(&gpu.adapter);
+        if !caps.formats.contains(&self.config.format) {
+            return Err(anyhow!("no suitable surface format"));
+        }
+        let size = window.inner_size();
+        let mut config = self.config.clone();
+        config.width = size.width.max(1);
+        config.height = size.height.max(1);
+        surface.configure(&gpu.device, &config);
+        let scale = window.scale_factor() as f32;
+        let opened = self.workspace.open_adjutant(
+            (config.width, config.height),
+            scale,
+            (TITLEBAR_POINTS * scale).round(),
+        )?;
+        if !opened {
+            return Ok(());
+        }
+        let mut pop = PopWindow {
+            window,
+            surface,
+            config,
+            mods: Mods::empty(),
+            deadline: None,
+            retry: None,
+            hand: false,
+            dropped: Vec::new(),
+            title: "Adjutant".to_owned(),
+            full: false,
+            typing: Typing::default(),
+        };
+        // (As a session's own: drawn before it is shown, where it can be.)
+        if let Err(e) = pop.redraw(&mut self.workspace, Win::Adjutant) {
+            self.workspace.close_adjutant();
+            return Err(e);
+        }
+        if !quiet {
+            pop.window.set_visible(true);
+        }
+        self.workspace
+            .set_focused_in(Win::Adjutant, pop.window.has_focus());
+        pop.window.request_redraw();
+        self.window.request_redraw();
+        self.adjutant = Kept {
+            place: None,
+            saved,
+            written: None,
+        };
+        self.pops.insert(pop.window.id(), Win::Adjutant, pop);
+        Ok(())
+    }
+
+    /// Note where Adjutant's window is, and write it down: at most once a second
+    /// while it is being dragged about, and at once when `now`. (As the main
+    /// window's: see `note_place` and `keep_place`.)
+    fn keep_adjutant(&mut self, file: Option<&std::path::Path>, moved: bool, now: bool) {
+        let Some(window) = self.pops.get(Win::Adjutant).map(|pop| pop.window.clone()) else {
+            return;
+        };
+        let kept = &mut self.adjutant;
+        if moved && window.fullscreen().is_none() {
+            if window.is_maximized() {
+                if let Some(place) = &mut kept.place {
+                    place.zoomed = true;
+                }
+            } else if let Some(place) = place_of(&window) {
+                kept.place = Some(place);
+            }
+        }
+        let (Some(place), Some(file)) = (kept.place, file) else {
+            return;
+        };
+        let lately = kept
+            .written
+            .is_some_and(|at| at.elapsed() < PLACE_SAVE_EVERY);
+        if kept.saved == Some(place) || !self.workspace.remembers() || (lately && !now) {
+            return;
+        }
+        kept.written = Some(Instant::now());
+        match place.save(file) {
+            Ok(()) => kept.saved = Some(place),
+            Err(e) => log::warn!("could not save where Adjutant's window is: {e:#}"),
+        }
+    }
+
     /// Something happened in a session's own window.
     fn pop_event(
         &mut self,
@@ -871,6 +1015,7 @@ impl State {
                 Closing::Back(session) => {
                     self.workspace.pop_in(session);
                 }
+                Closing::Adjutant => self.workspace.close_adjutant(),
                 Closing::Quit => event_loop.exit(),
             },
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -957,7 +1102,7 @@ impl State {
     /// the ones the workspace asks for, have drawn again those that show
     /// something new, and keep their titles and pointers as they should
     /// be.
-    fn serve_windows(&mut self, event_loop: &ActiveEventLoop) {
+    fn serve_windows(&mut self, event_loop: &ActiveEventLoop, adjutant: Option<&std::path::Path>) {
         for (win, pop) in self.pops.iter_mut() {
             if !pop.dropped.is_empty() {
                 let paths = std::mem::take(&mut pop.dropped);
@@ -972,6 +1117,15 @@ impl State {
                     if let Err(e) = self.open_pop(event_loop, session) {
                         log::error!("could not open a window for a session: {e:#}");
                     }
+                }
+                Order::OpenAdjutant { quiet } => {
+                    if let Err(e) = self.open_adjutant(event_loop, adjutant, quiet) {
+                        log::error!("could not open Adjutant's window: {e:#}");
+                    }
+                }
+                Order::CloseAdjutant => {
+                    self.keep_adjutant(adjutant, false, true);
+                    drop(self.pops.remove(Win::Adjutant));
                 }
                 // (The window goes with what is kept for it.)
                 Order::Close(session) => drop(self.pops.remove(Win::Pop(session))),
@@ -991,8 +1145,8 @@ impl State {
             }
         }
         for (win, pop) in self.pops.iter_mut() {
-            let Win::Pop(session) = win else { continue };
-            if let Some(title) = self.workspace.session_title(session)
+            if let Win::Pop(session) = win
+                && let Some(title) = self.workspace.session_title(session)
                 && title != pop.title
             {
                 pop.window.set_title(&title);
@@ -1352,9 +1506,11 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let file = self.window_file();
+        let adjutant = self.adjutant_file();
         let Some(state) = &mut self.state else { return };
         let Some(win) = state.win_of(id) else { return };
         let mut result = Ok(());
+        let moved = matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_));
         match event {
             // What happens in a session's own window is seen to apart;
             // what follows any event follows it too.
@@ -1362,10 +1518,16 @@ impl ApplicationHandler<UserEvent> for App {
             // its session goes back to the main one.)
             event if win != Win::Main => {
                 if let Err(e) = state.pop_event(event_loop, win, event) {
-                    log::error!("a session's own window failed: {e:#}");
-                    if let Win::Pop(session) = win {
-                        state.workspace.pop_in(session);
+                    log::error!("a window of its own failed: {e:#}");
+                    match win {
+                        Win::Pop(session) => {
+                            state.workspace.pop_in(session);
+                        }
+                        _ => state.workspace.close_adjutant(),
                     }
+                }
+                if win == Win::Adjutant {
+                    state.keep_adjutant(adjutant.as_deref(), moved, false);
                 }
             }
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -1516,8 +1678,10 @@ impl ApplicationHandler<UserEvent> for App {
         // the rest end with the workspace, which also removes the hook
         // socket and settings files.
         let file = self.window_file();
+        let adjutant = self.adjutant_file();
         if let Some(state) = &mut self.state {
             state.keep_place(file.as_deref(), true);
+            state.keep_adjutant(adjutant.as_deref(), false, true);
             state.workspace.shutdown();
             // No count is left on the Dock icon of an app that is not
             // running, nor notices of sessions it no longer shows.
@@ -1540,8 +1704,9 @@ impl ApplicationHandler<UserEvent> for App {
             state.workspace.drop_files(at, paths);
             state.window.request_redraw();
         }
+        let adjutant = self.adjutant_file();
         if let Some(state) = &mut self.state {
-            state.serve_windows(event_loop);
+            state.serve_windows(event_loop, adjutant.as_deref());
             // (The Edit menu's item is named for what it would do.)
             menu::dictating(state.workspace.dictating());
         }

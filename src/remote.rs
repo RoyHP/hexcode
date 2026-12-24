@@ -251,6 +251,8 @@ fn unheard(asked: Option<Instant>, now: Instant) -> bool {
 enum Message {
     Input(Vec<u8>),
     Resize(Size),
+    /// Whether the last words of each turn are wanted (see `Frame::Last`).
+    Last(bool),
     /// A request to end the session has been made (see `Shared::stop`):
     /// it is to be said to the agent, which is then stayed with to hear
     /// that the session has ended.
@@ -1336,6 +1338,74 @@ pub fn list_conversations(
         .ok_or_else(|| anyhow!("unexpected reply from {host}"))
 }
 
+/// Ask a machine's agent something that is not worth installing one for, or asking
+/// for a password: over the machine's connection if there is one, and given up after
+/// `limit`. None if there is no agent there, or one from before it could be asked.
+fn ask_agent(
+    ssh: &Path,
+    host: &str,
+    arguments: &str,
+    limit: Duration,
+    most: u64,
+) -> Result<Option<Vec<u8>>> {
+    let version = local_agent()?.version.clone();
+    if !protocol::session_id_ok(&version) {
+        bail!("not a name to ask a machine by");
+    }
+    let script = format!(
+        "d=\"$HOME/.local/share/hexcode\"; f=\"$d/hexcode-agent-{version}\"; \
+         [ -x \"$f\" ] || f=\"$d/hexcode-agent\"; [ -x \"$f\" ] || exit 0; \
+         exec \"$f\" {arguments}"
+    );
+    let output = errand(ssh, host, &script, &[], limit, most)?;
+    match output.status.code() {
+        Some(0) if output.stdout.len() as u64 >= most => {
+            bail!("{host} said more than an answer can be")
+        }
+        Some(0) => {
+            let said = last_line(&output.stdout);
+            Ok((!said.is_empty()).then(|| said.to_vec()))
+        }
+        // The agent there does not know the question.
+        Some(2) => Ok(None),
+        code => bail!(
+            "{}",
+            explain(
+                &String::from_utf8_lossy(&output.stderr),
+                host,
+                code == Some(255)
+            )
+        ),
+    }
+}
+
+/// How long a machine is given to say what was worked on there, and how much of it is
+/// read.
+const WORKED_DEADLINE: Duration = Duration::from_secs(30);
+const WORKED_MOST: u64 = 8 << 20;
+
+/// Ask a machine what was worked on there (see `history::worked`): with the time by
+/// its own clock, which the next asking goes on from. None if it cannot say.
+pub fn worked(ssh: &Path, host: &str, since: u64) -> Result<Option<(u64, Vec<history::Worked>)>> {
+    let asked = format!("list-work {since}");
+    let said = ask_agent(ssh, host, &asked, WORKED_DEADLINE, WORKED_MOST)?;
+    Ok(said.and_then(|said| history::worked_from_json(&said)))
+}
+
+/// Ask a machine whether a folder is there, and a conversation in it. None if it can
+/// be reached and cannot say.
+pub fn look_up(
+    ssh: &Path,
+    host: &str,
+    dir: &str,
+    id: Option<&str>,
+) -> Result<Option<history::LookedUp>> {
+    let hex = |text: &str| protocol::to_hex(text.as_bytes());
+    let asked = format!("look-up {} {}", hex(dir), hex(id.unwrap_or("")));
+    let said = ask_agent(ssh, host, &asked, ADOPT_DEADLINE, ADOPT_MOST)?;
+    Ok(said.and_then(|said| history::LookedUp::from_json(&said)))
+}
+
 /// How long a machine is given to say which sessions were started on it,
 /// from the moment ssh is run. (Of that, ssh itself gives a machine that
 /// does not answer eight seconds.)
@@ -1777,6 +1847,7 @@ impl RemoteLink {
                 started: false,
                 joined: None,
                 ended: false,
+                last: None,
                 fetches: fetch::Fetches::default(),
                 waits: 0,
                 again: 0,
@@ -1918,6 +1989,12 @@ impl RemoteLink {
         let _ = self.messages.send(Message::Resize(size));
     }
 
+    /// Whether the last that the session says in each turn is wanted with word that
+    /// the turn has ended.
+    pub fn want_last(&self, wanted: bool) {
+        let _ = self.messages.send(Message::Last(wanted));
+    }
+
     /// Fetch a picture from the session's machine, over the connection
     /// the session has. Whoever asks is told how it went, whatever
     /// happens (see `fetch::Reply`): at once, while there is no
@@ -2025,6 +2102,8 @@ struct Worker {
     spawn: bool,
     /// The remote session is known to be over.
     ended: bool,
+    /// Whether the last words of its turns are wanted, once that has been said.
+    last: Option<bool>,
     /// Pictures being fetched from the session's machine.
     fetches: fetch::Fetches,
     /// The number of the last wait with no connection there was.
@@ -2280,6 +2359,7 @@ impl Worker {
             match inbox.recv_timeout(left) {
                 Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => return Pause::Closed,
                 Ok(Message::Resize(size)) => self.spec.size = size,
+                Ok(Message::Last(wanted)) => self.last = Some(wanted),
                 // (No picture is fetched over a connection there is
                 // not: whoever asked is told so at once.)
                 Ok(Message::Picture(ask)) => {
@@ -2443,6 +2523,10 @@ impl Worker {
             let _ = outgoing.send(Frame::Go(go));
             paced
         });
+        // (Said anew on each connection: nothing says that it was heard on the last.)
+        if let Some(wanted) = self.last {
+            let _ = outgoing.send(Frame::Last(wanted));
+        }
         let began = Instant::now();
         let mut agent_said = false;
         // When the agent was asked to end the session on this connection,
@@ -2538,6 +2622,10 @@ impl Worker {
                 Message::Resize(size) => {
                     self.spec.size = size;
                     let _ = outgoing.send(Frame::Resize(size));
+                }
+                Message::Last(wanted) => {
+                    self.last = Some(wanted);
+                    let _ = outgoing.send(Frame::Last(wanted));
                 }
                 // Only of an agent that has said it can be asked: one
                 // from before would say nothing, and nothing is sent it.
@@ -2928,6 +3016,7 @@ mod tests {
             token: 1,
             spawn: true,
             ended: false,
+            last: None,
             fetches: fetch::Fetches::default(),
             waits: 0,
             again: 0,

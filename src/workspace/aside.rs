@@ -142,6 +142,7 @@ impl Workspace {
             Win::Main if self.panel_open() || self.over_stack() => None,
             Win::Main => (self.active).filter(|_| self.active_point(self.mouse, false).is_some()),
             Win::Pop(id) => Some(id).filter(|id| self.pop_on_terminal(*id)),
+            Win::Adjutant => None,
         };
         let guard_on = self.options.config.billing_guard;
         on.and_then(|id| self.slot(id))
@@ -165,6 +166,7 @@ impl Workspace {
         match win {
             Win::Main => self.layout.grid.cell_h as f32,
             Win::Pop(id) => self.pop_line(id),
+            Win::Adjutant => self.adjutant_line(),
         }
     }
 
@@ -193,6 +195,8 @@ impl Workspace {
                 }
             }
             Win::Pop(id) => self.pop_aside(id, pixels, line),
+            // (Nothing there goes sideways.)
+            Win::Adjutant => {}
         }
     }
 }

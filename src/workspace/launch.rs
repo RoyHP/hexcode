@@ -418,6 +418,8 @@ impl Workspace {
             guard_button,
             note: None,
             coming: drops::Coming::default(),
+            drafting: false,
+            handed_at: None,
             last_draw: None,
             name: session_name(&launch),
             label: None,
@@ -644,7 +646,7 @@ impl Workspace {
         id: String,
         title: String,
         args: Vec<String>,
-    ) -> Result<()> {
+    ) -> Result<SessionId> {
         let args = state::resuming(args, &id);
         let launch = match machine {
             Some(machine) => Launch::Remote {
@@ -685,7 +687,7 @@ impl Workspace {
             second: false,
             restart: None,
         };
-        self.spawn_as(launch, Some(&saved)).map(drop)
+        self.spawn_as(launch, Some(&saved))
     }
 }
 

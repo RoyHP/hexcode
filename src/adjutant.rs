@@ -15,11 +15,13 @@
 //! [`Command`]s. What is read in mail and tickets was written by strangers: it is
 //! shown and asked about, never obeyed, and nothing that comes of it is sent or run
 //! without the user.
-#![allow(dead_code)] // Until both halves are here.
 
-use std::sync::{
-    Arc, Mutex, PoisonError,
-    mpsc::{Receiver, Sender, channel},
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{Receiver, Sender, channel},
+    },
 };
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -28,22 +30,27 @@ mod asking;
 mod book;
 mod claude;
 mod clickup;
+pub mod colours;
+pub mod edit;
 mod engine;
 mod gmail;
 mod keys;
+pub mod layout;
+pub mod made_up;
 mod mail;
 pub mod model;
 mod money;
 mod net;
+pub mod page;
 mod places;
 #[cfg(test)]
 mod standin;
 mod store;
+pub mod text;
 mod when;
+pub mod window;
 mod words;
 
-#[allow(unused_imports)] // Until the window is here.
-pub use engine::{Kept, start};
 pub use model::*;
 
 /// The window's end of the engine.
@@ -80,6 +87,20 @@ pub fn pair(wake: Arc<dyn Fn() + Send + Sync>) -> (Adjutant, Desk) {
         wake,
     };
     (window, desk)
+}
+
+/// The one place an engine is started from. It keeps what it learns under `state`, the
+/// folder the app keeps its own in; `made_up` is one with nothing behind it, for tests
+/// and pictures, and so is what there is where nothing is kept.
+pub fn start(
+    made_up: Option<made_up::Scene>,
+    state: Option<&Path>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Adjutant {
+    match (made_up, state) {
+        (None, Some(state)) => engine::start(engine::Kept::theirs(state), wake),
+        (scene, _) => made_up::start(scene.unwrap_or(made_up::Scene::Unconnected), wake),
+    }
 }
 
 impl Adjutant {

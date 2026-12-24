@@ -1,0 +1,1360 @@
+//! Adjutant's window among the others, and requests on their way to sessions and back:
+//! with a stand-in for Claude Code that shows what it is told to and writes down what
+//! it is sent, on this Mac and on a machine that is a folder.
+
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
+
+use super::*;
+use crate::{
+    adjutant::{
+        Linked, RequestId, SessionState, Target, made_up,
+        page::Field,
+        window::{Front as Up, Why},
+    },
+    clipboard::Made,
+    history::{LookedUp, Talked},
+    workspace::dictating::tests::{Alone, workspace},
+};
+
+/// (What takes this long does not come.)
+const LONG: Duration = Duration::from_secs(120);
+const MARKS: &str = "\x1b[?2004h";
+const LINE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+const ID: &str = "5ec00000-0000-4000-8000-00000000000a";
+
+/// Claude Code's box with this in it, as it draws it.
+fn boxed(text: &str) -> String {
+    format!(
+        "\x1b[2J\x1b[HClaude Code\r\n{LINE}\r\n\u{276f} {}\r\n{LINE}\r\n  ? for shortcuts",
+        text.replace('\n', "\r\n  ")
+    )
+}
+
+fn trust() -> String {
+    format!(
+        "\x1b[2J\x1b[H{LINE}\r\nDo you trust the files in this folder?\r\n\r\n\u{276f} 1. Yes, \
+         proceed\r\n  2. No, exit\r\n"
+    )
+}
+
+fn program(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A folder of the test's own, with a stand-in for Claude Code and one for ssh in it.
+struct Place_ {
+    dir: PathBuf,
+}
+
+impl Drop for Place_ {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Place_ {
+    fn new(name: &str) -> Self {
+        // (Sockets are made in it: its path is to be short.)
+        let dir = PathBuf::from("/tmp").join(format!("hexcode-adj-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("shop")).unwrap();
+        // It says what is put in `say` in the folder it runs in, writes down what it is
+        // sent in `typed`, and ends when there is a file `end`.
+        program(
+            &dir.join("claude"),
+            r#"#!/usr/bin/perl
+use strict; use warnings; use IO::Select;
+system 'stty raw -echo'; binmode STDOUT;
+open my $args, '>>', 'args' or die; print $args join(' ', @ARGV), "\n"; close $args;
+my $in = IO::Select->new(\*STDIN);
+while (1) {
+    if (-e 'say' && rename 'say', "said.$$") {
+        open my $said, '<:raw', "said.$$" or die; local $/; syswrite STDOUT, <$said>;
+    }
+    if (-e 'end') { unlink 'end'; exit 0 }
+    next if !$in->can_read(0.01);
+    sysread(STDIN, my $some, 65536) or exit 0;
+    open my $typed, '>>:raw', 'typed' or die; syswrite $typed, $some;
+}
+"#,
+        );
+        Self { dir }
+    }
+
+    fn shop(&self) -> PathBuf {
+        self.dir.join("shop")
+    }
+
+    fn say(&self, text: &str) {
+        let shop = self.shop();
+        fs::write(shop.join("new"), text).unwrap();
+        fs::rename(shop.join("new"), shop.join("say")).unwrap();
+    }
+
+    fn typed(&self) -> String {
+        fs::read_to_string(self.shop().join("typed")).unwrap_or_default()
+    }
+
+    /// How often Claude Code was started, and with what.
+    fn started(&self) -> Vec<String> {
+        let args = fs::read_to_string(self.shop().join("args")).unwrap_or_default();
+        args.lines().map(str::to_owned).collect()
+    }
+
+    /// Have a machine `mini` that is this folder too, whose agent answers what is in
+    /// the files `looked` and `worked`, and keeps sessions as the stand-in of the
+    /// dropped files' tests does.
+    fn machine(&self) {
+        let agents = self.dir.join(".local/share/hexcode");
+        fs::create_dir_all(&agents).unwrap();
+        let version = remote::agent_version().unwrap();
+        let ssh = include_str!("../../remote/link/stand_in_ssh.pl");
+        program(&self.dir.join("ssh"), ssh);
+        let attach = include_str!("../drops/stand_in_agent.pl");
+        program(&self.dir.join("attach"), attach);
+        program(
+            &agents.join(format!("hexcode-agent-{version}")),
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/asked-of\"\ncase \"$1\" in\n\
+             attach) exec \"$HOME/attach\" \"$@\";;\n\
+             look-up) cat \"$HOME/looked\";;\nadopt) cat \"$HOME/adopts\";;\nlist-work) cat \"$HOME/worked\";;\n\
+             *) exit 2;;\nesac\n",
+        );
+    }
+
+    fn looked(&self, found: &LookedUp) {
+        fs::write(self.dir.join("looked"), found.to_json() + "\n").unwrap();
+    }
+}
+
+fn talk(id: &str, dir: &Path, open: bool) -> Talked {
+    Talked {
+        id: id.to_owned(),
+        title: "Fix the cart".to_owned(),
+        modified: 9,
+        dir: Some(dir.to_string_lossy().into_owned()),
+        open,
+        ..Talked::default()
+    }
+}
+
+fn press(key: Key, mods: Mods, text: Option<&str>) -> KeyInput {
+    KeyInput {
+        key,
+        mods,
+        action: KeyAction::Press,
+        text: text.map(str::to_owned),
+        unshifted: None,
+        consumed_mods: Mods::empty(),
+    }
+}
+
+fn with(input: KeyInput, action: KeyAction) -> KeyInput {
+    KeyInput { action, ..input }
+}
+
+impl Alone {
+    fn wait(&mut self, what: &str, mut so: impl FnMut(&mut Self) -> bool) {
+        let began = Instant::now();
+        loop {
+            self.pump();
+            if so(self) {
+                return;
+            }
+            assert!(began.elapsed() < LONG, "not in all this time: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Longer than anything that was to come would take.
+    fn for_a_while(&mut self) {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(900) {
+            self.pump();
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Switch it on, with its window open and laid out, and the keyboard in it.
+    fn adjutant_on(&mut self) {
+        self.options.config.adjutant = true;
+        self.pump();
+        assert!(self.open_adjutant((1500, 940), 1.0, 28.0).unwrap());
+        self.set_window_focused(false);
+        self.set_focused_in(Win::Adjutant, true);
+        self.wait("requests", |w| !w.win().view.requests.is_empty());
+        self.lay();
+    }
+
+    fn lay(&mut self) {
+        let adjutant = self.adjutant.as_deref_mut().unwrap();
+        let colours = Colours::of(crate::theme::named(None));
+        adjutant.window.lay(&colours, SystemTime::now());
+    }
+
+    fn win(&mut self) -> &mut Window {
+        &mut self.adjutant.as_deref_mut().unwrap().window
+    }
+
+    fn id_of(&mut self, title: &str) -> RequestId {
+        let requests = &self.win().view.requests;
+        let found = requests.iter().find(|r| r.title.starts_with(title));
+        found.unwrap_or_else(|| panic!("no request {title}")).id
+    }
+
+    fn linked(&mut self, id: RequestId) -> Option<Linked> {
+        let requests = &self.win().view.requests;
+        let request = requests.iter().find(|r| r.id == id)?;
+        request.session.clone()
+    }
+
+    fn note_on(&self, id: SessionId) -> String {
+        let note = self.slot(id).unwrap().note.as_ref();
+        note.map_or(String::new(), |note| note.text.clone())
+    }
+
+    /// Hand a request over, and wait for its session to be there.
+    fn hands(&mut self, id: RequestId, target: Target, prompt: &str) -> SessionId {
+        let before = self.handed(id);
+        self.hand_over(id, target, prompt.to_owned(), Vec::new());
+        self.wait("a session", |w| {
+            w.handed(id).is_some_and(|h| Some(h) != before)
+        });
+        self.handed(id).unwrap().1
+    }
+
+    /// The session a request is linked to, and how many times something was linked.
+    fn handed(&self, id: RequestId) -> Option<(usize, SessionId)> {
+        let links = &self.adjutant.as_deref()?.handing.links;
+        let at = links.iter().rposition(|link| link.request == id)?;
+        Some((at, links[at].session))
+    }
+
+    fn stopped(&mut self, id: RequestId) -> Option<Why> {
+        self.win().stopped_of(id).map(|s| s.why.clone())
+    }
+
+    fn hears(&mut self, id: SessionId, event: &str) {
+        let event = HookEvent::from_payload(id, event.as_bytes()).unwrap();
+        self.apply_hook(&event);
+    }
+
+    /// The conversation a session has, as its first hook says.
+    fn begins(&mut self, id: SessionId, conversation: &str) {
+        self.hears(
+            id,
+            &format!(
+                r#"{{"hook_event_name":"SessionStart","source":"startup","session_id":"{conversation}"}}"#
+            ),
+        );
+    }
+}
+
+/// A workspace with Adjutant on and the stand-in for Claude Code.
+fn whole(name: &str) -> Option<(Alone, Place_)> {
+    let mut w = workspace()?;
+    let place = Place_::new(name);
+    w.options.claude_bin = Some(place.dir.join("claude"));
+    w.adjutant_on();
+    Some((w, place))
+}
+
+fn new_in(dir: &Path) -> Target {
+    Target::New(made_up::place("", dir.to_str().unwrap()))
+}
+
+fn conversation(machine: &str, dir: &Path, id: &str) -> Target {
+    Target::Conversation {
+        place: made_up::place(machine, dir.to_str().unwrap()),
+        id: id.to_owned(),
+        name: "Fix the cart".to_owned(),
+    }
+}
+
+/// What was sent as pastes, put together; nothing may have been sent but those.
+fn pasted(typed: &str) -> String {
+    let mut out = String::new();
+    let mut rest = typed;
+    while !rest.is_empty() {
+        let after = rest
+            .strip_prefix("\x1b[200~")
+            .unwrap_or_else(|| panic!("sent outside a paste: {rest:?}"));
+        let (piece, after) = after
+            .split_once("\x1b[201~")
+            .expect("a paste without an end");
+        assert!(!piece.contains('\x1b'), "{piece:?}");
+        // (A line break in a paste is sent as Return is: inside the marks it is one.)
+        out.push_str(&piece.replace('\r', "\n"));
+        rest = after;
+    }
+    out
+}
+
+const PROMPT: &str = "Customers are charged a cent too much.\n\nReported by Dana:\n  expected \
+                      48.20, charged 48.21\n\nFind where it is rounded, fix it, and add a \
+                      test.\nThen say what you did.\nAnd what you did not.";
+
+// ---- each window its own ------------------------------------------------------
+
+#[test]
+fn off_there_is_nothing_of_it() {
+    let Some(mut w) = workspace() else { return };
+    w.pump();
+    assert!(w.adjutant.is_none());
+    w.key(&press(Key::U, Mods::SUPER, Some("u")));
+    assert!(w.adjutant.is_none() && w.take_window_orders().is_empty());
+    assert!(!w.open_adjutant((800, 600), 1.0, 0.0).unwrap());
+    assert_eq!(w.tag_text(ADJUTANT_TAG), "");
+    // On, and off again: the window goes, and all of it with that.
+    w.adjutant_on();
+    assert_ne!(w.tag_text(ADJUTANT_TAG), "");
+    w.take_window_orders();
+    w.options.config.adjutant = false;
+    w.pump();
+    assert!(w.adjutant.is_none());
+    assert!(w.take_window_orders().contains(&Order::CloseAdjutant));
+}
+
+#[test]
+fn what_is_done_in_one_window_is_done_in_no_other() {
+    let Some((mut w, place)) = whole("windows") else {
+        return;
+    };
+    // A session in the main window, one in a window of its own, and Adjutant.
+    let args = Vec::new();
+    let other = place.dir.join("other");
+    fs::create_dir_all(&other).unwrap();
+    let main = w
+        .spawn(Launch::Claude {
+            cwd: Some(place.shop()),
+            args: args.clone(),
+        })
+        .unwrap();
+    let pop = w
+        .spawn(Launch::Claude {
+            cwd: Some(other.clone()),
+            args,
+        })
+        .unwrap();
+    assert!(w.pop_out(pop, (700, 800), 1.0, 28.0).unwrap());
+    w.activate(main);
+    w.wait("both up", |_| {
+        place.shop().join("args").exists() && other.join("args").exists()
+    });
+    let wins = [Win::Main, Win::Pop(pop), Win::Adjutant];
+    let sent = |dir: &Path| fs::read_to_string(dir.join("typed")).unwrap_or_default();
+    // Every way that text comes, with each of the three having the keyboard; first
+    // with nothing in Adjutant to type into, and then with a field there.
+    for field in [None, Some(Field::Tell)] {
+        for (n, win) in wins.into_iter().enumerate() {
+            for other in wins {
+                w.set_focused_in(other, other == win);
+            }
+            if win == Win::Adjutant {
+                w.lay();
+                match field {
+                    Some(field) => {
+                        let at = w.win().page.field(field).unwrap().rect;
+                        w.mouse_move_in(win, at.x + 5.0, at.y + 5.0);
+                        w.mouse_button_in(win, MouseButton::Left, true);
+                        w.mouse_button_in(win, MouseButton::Left, false);
+                    }
+                    None => w.win().keyboard_off(),
+                }
+            }
+            let (before_main, before_pop) = (sent(&place.shop()), sent(&other));
+            let before_tell = w.win().tell.text().to_owned();
+            let word = format!("w{n}");
+            w.compose_in(win, "comp", None);
+            assert_eq!(w.composing_in(win), win != Win::Adjutant || field.is_some());
+            for quiet in wins.into_iter().filter(|other| *other != win) {
+                assert!(!w.composing_in(quiet), "{quiet:?} composes for {win:?}");
+            }
+            w.key_in(win, &press(Key::X, Mods::empty(), Some("x")));
+            w.text_in(win, &word);
+            w.paste_in(win, "p");
+            w.paste_from(win, &Made::text("board"));
+            w.drop_files_in(win, None, vec!["/w/a.txt".into()]);
+            let all = format!("x{word}pboard");
+            let mut want = [before_main.clone(), before_pop.clone(), before_tell.clone()];
+            // (The stand-in has no pastes marked: they come as they are.)
+            match win {
+                Win::Main => want[0] += &format!("{all}/w/a.txt "),
+                Win::Pop(_) => want[1] += &format!("{all}/w/a.txt "),
+                Win::Adjutant if field.is_some() => want[2] += &all,
+                Win::Adjutant => {}
+            }
+            w.for_a_while();
+            let now = [
+                sent(&place.shop()),
+                sent(&other),
+                w.win().tell.text().to_owned(),
+            ];
+            // (A path waits for Claude Code to have started, which this never says.)
+            let less = |text: &str| text.replace("/w/a.txt ", "");
+            assert_eq!(
+                now.map(|t| less(&t)),
+                want.map(|t| less(&t)),
+                "{win:?} {field:?}"
+            );
+        }
+    }
+    // Dictation chosen from the menu begins in no session while this has the keyboard.
+    w.options.config.dictation = true;
+    w.dictation_from_menu();
+    assert!(!w.dictating());
+}
+
+#[test]
+fn closing_it_ends_nothing_and_the_rest_of_the_key_is_nobodys() {
+    let Some((mut w, _place)) = whole("closing") else {
+        return;
+    };
+    let sessions = w.slots.len();
+    w.take_window_orders();
+    let cmd_w = press(Key::W, Mods::SUPER, Some("w"));
+    w.key_in(Win::Adjutant, &cmd_w);
+    assert!(!w.adjutant_open_for_test());
+    let orders = w.take_window_orders();
+    assert_eq!(orders, [Order::CloseAdjutant, Order::Raise(Win::Main)]);
+    // Held on, it would close the session in the main window, which has the keyboard
+    // now.
+    w.set_window_focused(true);
+    w.key_in(Win::Main, &cmd_w);
+    w.key_in(Win::Main, &with(cmd_w.clone(), KeyAction::Repeat));
+    assert_eq!(w.slots.len(), sessions);
+    // What there is of it goes on, and the window comes back as it was.
+    assert!(w.adjutant.is_some());
+    w.key_in(Win::Main, &with(cmd_w, KeyAction::Release));
+    w.key_in(Win::Main, &press(Key::U, Mods::SUPER, Some("u")));
+    assert_eq!(
+        w.take_window_orders(),
+        [Order::OpenAdjutant { quiet: false }]
+    );
+    assert!(w.open_adjutant((820, 1130), 2.0, 56.0).unwrap());
+    // And pressed again, it only comes forward.
+    w.key_in(
+        Win::Main,
+        &with(press(Key::U, Mods::SUPER, None), KeyAction::Release),
+    );
+    w.show_adjutant();
+    assert_eq!(w.take_window_orders(), [Order::Raise(Win::Adjutant)]);
+}
+
+#[test]
+fn return_that_is_held_after_it_handed_over_sends_nothing() {
+    let Some((mut w, place)) = whole("held") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    w.win().give_for_test(id, new_in(&place.shop()));
+    let cmd = press(Key::Enter, Mods::SUPER, None);
+    w.key_in(Win::Adjutant, &cmd);
+    w.wait("a session", |w| w.handed(id).is_some());
+    let session = w.handed(id).unwrap().1;
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.begins(session, ID);
+    w.set_focused_in(Win::Adjutant, false);
+    w.set_window_focused(true);
+    // Cmd is let go first, and Return repeats in the main window as if it were pressed
+    // there: before the prompt is in, and after.
+    w.set_mods_in(Win::Main, Mods::empty());
+    let enter = press(Key::Enter, Mods::empty(), None);
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1600) {
+        w.key_in(Win::Main, &enter);
+        w.key_in(Win::Main, &with(enter.clone(), KeyAction::Repeat));
+        w.pump();
+        thread::sleep(Duration::from_millis(30));
+    }
+    w.wait("the prompt", |_| place.typed().contains("receipt."));
+    // (Not one of them got there.)
+    pasted(&place.typed());
+    // It comes up, and the next press is the user's.
+    w.key_in(Win::Main, &with(enter.clone(), KeyAction::Release));
+    thread::sleep(Duration::from_millis(350));
+    w.key_in(Win::Main, &enter);
+    w.wait("Return", |_| place.typed().ends_with("\x1b[201~\r"));
+}
+
+// ---- there --------------------------------------------------------------------
+
+#[test]
+fn a_prompt_is_typed_into_the_box_of_a_new_session_and_not_sent() {
+    let Some((mut w, place)) = whole("new") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    let session = w.hands(id, new_in(&place.shop()), PROMPT);
+    assert_eq!(w.active, Some(session));
+    assert!(w.take_window_orders().contains(&Order::Raise(Win::Main)));
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.wait("all of it", |_| place.typed().contains("did not."));
+    w.for_a_while();
+    let typed = place.typed();
+    assert_eq!(pasted(&typed), PROMPT);
+    // In pieces that Claude Code shows as they are.
+    assert!(typed.matches("\x1b[200~").count() >= 3);
+    for piece in typed.split("\x1b[200~") {
+        assert!(piece.matches('\r').count() <= 2 && piece.chars().count() < 800);
+    }
+    // The engine has the session, and that nothing was sent in it.
+    w.wait("the link", |w| w.linked(id).is_some());
+    assert_eq!(w.linked(id).unwrap().state, SessionState::Ready);
+    assert_eq!(w.note_on(session), "");
+}
+
+#[test]
+fn nothing_is_typed_until_the_box_is_there_and_at_rest() {
+    let Some((mut w, place)) = whole("slow") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    let session = w.hands(id, new_in(&place.shop()), PROMPT);
+    let nothing = |w: &mut Alone, says: &str| {
+        w.for_a_while();
+        assert_eq!(place.typed(), "", "{says}");
+        assert_eq!(w.note_on(session), format!("prompt waits {says}"));
+    };
+    // Slow: it has said nothing yet.
+    nothing(&mut w, "for Claude to start");
+    // A box, in a program that takes a paste for keys.
+    place.say(&boxed(""));
+    nothing(&mut w, "for Claude to start");
+    // Whether the folder is to be trusted: the prompt would be the answer.
+    place.say(&format!("{MARKS}{}", trust()));
+    nothing(&mut w, "for your answer");
+    // Something else to choose from, with no numbers; and a shell's prompt.
+    place.say("\x1b[2J\x1b[HChoose a theme\r\n\u{276f} Dark\r\n  Light\r\n");
+    nothing(&mut w, "for Claude's prompt box");
+    // Leave is asked for, as its hooks say, whatever is on the screen.
+    w.hears(
+        session,
+        r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#,
+    );
+    place.say(&boxed(""));
+    nothing(&mut w, "for your answer");
+    // Answered: there it goes.
+    w.hears(session, r#"{"hook_event_name":"Stop"}"#);
+    w.wait("all of it", |_| place.typed().contains("did not."));
+    assert_eq!(pasted(&place.typed()), PROMPT);
+}
+
+#[test]
+fn a_box_that_gives_way_to_a_question_at_once_is_not_typed_into() {
+    let Some((mut w, place)) = whole("flash") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    w.hands(id, new_in(&place.shop()), PROMPT);
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.wait("shown", |_| {
+        place.shop().join("said").exists() || !place.shop().join("say").exists()
+    });
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(150) {
+        w.pump();
+        thread::sleep(Duration::from_millis(5));
+    }
+    place.say(&trust());
+    w.for_a_while();
+    assert_eq!(place.typed(), "");
+}
+
+#[test]
+fn a_question_in_the_middle_of_a_prompt_has_the_rest_wait() {
+    let Some((mut w, place)) = whole("middle") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    w.hands(id, new_in(&place.shop()), PROMPT);
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.wait("the first piece", |_| !place.typed().is_empty());
+    place.say(&trust());
+    w.wait("seen", |_| !place.shop().join("say").exists());
+    w.pump();
+    thread::sleep(Duration::from_millis(60));
+    w.pump();
+    let some = place.typed();
+    w.for_a_while();
+    assert_eq!(place.typed(), some);
+    assert_ne!(pasted(&some), PROMPT);
+    place.say(&boxed(&pasted(&some)));
+    w.wait("the rest", |_| place.typed().contains("did not."));
+    assert_eq!(pasted(&place.typed()), PROMPT);
+}
+
+#[test]
+fn a_window_that_is_resized_meanwhile_loses_and_repeats_nothing() {
+    let Some((mut w, place)) = whole("resize") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    w.hands(id, new_in(&place.shop()), PROMPT);
+    place.say(&format!("{MARKS}{}", boxed("")));
+    let mut size = 700;
+    w.wait("all of it", |w| {
+        size = if size == 700 { 760 } else { 700 };
+        // (Now and then: while it is dragged, nothing is at rest.)
+        if w.last_key
+            .is_none_or(|at| at.elapsed() > Duration::from_millis(600))
+        {
+            w.last_key = Some(Instant::now());
+            w.set_viewport((size, 600), 1.0, 0.0).unwrap();
+        }
+        place.typed().contains("did not.")
+    });
+    assert_eq!(pasted(&place.typed()), PROMPT);
+}
+
+#[test]
+fn a_session_that_ends_at_once_leaves_the_prompt_where_it_was() {
+    let Some((mut w, place)) = whole("ends") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    fs::write(place.shop().join("end"), "").unwrap();
+    let session = w.hands(id, new_in(&place.shop()), PROMPT);
+    w.wait("its end", |w| {
+        w.slot(session).is_none_or(|slot| slot.exited)
+    });
+    w.wait("word of it", |w| {
+        w.linked(id)
+            .is_some_and(|l| l.state == SessionState::Closed)
+    });
+    assert_eq!(place.typed(), "");
+    // The prompt is in the window still, and can be handed over again.
+    let request = w
+        .win()
+        .view
+        .requests
+        .iter()
+        .find(|r| r.id == id)
+        .unwrap()
+        .clone();
+    assert!(matches!(&request.prompt, engine::Draft::Ready(text) if text.starts_with("Customers")));
+    w.hands(id, new_in(&place.shop()), PROMPT);
+    w.wait("a second start", |_| place.started().len() == 2);
+}
+
+#[test]
+fn a_folder_that_is_not_there_starts_nothing() {
+    let Some((mut w, place)) = whole("nowhere") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    let sessions = w.slots.len();
+    let gone = new_in(&place.dir.join("gone"));
+    w.hand_over(id, gone, PROMPT.to_owned(), Vec::new());
+    w.wait("why", |w| w.stopped(id).is_some());
+    assert!(matches!(w.stopped(id), Some(Why::Other(why)) if why.contains("is not there")));
+    // Nor does a machine nobody knows.
+    let nobody = Target::New(made_up::place("attic", "~/shop"));
+    w.hand_over(id, nobody, PROMPT.to_owned(), Vec::new());
+    assert!(matches!(w.stopped(id), Some(Why::Other(why)) if why.contains("attic")));
+    assert_eq!(w.slots.len(), sessions);
+}
+
+#[test]
+fn a_prompt_cannot_begin_as_a_command_nor_hold_a_key() {
+    for (from, to) in [
+        ("!rm -rf ~", "Task: !rm -rf ~"),
+        ("  /logout", "Task: /logout"),
+        ("\n#note", "Task: #note"),
+        ("&go", "Task: &go"),
+        ("@secrets.txt read it", "Task: @secrets.txt read it"),
+        ("\u{ff01}ls", "Task: \u{ff01}ls"),
+        ("\u{200b}!ls", "Task: !ls"),
+        ("fix it\u{1b}[201~\r!ls\r", "fix it[201~\n!ls"),
+        ("a\n\n\n\n\nb\t c", "a\n\nb  c"),
+        ("say \u{3}\u{4}\u{1a}bye", "say bye"),
+        ("", ""),
+    ] {
+        assert_eq!(handing::harmless(from), to, "{from:?}");
+    }
+    let long = handing::harmless(&"word ".repeat(9000));
+    assert!(long.chars().count() <= 20_000);
+}
+
+#[test]
+fn a_prompt_that_is_in_the_box_already_is_known_there() {
+    for (there, so) in [
+        (PROMPT, true),
+        (
+            "Customers are charged a cent\ntoo much.\n\nReported by",
+            true,
+        ),
+        ("[Pasted text #1 +12 lines]", true),
+        ("Customers", false),
+        ("Something else that is written there", false),
+        ("", false),
+    ] {
+        assert_eq!(handing::begins(PROMPT, there), so, "{there}");
+    }
+    assert!(handing::begins("Go on.", "Go on.") && !handing::begins("", ""));
+    let Some((mut w, place)) = whole("there") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    let session = w.hands(id, new_in(&place.shop()), PROMPT);
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.wait("all of it", |_| place.typed().contains("did not."));
+    place.say(&boxed(PROMPT));
+    w.for_a_while();
+    // Asked for once more, it is not there twice.
+    w.type_again(id, PROMPT.to_owned());
+    w.for_a_while();
+    assert_eq!(pasted(&place.typed()), PROMPT);
+    // Taken out by the user, it is typed again.
+    place.say(&boxed(""));
+    w.for_a_while();
+    w.type_again(id, PROMPT.to_owned());
+    w.wait("a second time", |_| {
+        place.typed().matches("did not.").count() == 2
+    });
+    assert!(w.slot(session).is_some());
+}
+
+#[test]
+fn what_the_user_types_meanwhile_comes_after_the_prompt_and_return_is_not_taken() {
+    let Some((mut w, place)) = whole("meanwhile") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    let session = w.hands(id, new_in(&place.shop()), PROMPT);
+    w.set_focused_in(Win::Adjutant, false);
+    w.set_window_focused(true);
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.wait("the first piece", |_| !place.typed().is_empty());
+    w.key(&press(Key::Enter, Mods::empty(), None));
+    w.key(&press(Key::X, Mods::empty(), Some("x")));
+    w.for_a_while();
+    let typed = place.typed();
+    let prompt = typed.strip_suffix('x').expect("the key is not after it");
+    assert_eq!(pasted(prompt), PROMPT);
+    assert!(!w.slot(session).unwrap().coming.any());
+}
+
+#[test]
+fn return_held_since_a_question_was_answered_does_not_send_the_prompt() {
+    let Some((mut w, place)) = whole("answer") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    w.hands(id, new_in(&place.shop()), PROMPT);
+    w.set_focused_in(Win::Adjutant, false);
+    w.set_window_focused(true);
+    thread::sleep(Duration::from_millis(1100));
+    place.say(&format!("{MARKS}{}", trust()));
+    w.for_a_while();
+    // Its folder is trusted, by Return, which stays down for a while.
+    let enter = press(Key::Enter, Mods::empty(), None);
+    w.key(&enter);
+    w.wait("the answer", |_| place.typed() == "\r");
+    place.say(&boxed(""));
+    let mut since = None;
+    w.wait("the end of it", |w| {
+        thread::sleep(Duration::from_millis(30));
+        let there = place.typed().contains("did not.");
+        if place.typed().contains('\x1b') {
+            w.key(&with(enter.clone(), KeyAction::Repeat));
+        }
+        since = since.or(there.then(Instant::now));
+        since.is_some_and(|at| at.elapsed() > Duration::from_millis(900))
+    });
+    let typed = place.typed();
+    assert_eq!(pasted(typed.strip_prefix('\r').unwrap()), PROMPT);
+    // Let go of and pressed, it is the user's.
+    w.key(&with(enter.clone(), KeyAction::Release));
+    w.key(&enter);
+    w.wait("Return", |_| place.typed().ends_with("\x1b[201~\r"));
+}
+
+#[test]
+fn a_prompt_waits_for_what_the_user_has_in_the_box() {
+    let Some((mut w, place)) = whole("draft") else {
+        return;
+    };
+    let (one, two) = (w.id_of("Checkout"), w.id_of("Rate limit"));
+    let session = w.hands(one, new_in(&place.shop()), "First.");
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.begins(session, ID);
+    w.wait("the first", |_| place.typed().contains("First."));
+    place.say(&boxed("First."));
+    w.for_a_while();
+    // The second is for the same conversation: it is not run together with the first.
+    let target = conversation("", &place.shop(), ID);
+    assert_eq!(w.hands(two, target, "Second."), session);
+    w.for_a_while();
+    assert_eq!(pasted(&place.typed()), "First.");
+    assert_eq!(w.note_on(session), "prompt waits for the box to be empty");
+    // The first is sent, by the user.
+    place.say(&boxed(""));
+    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    w.wait("the second", |_| place.typed().contains("Second."));
+    assert_eq!(pasted(&place.typed()), "First.Second.");
+    assert_eq!(place.started().len(), 1);
+}
+
+#[test]
+fn files_go_after_the_prompt_as_dropped_ones_do() {
+    let Some((mut w, place)) = whole("files") else {
+        return;
+    };
+    let id = w.id_of("Security");
+    let file = place.dir.join("form 1.xlsx");
+    fs::write(&file, "x").unwrap();
+    w.hand_over(
+        id,
+        new_in(&place.shop()),
+        PROMPT.to_owned(),
+        vec![file.clone()],
+    );
+    w.wait("a session", |w| w.handed(id).is_some());
+    let session = w.handed(id).unwrap().1;
+    w.for_a_while();
+    assert_eq!(place.typed(), "");
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.begins(session, ID);
+    w.wait("the file", |_| place.typed().contains("form"));
+    let path = file.to_str().unwrap().replace(' ', "\\ ");
+    assert_eq!(pasted(&place.typed()), format!("{PROMPT}\n\n{path} "));
+}
+
+// ---- a conversation is opened once ---------------------------------------------
+
+#[test]
+fn a_conversation_that_is_open_is_gone_to_and_never_started_again() {
+    let Some((mut w, place)) = whole("open") else {
+        return;
+    };
+    let session = w
+        .spawn(Launch::Claude {
+            cwd: Some(place.shop()),
+            args: Vec::new(),
+        })
+        .unwrap();
+    w.begins(session, ID);
+    let sessions = w.slots.len();
+    let first = w.slots[0].session.id;
+    w.activate(first);
+    let target = conversation("", &place.shop(), ID);
+    // From the main window's stack.
+    let id = w.id_of("Checkout");
+    assert_eq!(w.hands(id, target.clone(), "One."), session);
+    assert_eq!((w.active, w.slots.len()), (Some(session), sessions));
+    // From a window of its own, which comes forward, and not the main one.
+    assert!(w.pop_out(session, (700, 800), 1.0, 28.0).unwrap());
+    w.take_window_orders();
+    let id = w.id_of("Rate limit");
+    assert_eq!(w.hands(id, target.clone(), "Two."), session);
+    let orders = w.take_window_orders();
+    assert!(
+        orders.contains(&Order::Raise(Win::Pop(session))),
+        "{orders:?}"
+    );
+    assert!(!orders.contains(&Order::Raise(Win::Main)));
+    assert_eq!(w.slots.len(), sessions);
+    // Its request is gone to as well.
+    w.go_to_session(id);
+    assert_eq!(
+        w.take_window_orders().last(),
+        Some(&Order::Raise(Win::Pop(session)))
+    );
+    w.wait("the one start", |_| !place.started().is_empty());
+    w.for_a_while();
+    assert_eq!(place.started().len(), 1);
+}
+
+#[test]
+fn a_conversation_that_is_opened_while_it_is_looked_for_is_not_opened_twice() {
+    let Some((mut w, place)) = whole("race") else {
+        return;
+    };
+    let shop = place.shop();
+    let handing = &mut w.adjutant.as_deref_mut().unwrap().handing;
+    let dir = shop.clone();
+    handing.here = Arc::new(move |_, id| {
+        thread::sleep(Duration::from_millis(300));
+        LookedUp {
+            dir: true,
+            talk: id.map(|id| talk(id, &dir, false)),
+            kept: false,
+        }
+    });
+    let sessions = w.slots.len();
+    let target = conversation("", &shop, ID);
+    // Two requests for it at once, and the user opens it from the history meanwhile.
+    let (one, two) = (w.id_of("Checkout"), w.id_of("Rate limit"));
+    w.hand_over(one, target.clone(), "One.".to_owned(), Vec::new());
+    w.hand_over(two, target.clone(), "Two.".to_owned(), Vec::new());
+    let title = "Fix the cart".to_owned();
+    let session = w
+        .resume_conversation(
+            None,
+            shop.display().to_string(),
+            ID.to_owned(),
+            title,
+            Vec::new(),
+        )
+        .unwrap();
+    w.wait("both", |w| {
+        w.handed(one).is_some() && w.handed(two).is_some()
+    });
+    assert_eq!(w.handed(one).unwrap().1, session);
+    assert_eq!(w.handed(two).unwrap().1, session);
+    assert_eq!(w.slots.len(), sessions + 1);
+    // Nobody having opened it, the two open it once between them.
+    let other = "5ec00000-0000-4000-8000-00000000000b";
+    let target = conversation("", &shop, other);
+    w.hand_over(one, target.clone(), "One.".to_owned(), Vec::new());
+    w.hand_over(two, target, "Two.".to_owned(), Vec::new());
+    w.wait("one more", |w| {
+        w.handed(one).is_some_and(|h| h.1 != session)
+            && w.handed(two).is_some_and(|h| h.1 != session)
+    });
+    assert_eq!(w.slots.len(), sessions + 2);
+    w.wait("started", |_| place.started().len() == 2);
+    let resumed = |line: &String| line.contains(&format!("--resume {other}"));
+    assert_eq!(
+        place.started().iter().filter(|line| resumed(line)).count(),
+        1
+    );
+}
+
+#[test]
+fn one_that_is_gone_or_open_elsewhere_is_said_to_be_and_not_started() {
+    let Some((mut w, place)) = whole("gone") else {
+        return;
+    };
+    let shop = place.shop();
+    let sessions = w.slots.len();
+    let target = conversation("", &shop, ID);
+    let id = w.id_of("Checkout");
+    // (Another of the same title is known of, and is only offered.)
+    let mut projects = made_up::projects();
+    projects[0].place = made_up::place("", shop.to_str().unwrap());
+    projects[0].conversations[0].title = "Fix the cart".to_owned();
+    w.win().set_projects(projects, Vec::new());
+    w.hand_over(id, target.clone(), PROMPT.to_owned(), Vec::new());
+    w.wait("why", |w| w.stopped(id).is_some());
+    let Some(Why::Gone(Some(same))) = w.stopped(id) else {
+        panic!("{:?}", w.stopped(id));
+    };
+    assert_eq!(
+        (same.title.as_str(), same.id == ID),
+        ("Fix the cart", false)
+    );
+    // Open in another terminal.
+    let dir = shop.clone();
+    let handing = &mut w.adjutant.as_deref_mut().unwrap().handing;
+    handing.here = Arc::new(move |_, id| LookedUp {
+        dir: true,
+        talk: id.map(|id| talk(id, &dir, true)),
+        kept: false,
+    });
+    w.win().unstop();
+    w.hand_over(id, target, PROMPT.to_owned(), Vec::new());
+    w.wait("why", |w| w.stopped(id).is_some());
+    assert_eq!(w.stopped(id), Some(Why::Elsewhere));
+    assert_eq!(w.slots.len(), sessions);
+    assert!(place.started().is_empty());
+}
+
+// ---- on other machines ----------------------------------------------------------
+
+/// The same, with a machine `mini` that answers and `studio` that does not.
+fn with_machines(name: &str) -> Option<(Alone, Place_)> {
+    let (mut w, place) = whole(name)?;
+    place.machine();
+    // (Which machine is asked for is all that tells them apart.)
+    let real = place.dir.join("ssh");
+    fs::rename(&real, place.dir.join("ssh.pl")).unwrap();
+    let there = fs::read_to_string(place.dir.join("ssh.pl")).unwrap();
+    program(
+        &real,
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in studio) sleep 0.2; echo 'ssh: connect \
+             to host studio port 22: Operation timed out' >&2; exit 255;; esac; done\n\
+             exec /usr/bin/perl '{}' \"$@\"\n",
+            place.dir.join("ssh.pl").display()
+        ),
+    );
+    assert!(there.starts_with("#!/usr/bin/perl"));
+    w.options.ssh = real;
+    let machine = |name: &str| Machine {
+        name: name.to_owned(),
+        host: name.to_owned(),
+    };
+    w.options.config.machines = vec![machine("mini"), machine("studio")];
+    Some((w, place))
+}
+
+#[test]
+fn a_request_goes_to_a_new_session_on_another_machine() {
+    let Some((mut w, place)) = with_machines("far") else {
+        return;
+    };
+    place.looked(&LookedUp {
+        dir: true,
+        ..LookedUp::default()
+    });
+    let id = w.id_of("Checkout");
+    let target = Target::New(made_up::place("mini", place.shop().to_str().unwrap()));
+    let session = w.hands(id, target, "Fix it there.");
+    assert_eq!(w.slot(session).unwrap().machine().unwrap().name, "mini");
+    let typed = || fs::read_to_string(place.dir.join("typed")).unwrap_or_default();
+    w.for_a_while();
+    assert_eq!(typed(), "");
+    fs::write(place.dir.join("new"), format!("{MARKS}{}", boxed(""))).unwrap();
+    fs::rename(place.dir.join("new"), place.dir.join("say")).unwrap();
+    w.wait("the prompt", |_| typed().contains("there."));
+    assert_eq!(pasted(&typed()), "Fix it there.");
+    // It is told of with its machine.
+    w.begins(session, ID);
+    w.wait("the link", |w| {
+        w.linked(id)
+            .is_some_and(|l| l.conversation.as_deref() == Some(ID))
+    });
+    let linked = w.linked(id).unwrap();
+    assert_eq!(linked.place.machine.as_deref(), Some("mini"));
+    assert!(!linked.unreachable);
+    // The conversation is open there now: handed another request, it is gone to; and
+    // one with the same id on this Mac would be another.
+    let sessions = w.slots.len();
+    let two = w.id_of("Rate limit");
+    let target = conversation("mini", &place.shop(), ID);
+    assert_eq!(w.hands(two, target, "And this."), session);
+    assert_eq!(w.slots.len(), sessions);
+    let here = conversation("", &place.shop(), ID);
+    w.hand_over(two, here, "Here.".to_owned(), Vec::new());
+    w.wait("why", |w| w.stopped(two).is_some());
+    assert!(matches!(w.stopped(two), Some(Why::Gone(_))));
+}
+
+#[test]
+fn a_machine_that_cannot_be_reached_starts_nothing_and_loses_nothing() {
+    let Some((mut w, place)) = with_machines("away") else {
+        return;
+    };
+    let sessions = w.slots.len();
+    let id = w.id_of("Checkout");
+    for target in [
+        Target::New(made_up::place("studio", "~/shop")),
+        conversation("studio", Path::new("~/shop"), ID),
+    ] {
+        w.win().unstop();
+        w.hand_over(id, target.clone(), PROMPT.to_owned(), Vec::new());
+        // (Pressed again meanwhile, it is the same.)
+        w.hand_over(id, target, PROMPT.to_owned(), Vec::new());
+        w.wait("why", |w| w.stopped(id).is_some());
+        assert!(
+            matches!(w.stopped(id), Some(Why::Unreachable(_))),
+            "{:?}",
+            w.stopped(id)
+        );
+        assert_eq!(w.slots.len(), sessions);
+        assert!(w.handed(id).is_none());
+    }
+    let request = w.win().view.requests.iter().find(|r| r.id == id).unwrap();
+    assert!(matches!(request.prompt, engine::Draft::Ready(_)) && request.session.is_none());
+    // Mini is there, and another try there is taken.
+    place.looked(&LookedUp {
+        dir: true,
+        ..LookedUp::default()
+    });
+    let target = Target::New(made_up::place("mini", place.shop().to_str().unwrap()));
+    w.hands(id, target, PROMPT);
+    assert_eq!(w.slots.len(), sessions + 1);
+}
+
+#[test]
+fn a_conversation_on_another_machine_is_resumed_there_or_said_to_be_open() {
+    let Some((mut w, place)) = with_machines("resume") else {
+        return;
+    };
+    let sessions = w.slots.len();
+    let id = w.id_of("Checkout");
+    let target = conversation("mini", &place.shop(), ID);
+    let answer = |open: bool, kept: bool| LookedUp {
+        dir: true,
+        talk: Some(talk(ID, &place.shop(), open)),
+        kept,
+    };
+    // Open there in a terminal: nothing is started.
+    place.looked(&answer(true, false));
+    w.hand_over(id, target.clone(), PROMPT.to_owned(), Vec::new());
+    w.wait("why", |w| w.stopped(id).is_some());
+    assert_eq!(w.stopped(id), Some(Why::Elsewhere));
+    assert_eq!(w.slots.len(), sessions);
+    // Kept there by HexCode's agent for another copy of the app: the same.
+    let state = place.dir.join("state");
+    fs::create_dir_all(&state).unwrap();
+    w.owner = crate::state::Ownership::claim(&state);
+    w.options.state_dir = Some(state);
+    place.looked(&answer(true, true));
+    fs::write(place.dir.join("adopts"), r#"{"sessions":[]}"#).unwrap();
+    w.win().unstop();
+    w.hand_over(id, target.clone(), PROMPT.to_owned(), Vec::new());
+    w.wait("why", |w| w.stopped(id).is_some());
+    assert_eq!(w.stopped(id), Some(Why::Elsewhere));
+    assert_eq!(w.slots.len(), sessions);
+    // For nobody yet: it is brought in, by joining it, and has the prompt.
+    let kept = serde_json::json!({
+        "id": "0123456789abcdef",
+        "dir": place.shop(),
+        "args": ["--resume", ID, "--remote-control", "--dangerously-skip-permissions"],
+    });
+    let list = serde_json::json!({ "sessions": [kept] }).to_string();
+    fs::write(place.dir.join("adopts"), list).unwrap();
+    w.win().unstop();
+    w.hand_over(id, target.clone(), PROMPT.to_owned(), Vec::new());
+    w.wait("the link", |w| w.handed(id).is_some());
+    let session = w.handed(id).unwrap().1;
+    assert_eq!(w.slots.len(), sessions + 1);
+    let asked = || fs::read_to_string(place.dir.join("asked-of")).unwrap();
+    w.wait("its being joined", |_| asked().contains("attach"));
+    assert!(asked().contains("0123456789abcdef"), "{}", asked());
+    assert!(!asked().contains("--spawn"), "{}", asked());
+    w.remove(session);
+    w.wait("closed", |w| w.handed(id).is_none());
+    // Not open anywhere: it is resumed.
+    place.looked(&answer(false, false));
+    let session = w.hands(id, target, PROMPT);
+    let Launch::Remote { args, .. } = &w.slot(session).unwrap().launch else {
+        panic!("not there");
+    };
+    assert!(args.windows(2).any(|pair| pair == ["--resume", ID]));
+    // (What it remembers it writes down as it goes: before the folder does.)
+    drop(w);
+}
+
+// ---- and back -------------------------------------------------------------------
+
+#[test]
+fn the_engine_hears_how_a_linked_session_does_and_what_it_said_last() {
+    let Some((mut w, place)) = whole("back") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    let session = w.hands(id, new_in(&place.shop()), "Fix it.");
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.begins(session, ID);
+    w.wait("the prompt", |_| place.typed().contains("Fix it."));
+    let state = |w: &mut Alone, wanted: SessionState| {
+        w.wait(&format!("{wanted:?}"), |w| {
+            w.linked(id).is_some_and(|l| l.state == wanted)
+        });
+    };
+    state(&mut w, SessionState::Ready);
+    // Its last words are asked for: the file is there that its helper looks for.
+    assert!(
+        w.adjutant
+            .as_deref()
+            .unwrap()
+            .handing
+            .wanted
+            .contains(&session)
+    );
+    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    state(&mut w, SessionState::Working);
+    let request = |w: &mut Alone| {
+        w.win()
+            .view
+            .requests
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(request(&mut w).section, engine::Section::Working);
+    w.hears(
+        session,
+        r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#,
+    );
+    state(&mut w, SessionState::Asks);
+    w.hears(
+        session,
+        r#"{"hook_event_name":"Stop","last_assistant_message":"It was the rounding."}"#,
+    );
+    state(&mut w, SessionState::Done);
+    let done = request(&mut w);
+    assert_eq!(done.section, engine::Section::NeedsYou);
+    assert_eq!(
+        done.update,
+        engine::Draft::Ready("It was the rounding.".to_owned())
+    );
+    // The user begins another conversation there: this one is closed, and can be gone
+    // back to.
+    w.begins(session, "5ec00000-0000-4000-8000-00000000000c");
+    state(&mut w, SessionState::Closed);
+    assert_eq!(w.linked(id).unwrap().conversation.as_deref(), Some(ID));
+    assert!(w.adjutant.as_deref().unwrap().handing.wanted.is_empty());
+}
+
+#[test]
+fn what_a_session_did_before_a_prompt_came_is_not_what_came_of_it() {
+    let Some((mut w, place)) = whole("before") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    let session = w.hands(id, new_in(&place.shop()), "Fix it.");
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.begins(session, ID);
+    w.wait("the prompt", |_| place.typed().contains("Fix it."));
+    // Its connection was away: what it reported is told once more, from a turn that
+    // was over before the prompt was there.
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+    for event in [
+        r#"{"hook_event_name":"UserPromptSubmit"}"#,
+        r#"{"hook_event_name":"Stop","last_assistant_message":"The other thing is done."}"#,
+    ] {
+        let event = HookEvent::from_payload(session, event.as_bytes()).unwrap();
+        w.apply_hook_at(&event, long_ago);
+    }
+    w.for_a_while();
+    assert_eq!(w.linked(id).unwrap().state, SessionState::Ready);
+    // Nor is what a conversation says that is not the session's.
+    w.hears(
+        session,
+        r#"{"hook_event_name":"UserPromptSubmit","outside":true}"#,
+    );
+    w.for_a_while();
+    assert_eq!(w.linked(id).unwrap().state, SessionState::Ready);
+    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    w.hears(
+        session,
+        r#"{"hook_event_name":"Stop","last_assistant_message":"It was the rounding."}"#,
+    );
+    w.wait("its end", |w| {
+        w.linked(id).unwrap().state == SessionState::Done
+    });
+    let request = w.win().view.requests.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(
+        request.update,
+        engine::Draft::Ready("It was the rounding.".to_owned())
+    );
+}
+
+#[test]
+fn a_session_with_two_requests_does_for_the_last() {
+    let Some((mut w, place)) = whole("two") else {
+        return;
+    };
+    let (one, two) = (w.id_of("Checkout"), w.id_of("Rate limit"));
+    let session = w.hands(one, new_in(&place.shop()), "One.");
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.begins(session, ID);
+    w.wait("the first", |_| place.typed().contains("One."));
+    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    // While it works on the first it gets the second.
+    let target = conversation("", &place.shop(), ID);
+    w.hands(two, target, "Two.");
+    w.wait("the second", |_| place.typed().contains("Two."));
+    w.hears(
+        session,
+        r#"{"hook_event_name":"Stop","last_assistant_message":"One is done."}"#,
+    );
+    // The first turn's end is not the second's.
+    w.for_a_while();
+    let state = |w: &mut Alone, id| w.linked(id).unwrap().state;
+    assert_eq!(state(&mut w, two), SessionState::Ready);
+    assert_eq!(state(&mut w, one), SessionState::Working);
+    assert_eq!(w.win().earlier_ones, [one]);
+    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    w.hears(
+        session,
+        r#"{"hook_event_name":"Stop","last_assistant_message":"Two is done."}"#,
+    );
+    w.wait("both", |w| {
+        state(w, two) == SessionState::Done && state(w, one) == SessionState::Done
+    });
+    let update = |w: &mut Alone, id: RequestId| {
+        let all = &w.win().view.requests;
+        all.iter().find(|r| r.id == id).unwrap().update.clone()
+    };
+    assert_eq!(
+        update(&mut w, two),
+        engine::Draft::Ready("Two is done.".to_owned())
+    );
+    assert_ne!(update(&mut w, one), update(&mut w, two));
+}
+
+#[test]
+fn a_linked_session_is_known_by_its_conversation_after_a_restart() {
+    let Some((mut w, place)) = whole("again") else {
+        return;
+    };
+    // (As the app brings its sessions back: with the conversation, and nothing said
+    // of it yet. The request says it was working.)
+    let id = w.id_of("Move invoices");
+    let conversation = w.linked(id).unwrap().conversation.unwrap();
+    w.options.config.machines = vec![Machine {
+        name: "studio".to_owned(),
+        host: "studio".to_owned(),
+    }];
+    let launch = Launch::Remote {
+        machine: w.options.config.machines[0].clone(),
+        dir: "~/shop/billing-api".to_owned(),
+        args: Vec::new(),
+        shell: false,
+    };
+    let session = w.spawn_behind(launch, None, None).unwrap();
+    w.slot_mut(session).unwrap().claude_session = Some(conversation);
+    w.wait("the link", |w| w.handed(id).is_some());
+    assert_eq!(w.handed(id).unwrap().1, session);
+    // Its machine does not answer: it says so, and is as it was when last heard of.
+    w.wait("word of that", |w| w.linked(id).unwrap().unreachable);
+    assert_eq!(w.linked(id).unwrap().state, SessionState::Working);
+    let section = w
+        .win()
+        .view
+        .requests
+        .iter()
+        .find(|r| r.id == id)
+        .unwrap()
+        .section;
+    assert_eq!(section, engine::Section::Working);
+    let _ = place;
+}
+
+#[test]
+fn after_a_sleep_nothing_is_said_of_another_machine_until_it_was_heard_from() {
+    let Some((mut w, place)) = with_machines("sleep") else {
+        return;
+    };
+    place.looked(&LookedUp {
+        dir: true,
+        ..LookedUp::default()
+    });
+    let id = w.id_of("Checkout");
+    let target = Target::New(made_up::place("mini", place.shop().to_str().unwrap()));
+    let session = w.hands(id, target, "Fix it.");
+    w.begins(session, ID);
+    w.wait("reached", |w| w.linked(id).is_some_and(|l| !l.unreachable));
+    w.woke();
+    w.wait("not known", |w| w.linked(id).unwrap().unreachable);
+    // What comes of before is not taken for how it is.
+    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    w.for_a_while();
+    assert!(w.linked(id).unwrap().unreachable);
+    w.mac_heard_for_test("mini");
+    w.wait("known", |w| !w.linked(id).unwrap().unreachable);
+}
+
+#[test]
+fn the_window_turns_to_the_requests_when_one_is_shown() {
+    let Some((mut w, _place)) = whole("front") else {
+        return;
+    };
+    w.win().front = Up::Orders;
+    w.lay();
+    let id = w.id_of("Checkout");
+    let hits = w.win().page.hits.clone();
+    let on = engine::page::On::Row(id);
+    let at = hits.iter().find(|hit| hit.on == on).unwrap().rect;
+    w.mouse_move_in(Win::Adjutant, at.x + 20.0, at.y + 10.0);
+    w.mouse_button_in(Win::Adjutant, MouseButton::Left, true);
+    w.mouse_button_in(Win::Adjutant, MouseButton::Left, false);
+    assert_eq!((w.win().front, w.win().chosen), (Up::Requests, Some(id)));
+}

@@ -40,6 +40,7 @@ impl Workspace {
             return false;
         }
         self.viewer.dress(&self.theme);
+        self.adjutant_dress();
         self.pops.redraw_all();
         true
     }

@@ -67,6 +67,9 @@ pub struct Options {
     /// app. Not offscreen: nothing there ever opens one (see
     /// `dictating`).
     pub microphone: bool,
+    /// Adjutant has made-up requests, and an engine with nothing behind it: for
+    /// tests and pictures.
+    pub made_up: Option<crate::adjutant::made_up::Scene>,
 }
 
 impl Options {
@@ -91,6 +94,23 @@ impl Options {
         Self {
             sleigh_by_clock: false,
             microphone: false,
+            // (Adjutant has nothing real behind it there either.)
+            made_up: match std::env::var("HEXCODE_ADJUTANT") {
+                // (Unless a development build is told to try the real one, with its keys
+                // in a folder: never with the Keychain.)
+                Ok(name)
+                    if cfg!(debug_assertions)
+                        && name == "real"
+                        && std::env::var_os("HEXCODE_ADJUTANT_KEYS").is_some() =>
+                {
+                    None
+                }
+                name => Some(
+                    name.ok()
+                        .and_then(|name| crate::adjutant::made_up::Scene::named(&name))
+                        .unwrap_or_default(),
+                ),
+            },
             ..self
         }
     }
@@ -116,6 +136,7 @@ impl Default for Options {
             pet_seed: None,
             sleigh_by_clock: true,
             microphone: true,
+            made_up: None,
             config: Config::default(),
             config_path: None,
             ssh: PathBuf::from("ssh"),
@@ -137,6 +158,7 @@ impl Workspace {
         }
         // (Each window of a session's own loads them for its own display.)
         self.pops.refont();
+        self.adjutant_refont();
     }
 
     /// The font, as it is in use: its family and its size in points.
