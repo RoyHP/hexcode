@@ -237,10 +237,11 @@ impl Engine {
         let sections = [Section::NeedsYou, Section::Tickets, Section::Working];
         let open = section.is_some_and(|section| sections.contains(&section));
         let due = !entry.prompt_by_user && entry.prompt_of != self.book.prompt_basis(entry);
-        let done = entry
-            .session
-            .as_ref()
-            .is_some_and(|s| s.state == SessionState::Done);
+        // (Also of one that was closed before anybody looked.)
+        let done = entry.session.as_ref().is_some_and(|s| {
+            let is_over = matches!(s.state, SessionState::Closed | SessionState::Ready);
+            s.state == SessionState::Done || (is_over && !s.moved_on)
+        });
         let said = !entry.said.is_empty() && entry.report_of != Book::report_basis(entry);
         // (By what it is judged to be: that comes first, and in a moment.)
         let write = open && due && section != Some(Section::Working) && self.book.is_sorted(entry);

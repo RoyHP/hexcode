@@ -713,13 +713,28 @@ impl Book {
             .retain(|account| account.address != address);
         self.changed.threads.retain(|id| id.0 != address);
         (self.changed.mail, self.changed.accounts) = (true, true);
-        self.drop_from_requests(|entry| entry.threads.retain(|id| id.0 != address));
+        // (Nor is it kept who wrote: what they were prepared today begins anew.)
+        self.money.today.prepared.clear();
+        self.changed.money = true;
+        self.drop_from_requests(|entry| {
+            let before = entry.threads.len();
+            entry.threads.retain(|id| id.0 != address);
+            if entry.threads.len() != before {
+                entry.prompt_by_user = false;
+                forget_drafts(entry);
+            }
+        });
     }
 
     pub fn forget_tickets(&mut self) {
         self.tickets = Tickets::default();
         self.changed.tickets = true;
-        self.drop_from_requests(|entry| entry.tickets.clear());
+        self.drop_from_requests(|entry| {
+            if !entry.tickets.is_empty() || entry.suggested.is_some() {
+                entry.tickets.clear();
+                forget_drafts(entry);
+            }
+        });
     }
 
     // What the user does.
@@ -1112,9 +1127,12 @@ impl Book {
             let last = its.comments.last();
             facts.waits |= its.own && last.is_some_and(|last| last.own && last.text.contains('?'));
         }
-        // (A session that was closed once it was done has left something to deal with.)
+        // (A session that was closed once it was done has left something to deal with, and
+        // has still when it is opened again to have a look.)
         let state = |session: &Linked| match session.state {
-            SessionState::Closed if !entry.said.is_empty() && !session.moved_on => {
+            SessionState::Closed | SessionState::Ready
+                if !entry.said.is_empty() && !session.moved_on =>
+            {
                 SessionState::Done
             }
             state => state,
@@ -1579,6 +1597,16 @@ fn fit(letters: &mut Letters) {
         }
         left = left.saturating_sub(its);
     }
+}
+
+/// What was written from mail or tickets that are gone goes with them. (But for a prompt that
+/// the user typed: whoever takes that away as well says so before.)
+fn forget_drafts(entry: &mut Entry) {
+    if !entry.prompt_by_user {
+        (entry.prompt, entry.prompt_of) = (Draft::None, 0);
+    }
+    (entry.update, entry.reply, entry.report_of) = (Draft::None, Draft::None, 0);
+    (entry.suggested, entry.conversation) = (None, None);
 }
 
 /// Nothing is in it that could be shown.

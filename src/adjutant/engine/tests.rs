@@ -9,6 +9,7 @@ use std::{
 use base64::prelude::{BASE64_URL_SAFE, Engine as _};
 use serde_json::{Value, json};
 
+mod last_look;
 mod losses;
 
 use super::{

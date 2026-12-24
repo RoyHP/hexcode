@@ -775,6 +775,10 @@ fn a_session_that_is_closed_once_it_is_done_leaves_its_request_with_the_user() {
     book.session(id, linked("c1", SessionState::Done), Some("Fixed.".into()));
     book.session(id, linked("c1", SessionState::Closed), None);
     assert_eq!(section(&book), Section::NeedsYou);
+    // It is opened again to have a look: what came of it is still to be dealt with.
+    book.session(id, linked("c1", SessionState::Ready), None);
+    assert_eq!(section(&book), Section::NeedsYou);
+    book.session(id, linked("c1", SessionState::Closed), None);
     book.dismiss(id);
     assert_eq!(section(&book), Section::Nothing);
 }

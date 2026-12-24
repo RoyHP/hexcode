@@ -2245,3 +2245,29 @@ fn the_window_turns_to_the_requests_when_one_is_shown() {
     w.mouse_button_in(Win::Adjutant, MouseButton::Left, false);
     assert_eq!((w.win().front, w.win().chosen), (Up::Requests, Some(id)));
 }
+
+#[test]
+fn what_the_window_tells_of_a_mac_that_has_not_answered_is_only_that_there_is_a_place() {
+    let Some((mut w, _place)) = with_machines("bare") else {
+        return;
+    };
+    w.options.config.favorites = vec![crate::config::Favorite::new(Some("studio"), "~/fav")];
+    let mut desk = listened(&mut w);
+    w.adjutant.as_deref_mut().unwrap().macs.for_test = true;
+    w.look_at_macs(true);
+    let mut told = None;
+    w.wait("projects", |_| {
+        while let Ok(command) = desk.commands.try_recv() {
+            if let Command::Projects(projects) = command {
+                told.get_or_insert(projects);
+            }
+        }
+        told.is_some()
+    });
+    let told = told.unwrap();
+    let studio: Vec<_> = (told.iter())
+        .filter(|p| p.place.machine.as_deref() == Some("studio"))
+        .map(|p| (p.place.dir.as_str(), p.last, p.stale))
+        .collect();
+    assert_eq!(studio, [("~/fav", None, None)]);
+}

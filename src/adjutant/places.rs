@@ -34,16 +34,24 @@ const FORGOTTEN: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 pub const LIKELY: usize = 20;
 const OTHERS: usize = 3;
 
-/// What the window told goes into what is known. A machine that is not in it at all was out of reach since
-/// the app began, or is not in the settings any more: what was known of it stays for a
-/// while, marked with how old it is.
+/// It is only known that there is such a place: a favourite, or the folder of an open
+/// session. The window tells of those whether or not their machine has answered.
+fn is_only_named(project: &Project) -> bool {
+    project.last.is_none() && project.origin.is_none() && project.conversations.is_empty()
+}
+
+/// What the window told goes into what is known. A machine that it says no more of than that
+/// there is a place on it was out of reach since the app began, or is not in the settings any
+/// more: what was known of it stays for a while, marked with how old it is.
 fn take(known: &mut Projects, told: Vec<Project>, now: SystemTime) {
-    let told: Vec<Project> = told
-        .into_iter()
-        .take(PROJECTS_MOST)
-        .filter_map(clean)
-        .collect();
-    let is_told = |machine: &Option<String>| told.iter().any(|p| p.place.machine == *machine);
+    let mut told: Vec<Project> = told.into_iter().filter_map(clean).collect();
+    // (If there are too many, what is worked in is not left out for what never was.)
+    told.sort_by_key(is_only_named);
+    told.truncate(PROJECTS_MOST);
+    let is_told = |machine: &Option<String>| {
+        let mut its = told.iter().filter(|p| p.place.machine == *machine);
+        its.any(|p| !is_only_named(p))
+    };
     let mut kept: Vec<Project> = std::mem::take(&mut known.known);
     // (This Mac is always there: what is not told of it is gone.)
     kept.retain(|project| project.place.machine.is_some() && !is_told(&project.place.machine));
@@ -58,8 +66,18 @@ fn take(known: &mut Projects, told: Vec<Project>, now: SystemTime) {
         let since = project.stale.unwrap_or(now);
         when::since(since, now) < FORGOTTEN
     });
+    // What is only named, and known from before, is as it was known; and any other place on
+    // that machine is as far out of reach.
+    told.retain(|project| !kept.iter().any(|its| its.place == project.place));
+    for project in told.iter_mut().filter(|project| is_only_named(project)) {
+        let its = kept
+            .iter()
+            .find(|its| its.place.machine == project.place.machine);
+        project.stale = project.stale.or(its.and_then(|its| its.stale));
+    }
     known.known = told;
     known.known.extend(kept);
+    known.known.sort_by_key(is_only_named);
     known.known.truncate(PROJECTS_MOST);
 }
 
@@ -901,6 +919,98 @@ mod tests {
         assert_eq!(known.known[2].stale, Some(now()));
         take(&mut known, told(), now() + Duration::from_secs(15 * DAY));
         assert_eq!(known.known.len(), 2);
+    }
+
+    #[test]
+    fn a_machine_that_has_not_answered_keeps_what_was_known_though_a_place_on_it_is_told() {
+        // The app has begun again. studio does not answer, and there is a favourite of the
+        // user's on it, which the window tells of all the same.
+        let mut known = three().projects;
+        let told = vec![
+            project("", "~/papers", DAY, vec![]),
+            project("mini", "~/storefront", DAY, vec![]),
+            Project {
+                place: place("studio", "~/favourite"),
+                ..Project::default()
+            },
+        ];
+        take(&mut known, told, now());
+        let studio: Vec<_> = (known.known.iter())
+            .filter(|p| p.place.machine.as_deref() == Some("studio"))
+            .map(|p| {
+                (
+                    p.place.dir.as_str(),
+                    p.conversations.len(),
+                    p.stale.is_some(),
+                )
+            })
+            .collect();
+        assert!(
+            studio.contains(&("~/work/storefront", 1, true)),
+            "{studio:?}"
+        );
+        assert!(
+            studio.iter().any(|its| its.0 == "~/favourite"),
+            "{studio:?}"
+        );
+    }
+
+    #[test]
+    fn a_request_stays_with_its_conversation_on_a_mac_that_has_not_answered_yet() {
+        let about = (
+            conversation("mini", "~/storefront", "m1", "Checkout rounding"),
+            "The same cent.".to_owned(),
+        );
+        let shop = place("mini", "~/storefront");
+        let said = Said {
+            conversation: Some(&about),
+            project: Some(&shop),
+            ..Said::default()
+        };
+        let mut known = three();
+        assert_eq!(choose(said, &known, now()).target.as_ref(), Some(&about.0));
+        // The app has begun again: this Mac has answered, and a session in that folder on
+        // mini is open in the window.
+        let here = Project {
+            origin: Some("example.com/shop".into()),
+            ..project("", "~/shop/storefront", 9 * DAY, vec![])
+        };
+        let open = Project {
+            place: shop.clone(),
+            ..Project::default()
+        };
+        known.take(vec![here, open], now());
+        assert_eq!(choose(said, &known, now()).target.as_ref(), Some(&about.0));
+        // By an order that names it, it is not said to be gone.
+        let order = Order {
+            when: "Rounding".into(),
+            target: Some(about.0.clone()),
+            ..Order::default()
+        };
+        let said = Said {
+            order: Some(&order),
+            ..Said::default()
+        };
+        let why = choose(said, &known, now()).why;
+        assert!(!why.contains("hasn't been there lately"), "{why}");
+        // Once mini has answered, what it says holds.
+        let mini = project("mini", "~/storefront", MINUTE, vec![]);
+        known.take(vec![mini], now());
+        assert!(known.find(&about.0).is_none());
+    }
+
+    #[test]
+    fn what_is_worked_in_is_not_left_out_for_many_folders_that_never_were() {
+        let mut known = Projects::default();
+        let named = |n: usize| Project {
+            place: place("", &format!("~/repos/{n}")),
+            ..Project::default()
+        };
+        let mut told: Vec<Project> = (0..PROJECTS_MOST).map(named).collect();
+        told.push(project("mini", "~/storefront", DAY, vec![]));
+        take(&mut known, told, now());
+        assert_eq!(known.known.len(), PROJECTS_MOST);
+        assert!(known.known.iter().any(|p| p.place.machine.is_some()));
     }
 
     #[test]
