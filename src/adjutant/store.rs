@@ -1,17 +1,20 @@
-//! What Adjutant keeps between runs: four files in a folder of its own, which nobody but
+//! What Adjutant keeps between runs: some files in a folder of its own, which nobody but
 //! the user can read, and the attachments they asked for.
 //!
-//! `mail.json` and `tickets.json` hold what was fetched, `projects.json` what the window
-//! told of the projects on every machine, and `requests.json` what was made of it all
-//! and what the user did. Each is whole by itself: whichever of them is newer
-//! after a crash, what is missing in another is made again (a thread without a request
-//! gets one, a request without its thread waits for it).
+//! `mail.json` holds which mail accounts there are and how far each is known, `threads`
+//! their mail with a file for each thread, `tickets.json` the tickets, `projects.json`
+//! what the window told of the projects on every machine, and `requests.json` what was
+//! made of it all and what the user did. What must not be lost with one of those is in two
+//! small ones: `accounts.json` has the accounts once more, and the keys that are still to
+//! be removed; `money.json` the limit and what was spent. Each is whole by itself:
+//! whichever of them is newer after a crash, what is missing in another is made again (a
+//! thread without a request gets one, a request without its thread waits for it).
 //!
 //! A file is written beside the old one and then takes its place. One that cannot be
 //! read is put aside, and one that a newer version wrote is left as it is.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     os::{
@@ -25,6 +28,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
 use super::{model::*, words::Words};
 
@@ -34,7 +38,10 @@ const VERSION: u32 = 1;
 
 pub const MAIL: &str = "mail";
 pub const TICKETS: &str = "tickets";
+pub const THREADS: &str = "threads";
 pub const PROJECTS: &str = "projects";
+pub const ACCOUNTS: &str = "accounts";
+pub const MONEY: &str = "money";
 pub const REQUESTS: &str = "requests";
 
 const LOCK: &str = "lock";
@@ -58,7 +65,19 @@ pub struct Mailbox {
     pub history: Option<u64>,
     /// It has to be signed in to again, and why.
     pub refused: Option<String>,
+    /// Threads that Gmail could not give, or only in outline.
+    pub left: BTreeMap<String, Left>,
+    /// (Each is in a file of its own. In this one they were in the first version.)
+    #[serde(skip_serializing)]
     pub threads: BTreeMap<String, Letters>,
+}
+
+/// How often a thread was asked for in vain, since when, and when it is asked for again.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Left {
+    pub tries: u32,
+    pub since: SystemTime,
+    pub next: SystemTime,
 }
 
 /// A thread, with what is known of it beyond what is shown.
@@ -165,6 +184,47 @@ pub struct Slip {
     pub sorted: Option<Sorted>,
 }
 
+/// All of it, as it is read when the app begins.
+#[derive(Debug, Default)]
+pub struct Files {
+    pub mail: Mail,
+    pub tickets: Tickets,
+    pub requests: Requests,
+    pub projects: Projects,
+    pub accounts: Accounts,
+    pub money: Money,
+}
+
+/// The accounts, apart from what is known of them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Accounts {
+    /// The addresses of the mail accounts: by these their keys are in the Keychain.
+    pub mail: Vec<String>,
+    /// Keys that are to be removed and could not be: none of them is used.
+    pub going: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Money {
+    /// In millionths of a dollar: the limit, if the user set one, and what was spent by
+    /// month.
+    pub limit: Option<u64>,
+    pub spent: BTreeMap<String, u64>,
+    pub today: Today,
+}
+
+/// What was done on one day that nobody asked for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Today {
+    pub day: String,
+    pub spent: u64,
+    /// For which requests of each stranger a prompt was prepared.
+    pub prepared: BTreeMap<String, BTreeSet<RequestId>>,
+}
+
 /// What was made of all that, and what the user did.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -175,8 +235,7 @@ pub struct Requests {
     pub next: RequestId,
     pub entries: Vec<Entry>,
     pub unassigned: bool,
-    /// In millionths of a dollar: the limit, if the user set one, and what was spent
-    /// by month.
+    /// (Both once more from the file they are in, should that be lost.)
     pub limit: Option<u64>,
     pub spent: BTreeMap<String, u64>,
     pub batches: Vec<Batch>,
@@ -185,6 +244,8 @@ pub struct Requests {
     pub about: String,
     pub orders: Vec<Order>,
     pub last_order: u64,
+    /// When the last batch was made whose answer was lost: the next is not made soon after.
+    pub lost: Option<SystemTime>,
     /// What was being made in ClickUp: still here after a restart, nobody knows
     /// whether it was.
     pub sending: Vec<String>,
@@ -200,6 +261,9 @@ pub struct Entry {
     pub threads: Vec<ThreadId>,
     pub tickets: Vec<String>,
     pub session: Option<Linked>,
+    /// What was handed over up to then (see `Linked::typed`) is over: it has been handed over
+    /// again since.
+    pub over: u64,
     /// The last the session said, and that the user has dealt with it since.
     pub said: String,
     pub settled: bool,
@@ -223,6 +287,10 @@ pub struct Entry {
     pub prompt: Draft,
     /// What the prompt was written from, or tried to be.
     pub prompt_of: u64,
+    /// How often that came to nothing, and from what.
+    pub in_vain: (u64, u8),
+    /// The day a prompt was last written again that nobody had opened, and how often.
+    pub rewritten: (String, u8),
     pub prompt_by_user: bool,
     pub update: Draft,
     pub reply: Draft,
@@ -254,8 +322,14 @@ pub struct Chosen {
 /// Work that was handed in and is waited for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Batch {
-    pub id: String,
+    /// Its id there. None while it is on its way, and if the answer to that was lost:
+    /// then it may be there or not, and is looked for.
+    pub id: Option<String>,
     pub made: SystemTime,
+    /// It was found by its time and its size, so that it may be somebody else's who uses
+    /// the same key: what is in it will tell.
+    #[serde(default)]
+    pub doubtful: bool,
     pub items: Vec<BatchItem>,
     /// What it is taken to cost until it is back, in millionths of a dollar.
     #[serde(default)]
@@ -266,6 +340,19 @@ pub struct Batch {
     pub read: bool,
     #[serde(default)]
     pub given_up: bool,
+}
+
+impl Batch {
+    /// The word in the names of all that is in it.
+    pub fn word(&self) -> &str {
+        let name = self.items.first().map_or("", |item| item.name.as_str());
+        name.rsplit('-').next().unwrap_or_default()
+    }
+
+    /// Whether one of these names is of something in it.
+    pub fn has<'a>(&self, mut names: impl Iterator<Item = &'a String>) -> bool {
+        names.any(|name| self.items.iter().any(|item| item.name == *name))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -339,10 +426,16 @@ impl Store {
         // SAFETY: flock on a descriptor of our own; it is let go when the file is
         // closed, also when the program dies.
         match unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
-            0 => Ok(Some(Self {
-                folder: folder.to_owned(),
-                _lock: lock,
-            })),
+            0 => {
+                let store = Self {
+                    folder: folder.to_owned(),
+                    _lock: lock,
+                };
+                // (What was being written when the app was ended by force. Nobody else
+                // writes here.)
+                remove_files(&store.folder, |name| name.ends_with(".tmp"));
+                Ok(Some(store))
+            }
             _ => match io::Error::last_os_error() {
                 e if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
                 e => Err(e),
@@ -355,10 +448,13 @@ impl Store {
     }
 
     pub fn read<T: DeserializeOwned>(&self, name: &str) -> Found<T> {
-        let file = self.file(name);
-        let bytes = match fs::metadata(&file) {
+        self.read_file(&self.file(name))
+    }
+
+    fn read_file<T: DeserializeOwned>(&self, file: &Path) -> Found<T> {
+        let bytes = match fs::metadata(file) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Found::Nothing,
-            Ok(about) if about.len() <= FILE_MOST => fs::read(&file).ok(),
+            Ok(about) if about.len() <= FILE_MOST => fs::read(file).ok(),
             _ => None,
         };
         // The version alone first: the rest may be anything in a newer one.
@@ -366,23 +462,30 @@ impl Store {
         match bytes.as_ref().and_then(version) {
             Some(Version { version }) if version > VERSION => return Found::LeftAlone,
             Some(_) => {}
-            None => return self.put_aside(&file),
+            None => return self.put_aside(file),
         }
         match serde_json::from_slice::<Whole<T>>(&bytes.unwrap_or_default()) {
             Ok(whole) => Found::Read(whole.kept),
             // (Not what is wrong with it: that may have a piece of it in it.)
-            Err(_) => self.put_aside(&file),
+            Err(_) => self.put_aside(file),
         }
     }
 
-    /// The accounts in a file that cannot be read as a whole, as far as they can be made
+    /// The accounts in files that cannot be read as a whole, as far as they can be made
     /// out.
-    pub fn addresses(&self) -> Vec<String> {
-        let bytes = fs::read(self.file(MAIL)).unwrap_or_default();
-        let whole: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-        let accounts = whole["kept"]["accounts"].as_array().into_iter().flatten();
-        let addresses = accounts.filter_map(|account| account["address"].as_str());
-        addresses.map(str::to_owned).collect()
+    pub fn addresses(&self) -> BTreeSet<String> {
+        let whole = |name: &str| -> serde_json::Value {
+            let bytes = fs::read(self.file(name)).unwrap_or_default();
+            serde_json::from_slice(&bytes).unwrap_or_default()
+        };
+        let (mail, apart) = (whole(MAIL), whole(ACCOUNTS));
+        let accounts = mail["kept"]["accounts"].as_array().into_iter().flatten();
+        let addresses = accounts.map(|account| &account["address"]);
+        let apart = apart["kept"]["mail"].as_array().into_iter().flatten();
+        let all = addresses
+            .chain(apart)
+            .filter_map(|address| address.as_str());
+        all.map(str::to_owned).collect()
     }
 
     fn put_aside<T>(&self, file: &Path) -> Found<T> {
@@ -399,9 +502,100 @@ impl Store {
     }
 
     pub fn write<T: Serialize>(&self, name: &str, kept: &T) -> io::Result<()> {
-        let version = VERSION;
-        let bytes = serde_json::to_vec(&Written { version, kept }).map_err(io::Error::other)?;
-        write_private(&self.file(name), &bytes)
+        write_private(&self.file(name), &written(kept)?)
+    }
+
+    /// Write one of the small files, of which there is none when there is nothing in it.
+    pub fn write_small<T: Serialize + Default + PartialEq>(
+        &self,
+        name: &str,
+        kept: &T,
+    ) -> io::Result<()> {
+        match *kept == T::default() {
+            true => remove(&self.file(name)),
+            false => self.write(name, kept),
+        }
+    }
+
+    /// Where the mail of an account is. (Not by its address: that is nobody's business who
+    /// only sees the names of files.)
+    fn threads(&self, address: &str) -> PathBuf {
+        let hash = Sha256::digest(address.as_bytes());
+        let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        self.folder.join(THREADS).join(name)
+    }
+
+    /// All the mail of an account that can be read, and whether some of it could not. None
+    /// if a newer version wrote any of it.
+    pub fn read_threads(&self, address: &str) -> Option<(BTreeMap<String, Letters>, bool)> {
+        let (mut all, mut lost) = (BTreeMap::new(), false);
+        for entry in fs::read_dir(self.threads(address))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name();
+            let id = name.to_str().and_then(|name| name.strip_suffix(".json"));
+            let Some(id) = id.filter(|id| !id.contains('.')) else {
+                continue;
+            };
+            match self.read_file::<Letters>(&entry.path()) {
+                Found::Read(letters) if letters.thread.id == id => {
+                    all.insert(id.to_owned(), letters);
+                }
+                Found::LeftAlone => return None,
+                _ => lost = true,
+            }
+        }
+        // (It is fetched again, so that nobody needs what is left of it.)
+        remove_files(&self.threads(address), |name| {
+            name.contains(".damaged-") || name.ends_with(".tmp")
+        });
+        Some((all, lost))
+    }
+
+    /// Write one thread down; or delete it, if there is none any more. (It is surely on the
+    /// disk only once one of the others was written after it: for each of a thousand that
+    /// would take too long.)
+    pub fn write_thread(
+        &self,
+        address: &str,
+        id: &str,
+        letters: Option<&Letters>,
+    ) -> io::Result<()> {
+        let folder = self.threads(address);
+        let file = folder.join(format!("{id}.json"));
+        let Some(letters) = letters else {
+            return remove(&file);
+        };
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)?;
+        put_private(&file, &written(letters)?, false)
+    }
+
+    /// Delete the mail of all accounts but these.
+    pub fn forget_threads(&self, but: &[String]) -> io::Result<()> {
+        let kept: Vec<PathBuf> = but.iter().map(|address| self.threads(address)).collect();
+        let mut result = Ok(());
+        for entry in fs::read_dir(self.folder.join(THREADS))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if !kept.contains(&entry.path()) {
+                result = result.and(fs::remove_dir_all(entry.path()));
+            }
+        }
+        result
+    }
+
+    /// Delete what was put aside: there may be something of an account in it that is to go.
+    pub fn forget_aside(&self) {
+        remove_files(&self.folder, |name| {
+            name.contains(".damaged-") || name.ends_with(".tmp")
+        });
     }
 
     /// Delete all that is kept. (Only the lock stays, which is empty.)
@@ -471,8 +665,35 @@ pub fn put_fetched(file: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn written<T: Serialize>(kept: &T) -> io::Result<Vec<u8>> {
+    let version = VERSION;
+    serde_json::to_vec(&Written { version, kept }).map_err(io::Error::other)
+}
+
+/// Delete a file, if it is there.
+fn remove(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn remove_files(folder: &Path, which: impl Fn(&str) -> bool) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(&which) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Write a file whole or not at all, for the user's eyes only.
 pub fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    put_private(file, bytes, true)
+}
+
+/// `surely`: it is on the disk when this is over, whatever becomes of the power; and with
+/// it all that was written before, without.
+fn put_private(file: &Path, bytes: &[u8], surely: bool) -> io::Result<()> {
     let beside = file.with_extension(format!("{}.tmp", std::process::id()));
     let _ = fs::remove_file(&beside);
     let written = fs::OpenOptions::new()
@@ -484,7 +705,12 @@ pub fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
             new.write_all(bytes)?;
             // On the disk before it takes the old one's place, or a power cut could
             // leave half of it.
-            new.sync_all()
+            // SAFETY: only a descriptor of our own is given.
+            match surely {
+                true => new.sync_all(),
+                false if unsafe { libc::fsync(new.as_raw_fd()) } == 0 => Ok(()),
+                false => Err(io::Error::last_os_error()),
+            }
         });
     written
         .and_then(|()| fs::rename(&beside, file))
@@ -507,6 +733,8 @@ pub mod tests {
         dir
     }
 
+    const ME: &str = "priya@example.com";
+
     fn some() -> Mail {
         let thread = Thread {
             id: "t1".into(),
@@ -525,11 +753,78 @@ pub mod tests {
         };
         Mail {
             accounts: vec![Mailbox {
-                address: "priya@example.com".into(),
+                address: ME.into(),
                 threads: [("t1".to_owned(), letters)].into(),
                 ..Mailbox::default()
             }],
         }
+    }
+
+    #[test]
+    fn a_thread_that_cannot_be_read_goes_and_the_others_are_there() {
+        let dir = scratch("threads").join("adjutant");
+        let store = Store::claim(&dir).unwrap().unwrap();
+        let some = some().accounts[0].threads["t1"].clone();
+        let named = |id: &str| {
+            let mut letters = some.clone();
+            Arc::make_mut(&mut letters.thread).id = id.into();
+            letters
+        };
+        for id in ["a", "b", "c"] {
+            store.write_thread(ME, id, Some(&named(id))).unwrap();
+            store
+                .write_thread("sam@example.com", id, Some(&named(id)))
+                .unwrap();
+        }
+        store.write_thread(ME, "b", None).unwrap();
+        store.write_thread(ME, "never", None).unwrap();
+        fs::write(
+            store.threads(ME).join("c.json"),
+            "{\"version\":1,\"kept\":{\"thr",
+        )
+        .unwrap();
+        let ids = |address: &str| {
+            let (all, lost) = store.read_threads(address).unwrap();
+            (all.into_keys().collect::<Vec<_>>().join(" "), lost)
+        };
+        fs::write(store.threads(ME).join("d.4711.tmp"), "half of it").unwrap();
+        assert_eq!(ids(ME), ("a".to_owned(), true));
+        assert_eq!(ids(ME), ("a".to_owned(), false));
+        assert_eq!(fs::read_dir(store.threads(ME)).unwrap().count(), 1);
+        assert_eq!(ids("sam@example.com"), ("a b c".to_owned(), false));
+        // One account goes, and the other stays.
+        store
+            .forget_threads(&["sam@example.com".to_owned()])
+            .unwrap();
+        assert!(!store.threads(ME).exists());
+        assert_eq!(ids("sam@example.com"), ("a b c".to_owned(), false));
+        // What a newer version wrote is not touched.
+        fs::write(
+            store.threads("sam@example.com").join("a.json"),
+            "{\"version\":9}",
+        )
+        .unwrap();
+        assert!(store.read_threads("sam@example.com").is_none());
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_was_half_written_when_the_app_was_ended_goes_at_the_next_start() {
+        let dir = scratch("half").join("adjutant");
+        drop(Store::claim(&dir).unwrap());
+        fs::write(dir.join("mail.4711.tmp"), "half of it").unwrap();
+        let store = Store::claim(&dir).unwrap().unwrap();
+        assert!(!dir.join("mail.4711.tmp").exists());
+        // A small file with nothing in it is none.
+        let money = Money {
+            limit: Some(1),
+            ..Money::default()
+        };
+        store.write_small(MONEY, &money).unwrap();
+        assert!(matches!(store.read::<Money>(MONEY), Found::Read(its) if its == money));
+        store.write_small(MONEY, &Money::default()).unwrap();
+        assert!(!store.file(MONEY).exists());
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -542,7 +837,14 @@ pub mod tests {
         let Found::Read(mail) = store.read::<Mail>(MAIL) else {
             panic!("it is not there");
         };
-        let threads = &mail.accounts[0].threads;
+        // (The threads are not in that file.)
+        assert_eq!(mail.accounts[0].address, ME);
+        assert!(mail.accounts[0].threads.is_empty());
+        store
+            .write_thread(ME, "t1", Some(&some().accounts[0].threads["t1"]))
+            .unwrap();
+        let (threads, lost) = store.read_threads(ME).unwrap();
+        assert!(!lost);
         assert_eq!(threads["t1"].thread.subject, "Gift cards");
         assert_eq!(
             threads["t1"].thread.messages[0].at,
@@ -550,8 +852,12 @@ pub mod tests {
         );
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&dir), mode(&store.file(MAIL))), (0o700, 0o600));
+        let its = store.threads(ME);
+        assert_eq!((mode(&its), mode(&its.join("t1.json"))), (0o700, 0o600));
+        assert!(!its.to_str().unwrap().contains("priya"));
         // Nothing is left beside it.
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(&its).unwrap().count(), 1);
         store.empty().unwrap();
         assert!(matches!(store.read::<Mail>(MAIL), Found::Nothing));
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();

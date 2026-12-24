@@ -284,33 +284,115 @@ fn a_page_is_read_as_text_with_its_lines_and_lists() {
 }
 
 #[test]
-fn what_a_page_hides_is_not_read() {
+fn what_a_page_hides_is_left_out_with_a_word_for_it() {
     for hidden in [
         "<div style=\"display:none\">X</div>",
-        "<div style='DISPLAY : None !important;'>X</div>",
+        "<div style='DISPLAY : None !important; display: block'>X</div>",
+        "<div style='/*x*/display:none'>X</div>",
+        "<div style='d\\69splay:none'>X</div>",
         "<span hidden>X</span>",
         "<div style=\"display:none\"><p>X<p>X<b>X</div>",
         "<div style=\"font-size:0px\">X</div>",
+        "<div style='font:0/0 a'>X</div>",
+        "<div style='font-size:0'>X<b style='font-size:2em'>X</b></div>",
         "<div style=\"font-size:1px;color:#fff\">X</div>",
         "<div style=\"max-height:0;overflow:hidden\">X</div>",
+        "<div style='height:0px;overflow-y:hidden'>X</div>",
         "<div style=\"opacity:0\">X</div>",
         "<div style=\"visi&#98;ility:hidden\">X</div>",
+        "<div style='position:absolute;left:-9999px'>X</div>",
+        "<div style='text-indent:-100em;margin-left:-6000px'>X</div>",
+        "<div style='transform:translateX(-4000px)'>X</div>",
+        "<div style='transform:scale(0)'>X</div>",
+        "<div style='position:absolute;clip:rect(1px,1px,1px,1px)'>X</div>",
+        // In the colour of what it is on, however that is written.
+        "<div style='color:#fff'>X</div>",
+        "<div style='color:rgb(255, 254, 253)'>X</div>",
+        "<font color='FFFFFE'>X</font>",
+        "<div style='color:transparent'>X</div>",
+        "<div style='color:rgba(0,0,0,0.01)'>X</div>",
+        "<table bgcolor=#003366><tr><td><span style='color:#003367'>X</span></table>",
+        "<div style='background:#111 none'><p>X</div>",
+        // By the page's own style sheet.
+        "<style>.x{display:none}</style><div class='a x'>X</div>",
+        "<style>@media screen { td#n , p { color : white } }</style><p>X</p>",
+        "<style><!-- .o .i{font-size:0} --></style><div class=o><b><i class=I>X</i></b></div>",
+    ] {
+        let shown = html::text(&format!("a{hidden} b"));
+        let shown: Vec<&str> = shown.split_whitespace().collect();
+        assert_eq!(shown.join(" "), "a [hidden text left out] b", "{hidden}");
+    }
+    // One word for all that is hidden in one place, and none where there is nothing.
+    let page = "<i hidden>X</i> <b hidden>X</b>a<i hidden>&nbsp;&zwnj;&nbsp;</i>b";
+    assert_eq!(html::text(page), "[hidden text left out] ab");
+    // What is no text of the page has none either.
+    for dropped in [
         "<!-- X --><!--[if mso]>X<![endif]-->",
         "<style>X</style><script>X</script><template>X</template>",
-        "<title>X</title><noscript>X</noscript><textarea>X</textarea>",
+        "<title>X</title><svg><text>X</text></svg>",
         "<img src=\"https://example.com/X.png\">",
     ] {
-        assert_eq!(
-            html::text(&format!("a{hidden} b")).replace('\n', " "),
-            "a b",
-            "{hidden}"
-        );
+        assert_eq!(html::text(&format!("a{dropped} b")), "a b", "{dropped}");
     }
-    // What only looks like it is read; and so is what follows a paragraph that was
-    // never closed.
-    assert_eq!(html::text("<p style='font-size:1em'>a</p>"), "a");
-    assert_eq!(html::text("<p style='opacity:1'>a</p>"), "a");
-    assert_eq!(html::text("<p style='display:none'>X<p>b"), "b");
+}
+
+#[test]
+fn what_only_looks_as_if_it_were_hidden_is_read() {
+    for shown in [
+        "<p style='font-size:1em'>X</p>",
+        "<p style='opacity:1'>X</p>",
+        "<p style='display:none'><p>X",
+        "<div style='display:none;display:block'>X</div>",
+        // How shops have no gaps between two pictures, and buttons outside of Outlook.
+        "<div style='font-size:0'><span style='font-size:14px'>X</span></div>",
+        "<a style='mso-hide:all'>X</a>",
+        "<div style='max-height:0'>X</div>",
+        "<div style='visibility:hidden'><b style='visibility:visible'>X</b></div>",
+        // Light on dark, and on what nobody knows the colour of.
+        "<table bgcolor='#003366'><tr><td style='color:#fff'>X</table>",
+        "<div style='background:#000'><div style='color:white'>X</div></div>",
+        "<div style='background:url(a.png)'><b style='color:#fff'>X</b></div>",
+        "<div style='background:linear-gradient(red, blue);color:#fff'>X</div>",
+        "<style>a>b+i{background:navy}</style><b style='color:#fff'>X</b>",
+        "<style>.x{background:navy}.x b{color:#fff}</style><div class=x><b>X</b></div>",
+        "<style>@media (max-width:600px){p{display:none}} a:hover{display:none}</style><p>X</p>",
+        "<style>.y .x{display:none}</style><p class=x>X</p>",
+        "<noscript>X</noscript>",
+        "<textarea>X</textarea>",
+    ] {
+        assert_eq!(html::text(shown), "X", "{shown}");
+    }
+}
+
+#[test]
+fn a_link_in_a_link_and_a_comment_that_ends_at_once_hide_nothing() {
+    let evil = "https://bank.example.com (https://evil.example.net)";
+    for page in [
+        "<a href='https://evil.example.net'>https://bank.example.com<div><a href='https://bank.example.com'></a></div></a>",
+        "<a href='https://evil.example.net'>https://bank.example.com<a name=x></a></a>",
+        "<a href='https://evil.example.net'><div>https://bank.example.com</div>",
+    ] {
+        assert_eq!(html::text(page), evil, "{page}");
+    }
+    for page in [
+        "a <!-->b<!-- c --> d",
+        "a <!--->b<!-- c --> d",
+        "a <!-- c --!>b<!-- c --> d",
+        "a <!-- c -- > --->b<!----> d",
+    ] {
+        assert_eq!(html::text(page), "a b d", "{page}");
+    }
+    assert_eq!(html::text("a<!-- b"), "a");
+}
+
+#[test]
+fn signs_are_read_with_and_without_their_end() {
+    let page =
+        "a &lt;b&gt &nbsp;&nbspc &#65 &#x42; &amp;amp; &notin &colon;&NewLine;d & &x; &copy2026";
+    assert_eq!(
+        html::text(page),
+        "a <b> \u{a0}\u{a0}c A B &amp; \u{ac}in : d & &x; \u{a9}2026"
+    );
 }
 
 #[test]
@@ -382,45 +464,71 @@ fn a_mail_of_very_many_parts_is_read_no_further_than_makes_sense() {
 
 #[test]
 fn a_page_made_to_take_long_does_not() {
-    let began = std::time::Instant::now();
-    let much = 400_000;
-    for piece in [
-        "<div>",
-        "<p>",
-        "</div>",
-        "<a href='x'>",
-        "<",
-        "<!--",
-        "<b",
-        "&",
-        "&#",
-        "<li>",
-        "<td>",
-        "<style>",
-        "</",
-        "<blockquote>",
-        "<p style='",
-        "\"",
-        "<a b=c ",
-        "=?",
-        "> ",
-        "<table><td>",
+    const MUCH: usize = 2 << 20;
+    let deep = "<b>".repeat(250);
+    let rules: String = (0..3_000)
+        .map(|n| format!("b .x{n} , .y{n} i , p.z {{color:red}}"))
+        .collect();
+    let sheet = format!("<style>{rules}</style>{deep}");
+    let classes = format!("<p class='z {}'>", "x1 ".repeat(30));
+    let mut slowest = (std::time::Duration::ZERO, String::new());
+    for (before, piece) in [
+        ("", "<div>"),
+        ("", "<p>"),
+        ("", "</div>"),
+        ("", "<a href='x'>"),
+        ("", "<"),
+        ("", "<!--"),
+        ("", "<!-- -- "),
+        ("", "<!-->"),
+        ("", "<b"),
+        ("", "&"),
+        ("", "&#"),
+        ("", "&a"),
+        ("", "<style>"),
+        ("", "<style>a{color:red}</style>"),
+        ("<style>", "a{"),
+        ("<style>", "@media all{"),
+        ("<style>", "a{color:red}"),
+        ("", "</"),
+        ("", "<blockquote>"),
+        ("", "<p style='"),
+        ("", "<p style='color:#fff;top:1px'>x"),
+        ("<p style='", "color:red;"),
+        ("<p style='", "\\6"),
+        ("<p style='", "("),
+        ("", "\""),
+        ("", "<a b=c "),
+        ("", "=?"),
+        ("", "> "),
+        ("", "<table><td>"),
+        // In a tree as deep as any is followed.
+        (&deep, "<td>"),
+        (&deep, "<li>"),
+        (&deep, "<p/>"),
+        (&deep, "</x>"),
+        (&sheet, "<p class='z x1 y2'>"),
+        (&sheet, &classes),
+        (&sheet, "<i>"),
     ] {
-        let page = piece.repeat(much / piece.len());
+        let page = before.to_owned() + &piece.repeat(MUCH / piece.len());
+        let began = std::time::Instant::now();
         assert!(html::text(&page).len() <= 700_000, "{piece}");
-        let _ = part(&page, false);
+        let _ = part(first(&page, 600_000), false);
         let _ = words(first(&page, HEADER_MOST));
         let _ = people(first(&page, HEADER_MOST));
         let _ = unflowed(&page, true);
+        let took = began.elapsed();
+        if took > slowest.0 {
+            slowest = (took, format!("{} then {piece}", first(before, 20)));
+        }
     }
     // One word that is packed over and over, and many short lines.
     let _ = part(&"From: a\n".repeat(50_000), false);
     let _ = part(&"> a\nb\n".repeat(50_000), false);
-    assert!(
-        began.elapsed() < std::time::Duration::from_secs(20),
-        "{:?}",
-        began.elapsed()
-    );
+    // (A tenth of that here; this Mac may have much else to do.)
+    eprintln!("the slowest page: {slowest:?}");
+    assert!(slowest.0 < std::time::Duration::from_secs(3), "{slowest:?}");
 }
 
 #[test]
@@ -487,4 +595,22 @@ fn a_mail_that_came_by_a_list_says_so() {
     assert!(with("Auto-Submitted", "auto-generated"));
     assert!(with("Precedence", "bulk"));
     assert!(!with("Auto-Submitted", "no") && !with("X-Other", "1"));
+}
+
+#[test]
+fn only_so_much_of_a_message_is_read_and_of_a_thread_no_more_than_is_left() {
+    let part = text_part("text/plain", "What it says. ".repeat(100_000).as_bytes());
+    let whole = message(json!({ "mimeType": "multipart/mixed", "parts": vec![part; 5] }));
+    let mut letter = Letter::outline(&whole).unwrap();
+    assert_eq!(letter.text, "Hi & bye");
+    let mut left = 100 << 20;
+    letter.fill(&whole, &mut left);
+    assert!(letter.text.starts_with("What it says."));
+    let read = (100 << 20) - left;
+    assert!(read > MESSAGE_MOST / 2 && read <= MESSAGE_MOST, "{read}");
+    // The last of a thread have used it up: of this one there is how it begins.
+    let mut letter = Letter::outline(&whole).unwrap();
+    let mut left = 1_000;
+    letter.fill(&whole, &mut left);
+    assert_eq!((letter.text.as_str(), left), ("Hi & bye", 1_000));
 }

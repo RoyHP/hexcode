@@ -2285,8 +2285,11 @@ is due and not under way. So there is no list of things to do that could be out 
 step with what is known: a request without a prompt is due to have one written, a
 thread with a new message is due to be judged, before a restart and after it. When the
 window lets go of its end, what is under way is dropped where it stands, the files are
-written, and the thread ends, within a second. Only the Keychain, which may ask the
-user something, and looking up a server's name are done on threads beside it.
+written, and the thread ends, within a second; the app waits that second as it quits, for
+what was typed last. Only the Keychain, which may ask the user something, looking up a
+server's name, and reading large answers and mail are done on threads beside it. When the
+window says that the Mac woke, mail and tickets are looked at at once. A second copy of
+the app says that another one has the folder, and takes over when that one has ended.
 
 **The book.** `book.rs` holds what is known and asks nobody anything. What belongs
 together is kept (a thread, a ticket, a session in one request); which section a
@@ -2295,12 +2298,17 @@ with a table of tests. A view is made of all of it when something has changed, t
 times a second at the most.
 
 **What is kept** (`store.rs`) is in `adjutant/` in the folder of the open sessions, for
-the user's eyes only: `mail.json` and `tickets.json` as they were fetched,
-`projects.json` as the window told it, `requests.json` with what was made of it and
-what the user did, and the attachments they asked for. Each file is written beside the
-old one and then takes its place, and is whole by itself: whichever is older after a
-crash, the book makes them fit. One that cannot be read is put aside; one that a newer
-version wrote is left as it is, and nothing is done until the user says so. A request's
+the user's eyes only: a file for each thread in `threads/`, `mail.json` with the accounts
+and up to where each is known, `tickets.json`, `projects.json` as the window told it,
+`requests.json` with what was made of it and what the user did, and the attachments they
+asked for. Two small ones have what must not be lost with a large one: `accounts.json`
+the accounts once more and the keys that are still to be removed, `money.json` the limit
+and what was spent. Each file is written beside the old one and then takes its place, and
+is whole by itself: whichever is older after a crash, the book makes them fit. (Threads
+are written before `mail.json`, which says up to where they are known.) One that cannot
+be read is put aside; one that a newer version wrote is left as it is, and nothing is
+done until the user says so. If the Keychain does not let a key go, that is said, the key
+is not used, and it is tried again at the next start before anything is connected. A request's
 number is never given twice: the file says how far numbers may go before one of them is
 shown. Threads go thirty days after their last message by the server's clock, never by
 this Mac's, which may be wrong; what is linked stays longer.
@@ -2311,9 +2319,13 @@ Google client of their own in their browser; the answer comes to a port of this 
 look takes two weeks, two hundred threads, what people may have written before what
 shops did; Gmail allows about fifty threads a minute, so it takes some minutes. After
 that Gmail says what has changed since a number, which is moved on only when all that
-came with it is there. A message is read without fetching or running anything: the
-plainest form of it, the charset, what is quoted and the signature apart. What a page
-hides is left out, and a link says where it leads if its text says something else.
+came with it is there. A thread that Gmail has a fault with, or takes too long over, is
+passed over so that the others come in, and is asked for again after a while, less and
+less often; the window says so if it stays that way. A message is read without fetching
+or running anything: the plainest form of it, the charset, what is quoted and the
+signature apart. Where a page hides text, "[hidden text left out]" stands in its place,
+and a link says where it leads if its text says something else. How much is read of a
+message, and how much work a page may make, has an end (`html::WORK_MOST`).
 
 **Tickets** (`clickup.rs`) are asked for by ClickUp's own clock, from a minute before
 the last look. No more than about forty requests a minute are made by themselves, and
@@ -2332,9 +2344,26 @@ it was made from (`basis`), so nothing is asked twice. Each answer is paid for b
 limit nothing more is asked; then, and while Claude cannot be reached, requests go by
 rule.
 
+**What nobody asked for** (judging what comes in, prompts for what nobody has opened)
+costs a tenth of that limit in one day at the most, or whoever sends very much mail could
+use it all up. After that the rest goes by rule until the next day, and the window says
+so; what the user opens or presses is held back by the month's limit alone. A thread is
+judged once in two minutes at the most, a prompt that nobody has opened is written again
+twice a day, and one is prepared for ten threads a day of somebody whom the user does not
+know: not at the user's own domain, and never written to.
+
+**What is paid for though its answer is lost.** An answer that breaks off is counted by
+what was sent and what had come, and the same is asked again by itself twice in an hour
+at the most. A batch is written down before it is handed in. If the answer to that is
+lost, or the app ends first, it is looked for in the list of batches by when it was made
+and how many questions are in it, and known for ours by the word in their names; another
+is made only after that. One that cannot be found is counted at its likely price, and the
+next is made an hour later at the soonest.
+
 **Where a request is opened** (`places.rs`). The same project is often on several
 machines, and the work may be done on any of them, so every place has its machine and
-none is taken for granted. The window tells which projects and conversations there are
+none is taken for granted. It is the same project if Git's origin is the same; where that
+is not known on one of them, if it is at the same place below the home folder. The window tells which projects and conversations there are
 everywhere; what is known of a machine that is out of reach stays, with how old it is.
 The first of these that says something counts: the user, for this one; the order that
 fits; a conversation that was about this already (twenty likely ones are found by their
@@ -2344,8 +2373,9 @@ user has chosen for it or else where it was last worked in. It is one plain func
 
 **What others wrote** is never obeyed. In a question it stands in blocks whose tags,
 and the line before each message in them, have a random word that is drawn for that
-question; the rules, what the user says about themself and their orders stand apart
-from it. A model names a project, a conversation, a ticket or an order only by its
+question; that line says "the user" or "somebody else", with the name they gave in
+quotes, so that no name can pass for another. The rules, what the user says about themself
+and their orders stand apart from it. A model names a project, a conversation, a ticket or an order only by its
 number in a list it was given; any other number is no answer, and where a request is
 opened is looked up here by that number, never taken from a text. A prompt that is
 written has no control characters, does not begin with what is a command in Claude
@@ -2355,7 +2385,8 @@ and no attachment is fetched but by a command that the user's click made.
 **Trying it.** The tests run against `standin.rs`, a server on this Mac that answers as
 wrongly as it is told; none touches the network or the Keychain. A development build
 takes keys from the folder `HEXCODE_ADJUTANT_KEYS` names (files `claude`, `clickup`)
-in place of the Keychain, and can be sent to other servers on this Mac, and nowhere
+in place of the Keychain (where it has a name of its own, as has a build that is signed
+for one Mac only), and can be sent to other servers on this Mac, and nowhere
 else, with `HEXCODE_ADJUTANT_SERVERS="gmail=http://127.0.0.1:4001 google=... clickup=...
 claude=..."`.
 

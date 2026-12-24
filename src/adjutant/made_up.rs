@@ -762,7 +762,7 @@ impl Engine {
                     );
                 }
             }),
-            Command::CheckNow => self.view.checked = ago(0),
+            Command::CheckNow | Command::Woke => self.view.checked = ago(0),
             Command::Dismiss(id) => self.change(id, |r| r.section = Section::Nothing),
             Command::Restore(id) => self.change(id, |r| r.section = Section::NeedsYou),
             Command::Link(id, ticket) => {

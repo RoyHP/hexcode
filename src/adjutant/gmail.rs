@@ -35,6 +35,8 @@ use super::{
 };
 
 const SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
+/// So many connections are open at once while the browser is waited for.
+const OPEN_MOST: usize = 50;
 /// How long the user has to sign in.
 const TO_SIGN_IN: Duration = Duration::from_secs(5 * 60);
 /// How long whoever connected to the port has to say what they want.
@@ -54,8 +56,12 @@ const FIRST_THREADS: usize = 200;
 /// More changes than this are not followed one by one.
 const CHANGES_PAGES: usize = 20;
 const CHANGES_MOST: usize = 1_000;
+/// So many threads that cannot be had are left in one look.
+const LEFT_MOST: usize = 10;
 /// How many messages of a thread are kept, the last ones.
 const MESSAGES_MOST: usize = 30;
+/// How much of a thread is read, in bytes as they come.
+const READ_MOST: usize = 12 << 20;
 const PEOPLE_MOST: usize = 40;
 
 /// What the user signed in with, and got for it: all that is needed to read their
@@ -121,17 +127,22 @@ pub struct Known {
     pub history: Option<u64>,
     /// The threads, each with the number of its last change that was seen.
     pub threads: BTreeMap<String, u64>,
+    /// Those that could not be had the last time, and whether it is time to try again.
+    pub left: BTreeMap<String, bool>,
 }
 
 /// One thing that was found while looking.
 #[derive(Debug)]
 pub enum Found {
-    /// A thread as it is now, and whether its last message is unread.
-    Thread(Box<Letters>, bool),
+    /// A thread as it is now, whether its last message is unread, and whether all of it is
+    /// there: if not it is to be tried again some other time.
+    Thread(Box<Letters>, bool, bool),
     /// It was deleted, or is no mail any more that is to be looked at.
     Gone(String),
     /// The user has read it in Gmail.
     Seen(String),
+    /// It could not be had at all, though Gmail answers otherwise: this one too.
+    Left(String),
 }
 
 #[derive(Debug)]
@@ -149,25 +160,22 @@ pub fn said(failure: &Failure) -> (String, bool) {
     };
     match why {
         "invalid_grant" => (
-            "Google has ended this sign-in: connect it again. (It does so after seven days \
-             while the Google project is in testing; publish it there.)"
+            "Google ended this sign-in. Sign in again. (Google does this every seven days while your project is in testing. Publish it to stop that.)"
                 .to_owned(),
             true,
         ),
         "invalid_client" | "unauthorized_client" | "deleted_client" => (
-            "Google does not know this client id and secret: connect it again with those \
-             that are in your Google project now."
+            "Google doesn't recognize this client ID and secret. Sign in again with the ones in your Google project now."
                 .to_owned(),
             true,
         ),
         "insufficientPermissions" | "ACCESS_TOKEN_SCOPE_INSUFFICIENT" => (
-            "Reading mail was not allowed when you signed in: connect it again and leave \
-             the tick there."
+            "You didn't allow reading mail when you signed in. Sign in again and leave that box checked."
                 .to_owned(),
             true,
         ),
         "accessNotConfigured" | "SERVICE_DISABLED" => (
-            "The Gmail API is not switched on in your Google project: enable it there.".to_owned(),
+            "The Gmail API is off in your Google project. Turn it on there.".to_owned(),
             false,
         ),
         "admin_policy_enforced" => (
@@ -176,7 +184,7 @@ pub fn said(failure: &Failure) -> (String, bool) {
             true,
         ),
         _ if *failure == Failure::SignedOut => (
-            "Google does not take this sign-in any more: connect it again.".to_owned(),
+            "Google no longer accepts this sign-in. Sign in again.".to_owned(),
             true,
         ),
         _ => (failure.said("Gmail"), false),
@@ -282,7 +290,7 @@ impl Gmail {
                         .seen
                         .into_iter()
                         .for_each(|id| tell(Found::Seen(id)));
-                    self.fetch(changes.threads, own, &mut tell).await?;
+                    self.fetch(changes.threads, own, known, &mut tell).await?;
                     return Ok(looked);
                 }
                 // Gmail does not remember as far back.
@@ -294,7 +302,7 @@ impl Gmail {
         // again, and not missed.)
         let (_, history, at) = self.profile().await?;
         let wanted = self.recent(known).await?;
-        self.fetch(wanted, own, &mut tell).await?;
+        self.fetch(wanted, own, known, &mut tell).await?;
         Ok(Looked { history, at })
     }
 
@@ -365,33 +373,63 @@ impl Gmail {
         Err(Failure::No(404, String::new()))
     }
 
+    /// Fetch these, and those that were left before and are due. One that Gmail has a
+    /// fault with, or that takes too long or makes no sense, is left: it does not keep the
+    /// others from being fetched, today or ever.
     async fn fetch(
         &self,
         threads: Vec<String>,
         own: &[String],
+        known: &Known,
         tell: &mut impl FnMut(Found),
     ) -> Result<(), Failure> {
-        let mut senseless = 0;
-        for id in threads {
-            match self.thread(&id, own).await {
-                Ok(Some((letters, unread))) => {
-                    senseless = 0;
-                    tell(Found::Thread(Box::new(letters), unread));
+        let waits = |id: &String| known.left.get(id) == Some(&false);
+        let mut wanted: Vec<String> = threads.into_iter().filter(|id| !waits(id)).collect();
+        let due = known.left.iter().filter(|(_, due)| **due);
+        for (id, _) in due {
+            // (At the end: they may take their time.)
+            wanted.retain(|its| its != id);
+            wanted.push(id.clone());
+        }
+        let (mut in_a_row, mut in_all) = (0, 0);
+        for id in wanted {
+            let failure = match self.thread(&id, own).await {
+                Ok(Some((letters, unread, failure))) => {
+                    in_a_row = 0;
+                    tell(Found::Thread(Box::new(letters), unread, failure.is_none()));
+                    continue;
                 }
-                Ok(None) | Err(Failure::No(404, _)) => tell(Found::Gone(id)),
-                // One that cannot be read does not keep the others from being.
-                Err(Failure::Rubbish | Failure::TooLarge) if senseless < 5 => senseless += 1,
+                Ok(None) | Err(Failure::No(404, _)) => {
+                    in_a_row = 0;
+                    tell(Found::Gone(id));
+                    continue;
+                }
+                Err(failure) if is_of_one(&failure) => failure,
                 Err(failure) => return Err(failure),
+            };
+            tell(Found::Left(id));
+            in_a_row += 1;
+            in_all += 1;
+            // One after the other: it may be Gmail that has a fault, and not these. A
+            // question that costs it nothing tells; and with very many the next look goes
+            // on where this one ends.
+            if in_all >= LEFT_MOST || (in_a_row % 3 == 0 && self.profile().await.is_err()) {
+                return Err(failure);
             }
         }
         Ok(())
     }
 
-    async fn thread(&self, id: &str, own: &[String]) -> Result<Option<(Letters, bool)>, Failure> {
+    /// A thread as it is now, whether its last message is unread, and why it is only there
+    /// in outline though that may be otherwise another time.
+    async fn thread(&self, id: &str, own: &[String]) -> Result<Option<Fetched>, Failure> {
         let path = format!("threads/{}", escaped(id));
+        let mut why = None;
         let answer = match self.get(&format!("{path}?format=full"), THREAD_UNITS).await {
-            // Too much of it, or nested too deep: who wrote and how each begins will do.
-            Err(Failure::TooLarge | Failure::Rubbish) => {
+            // Who wrote and how each begins will do: of one that is too much, or nested too
+            // deep, for good; else until it can be had.
+            Err(failure) if is_of_one(&failure) => {
+                why = Some(failure).filter(|f| !matches!(f, Failure::TooLarge | Failure::Rubbish));
                 let path = format!("{path}?format=metadata");
                 self.get(&path, THREAD_UNITS / 3).await?
             }
@@ -400,8 +438,25 @@ impl Gmail {
         if answer.body["id"].as_str() != Some(id) {
             return Err(Failure::Rubbish);
         }
-        let address = own.first().map(String::as_str).unwrap_or_default();
-        Ok(letters(&answer.body, address, own))
+        // (Aside: a mail may be made to take long, and nothing else waits for it.)
+        let own = own.to_vec();
+        let read = tokio::task::spawn_blocking(move || {
+            let address = own.first().map(String::as_str).unwrap_or_default();
+            letters(&answer.body, address, &own)
+        });
+        let read = read.await.map_err(|_| Failure::Rubbish)?;
+        Ok(read.map(|(letters, unread)| (letters, unread, why)))
+    }
+}
+
+type Fetched = (Letters, bool, Option<Failure>);
+
+/// Whether a failure may well be about the one thread that was asked for.
+fn is_of_one(failure: &Failure) -> bool {
+    match failure {
+        Failure::Rubbish | Failure::TooLarge | Failure::Lost => true,
+        Failure::No(status, _) => *status >= 500 || *status == 408,
+        _ => false,
     }
 }
 
@@ -435,8 +490,9 @@ impl Gmail {
             // (A small one is in the message.)
             None => body.clone(),
         };
-        let data = fetched["data"].as_str().ok_or(Failure::Rubbish)?;
-        let bytes = unpacked_whole(data).ok_or(Failure::Rubbish)?;
+        let read = move || fetched["data"].as_str().and_then(unpacked_whole);
+        let bytes = tokio::task::spawn_blocking(read).await.ok().flatten();
+        let bytes = bytes.ok_or(Failure::Rubbish)?;
         match bytes.len() as u64 > ATTACHMENT_MOST {
             true => Err(Failure::TooLarge),
             false => Ok(bytes),
@@ -530,14 +586,20 @@ fn letters(whole: &Value, address: &str, own: &[String]) -> Option<(Letters, boo
     let messages = whole["messages"].as_array()?;
     let is_own = |person: &Person| own.iter().any(|a| a.eq_ignore_ascii_case(&person.address));
     let away = ["DRAFT", "TRASH", "SPAM", "CHAT"];
-    // (Of a thread with thousands of messages only the end is read.)
+    // (Of a thread with thousands of messages only the end is looked at, and of that the
+    // last ones are read.)
     let from = messages.len().saturating_sub(200);
-    let mut all: Vec<Letter> = messages[from..]
+    let mut all: Vec<(Letter, &Value)> = messages[from..]
         .iter()
-        .filter_map(Letter::read)
-        .filter(|letter| !away.iter().any(|label| letter.has(label)))
+        .filter_map(|message| Some((Letter::outline(message)?, message)))
+        .filter(|(letter, _)| !away.iter().any(|label| letter.has(label)))
         .collect();
-    all.sort_by_key(|letter| letter.at);
+    all.sort_by_key(|(letter, _)| letter.at);
+    let mut left = READ_MOST;
+    for (letter, message) in all.iter_mut().rev().take(MESSAGES_MOST) {
+        letter.fill(message, &mut left);
+    }
+    let all: Vec<Letter> = all.into_iter().map(|(letter, _)| letter).collect();
     let last = all.last()?;
     let unread = last.has("UNREAD");
     // (By Gmail's word alone: anybody can put the user's address on a mail.)
@@ -640,7 +702,7 @@ pub async fn sign_in(
     let listener = TcpListener::bind(("127.0.0.1", 0)).await;
     let port = listener.as_ref().ok().and_then(|l| l.local_addr().ok());
     let (Ok(listener), Some(port)) = (listener, port.map(|at| at.port())) else {
-        return Err("No port could be opened on this Mac for Google's answer.".into());
+        return Err("HexCode couldn't listen for Google's answer on this Mac.".into());
     };
     let wanted = Wanted {
         state: random()?,
@@ -660,13 +722,41 @@ pub async fn sign_in(
         ("prompt", "consent"),
     ]);
     open(format!("{}?{query}", servers.consent));
-    let code = tokio::time::timeout(TO_SIGN_IN, answer(listener, &wanted.state)).await;
-    let code = code.map_err(|_| "Nobody signed in within five minutes.".to_owned())??;
+    let came = tokio::time::timeout(TO_SIGN_IN, answer(listener, &wanted.state)).await;
+    let (browser, code) = came.map_err(|_| "No one signed in within five minutes.".to_owned())?;
+    // (What is to last of it comes with Google's answer.)
+    let grant = Grant {
+        client: client.to_owned(),
+        secret: Secret::new(secret.reveal().trim()),
+        refresh: Secret::new(""),
+    };
+    // (The page waits until it is known how it went: what it says is true then.)
+    let was_let_in = code.is_ok();
+    let signed_in = match code {
+        Ok(code) => confirmed(net, servers, &wanted, &code, grant).await,
+        Err(why) => Err(why),
+    };
+    let words = match (&signed_in, was_let_in) {
+        (Ok(_), _) => "HexCode is signed in. You can close this page.",
+        (Err(_), false) => "HexCode wasn't given access. You can close this page.",
+        (Err(_), true) => "That didn't work. Go back to HexCode to see why.",
+    };
+    show(browser, "200 OK", words).await;
+    signed_in
+}
 
+/// Have Google confirm what the browser came back with, and say whose mail it is.
+async fn confirmed(
+    net: &Net,
+    servers: &Arc<Servers>,
+    wanted: &Wanted,
+    code: &Secret,
+    mut grant: Grant,
+) -> Result<(String, Gmail), String> {
     let fields = [
         ("grant_type", "authorization_code"),
-        ("client_id", client),
-        ("client_secret", secret.reveal().trim()),
+        ("client_id", &grant.client),
+        ("client_secret", grant.secret.reveal()),
         ("code", code.reveal()),
         ("code_verifier", &wanted.verifier),
         ("redirect_uri", &wanted.redirect),
@@ -684,11 +774,7 @@ pub async fn sign_in(
     else {
         return Err("Google's answer did not have a lasting sign-in in it: try again.".into());
     };
-    let grant = Grant {
-        client: client.to_owned(),
-        secret: Secret::new(secret.reveal().trim()),
-        refresh: Secret::new(refresh),
-    };
+    grant.refresh = Secret::new(refresh);
     let gmail = Gmail::new(net.clone(), servers.clone(), grant);
     *gmail.access.lock().await = Some(access);
     let (address, _, _) = gmail.profile().await.map_err(|failure| said(&failure).0)?;
@@ -696,10 +782,13 @@ pub async fn sign_in(
 }
 
 /// Wait for the browser to come back with an answer to our own question: anybody on
-/// this Mac, and any page open in a browser, can knock here.
-async fn answer(listener: TcpListener, state: &str) -> Result<Secret, String> {
-    // Browsers open connections and say nothing on them: none holds up another.
+/// this Mac, and any page open in a browser, can knock here. With it comes the
+/// connection, on which the browser waits for what there is to show.
+async fn answer(listener: TcpListener, state: &str) -> (TcpStream, Result<Secret, String>) {
+    // Browsers open connections and say nothing on them: none holds up another, and with
+    // too many of them the oldest has to go.
     let mut open = tokio::task::JoinSet::new();
+    let mut oldest = std::collections::VecDeque::new();
     loop {
         tokio::select! {
             knock = listener.accept() => {
@@ -707,9 +796,12 @@ async fn answer(listener: TcpListener, state: &str) -> Result<Secret, String> {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
-                if open.len() < 50 {
-                    let state = state.to_owned();
-                    open.spawn(tokio::time::timeout(TO_ASK, heard(stream, state)));
+                let state = state.to_owned();
+                oldest.push_back(open.spawn(tokio::time::timeout(TO_ASK, heard(stream, state))));
+                if oldest.len() > OPEN_MOST
+                    && let Some(oldest) = oldest.pop_front()
+                {
+                    oldest.abort();
                 }
             }
             Some(heard) = open.join_next() => {
@@ -722,7 +814,10 @@ async fn answer(listener: TcpListener, state: &str) -> Result<Secret, String> {
 }
 
 /// What one connection says. None if it is not the answer.
-async fn heard(mut stream: TcpStream, state: String) -> Option<Result<Secret, String>> {
+async fn heard(
+    mut stream: TcpStream,
+    state: String,
+) -> Option<(TcpStream, Result<Secret, String>)> {
     let mut said = Vec::new();
     let mut piece = [0u8; 2048];
     while !said.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -733,12 +828,17 @@ async fn heard(mut stream: TcpStream, state: String) -> Option<Result<Secret, St
         said.extend_from_slice(&piece[..read]);
     }
     let said = String::from_utf8_lossy(&said);
-    let answer = answered(said.lines().next()?, &state);
-    let (status, words) = match &answer {
-        Some(Ok(_)) => ("200 OK", "HexCode is signed in. You can close this page."),
-        Some(Err(_)) => ("200 OK", "HexCode was not let in. You can close this page."),
-        None => ("404 Not Found", "There is nothing here."),
-    };
+    match answered(said.lines().next()?, &state) {
+        Some(answer) => Some((stream, answer)),
+        None => {
+            show(stream, "404 Not Found", "There is nothing here.").await;
+            None
+        }
+    }
+}
+
+/// Show a page with these words to the browser.
+async fn show(mut browser: TcpStream, status: &str, words: &str) {
     let page = format!(
         "<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\"><title>HexCode</title>\
          <body style=\"font: 17px -apple-system, sans-serif; margin: 20vh auto; \
@@ -752,9 +852,11 @@ async fn heard(mut stream: TcpStream, state: String) -> Option<Result<Secret, St
         page.len()
     );
     // (Whether the browser still wants to know changes nothing.)
-    let _ = stream.write_all((head + &page).as_bytes()).await;
-    let _ = stream.shutdown().await;
-    answer
+    let said = async {
+        let _ = browser.write_all((head + &page).as_bytes()).await;
+        let _ = browser.shutdown().await;
+    };
+    let _ = tokio::time::timeout(TO_ASK, said).await;
 }
 
 /// The answer in the first line of a request, if it is one to our question.
@@ -773,9 +875,9 @@ fn answered(line: &str, state: &str) -> Option<Result<Secret, String>> {
     }
     match (value("code"), value("error").as_deref()) {
         (Some(code), None) if !code.is_empty() => Some(Ok(Secret::new(code))),
-        (_, Some("access_denied")) => Some(Err("You did not let HexCode in.".into())),
+        (_, Some("access_denied")) => Some(Err("You didn't give HexCode access.".into())),
         (_, Some(_)) => Some(Err(
-            "Google did not let you sign in with this client.".into()
+            "Google wouldn't let you sign in with this client.".into()
         )),
         _ => None,
     }

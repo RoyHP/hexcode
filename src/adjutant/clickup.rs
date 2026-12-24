@@ -75,13 +75,12 @@ pub struct Looked {
 pub fn said(failure: &Failure) -> (String, bool) {
     match failure {
         Failure::SignedOut => (
-            "ClickUp does not take this token: make a new one there (Settings, Apps) and \
-             connect it again."
+            "ClickUp doesn't accept this token. Create a new one there (Settings, Apps) and connect again."
                 .to_owned(),
             true,
         ),
         Failure::No(403, _) => (
-            "ClickUp does not let you into this workspace.".to_owned(),
+            "ClickUp doesn't give you access to this workspace.".to_owned(),
             false,
         ),
         failure => (failure.said("ClickUp"), false),
@@ -318,7 +317,7 @@ fn not_done(failure: &Failure, what: &str) -> String {
     let why = said(failure).0;
     let why = why.trim_end_matches('.');
     match was_not_done(failure) {
-        true => format!("{why}: {what} was not made."),
+        true => format!("{why}: {what} wasn't created."),
         false => {
             format!("{why}: {what} may be there or not. Look in ClickUp before you make it again.")
         }

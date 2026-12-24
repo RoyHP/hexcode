@@ -6,7 +6,7 @@
 //! declined, cut off, or not in that shape) is no answer; what it cost is counted all
 //! the same.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 // (Of the crate's two sets of types only the one that knows of fallbacks is used, also
 // where the other would do: each of them makes the app a good deal larger.)
@@ -18,8 +18,8 @@ use anthropic::{
         BetaJsonOutputFormat, BetaMessage, BetaMessageParam, BetaMessageStreamEvent,
         BetaOutputConfig, BetaTextBlockParam, MessageCreateParams,
         batches::{
-            BatchCreateRequest, BatchCreateRequestParams, BetaMessageBatchProcessingStatus,
-            BetaMessageBatchResult,
+            BatchCreateRequest, BatchCreateRequestParams, BatchListParams,
+            BetaMessageBatchProcessingStatus, BetaMessageBatchResult,
         },
     },
 };
@@ -58,7 +58,10 @@ pub enum Ended {
     /// Too much was asked, or there is a fault at the other end.
     Busy(Option<Duration>),
     Fault(u16),
+    /// It was not reached: nothing was asked.
     Offline,
+    /// It was asked, but there was no answer, or not all of one: it may be paid for.
+    Lost,
     /// It was in a batch that came to nothing for it.
     Dropped,
 }
@@ -67,7 +70,7 @@ impl Ended {
     /// Whether the same question may well be answered later.
     pub fn passing(self) -> bool {
         match self {
-            Self::Busy(_) | Self::Offline | Self::Dropped => true,
+            Self::Busy(_) | Self::Offline | Self::Lost | Self::Dropped => true,
             Self::Fault(status) => status >= 500 || status == 408 || status == 409,
             _ => false,
         }
@@ -86,18 +89,19 @@ impl Ended {
     pub fn said(self) -> &'static str {
         match self {
             Self::Declined => "Claude declined to answer this one.",
-            Self::TooLong => "Claude's answer was longer than it may be.",
-            Self::Shapeless => "Claude's answer could not be read.",
-            Self::Key => "Anthropic does not take this key: connect Claude again.",
-            Self::NotAllowed => "This key may not use the models that Adjutant asks.",
+            Self::TooLong => "Claude's answer was too long.",
+            Self::Shapeless => "Claude's answer couldn't be read.",
+            Self::Key => "Anthropic doesn't accept this key. Connect Claude again.",
+            Self::NotAllowed => "This key can't use the models Adjutant needs.",
             Self::Money => {
                 "There is no credit left on this key, or its limit is reached: see Billing in \
                  the Claude Console."
             }
-            Self::Busy(_) => "Claude is asked too much at the moment.",
-            Self::Fault(_) => "There is a fault at Anthropic at the moment.",
-            Self::Offline => "Claude cannot be reached.",
-            Self::Dropped => "Claude did not get to this one.",
+            Self::Busy(_) => "Claude is too busy right now.",
+            Self::Fault(_) => "Anthropic is having a problem right now.",
+            Self::Offline => "Claude can't be reached.",
+            Self::Lost => "Claude's answer broke off.",
+            Self::Dropped => "Claude didn't get to this one.",
         }
     }
 
@@ -125,7 +129,9 @@ impl Ended {
                 let status = error.status().as_u16();
                 Self::of_api(&error.kind(), status, error.retry_after())
             }
-            CallError::Timeout(_) | CallError::Connection(_) => Self::Offline,
+            CallError::Timeout(error) if error.is_connect() => Self::Offline,
+            CallError::Connection(error) if error.is_connect() => Self::Offline,
+            CallError::Timeout(_) | CallError::Connection(_) => Self::Lost,
             CallError::Decode(_) => Self::Shapeless,
             CallError::Request(_) => Self::Fault(400),
             _ => Self::Fault(500),
@@ -138,7 +144,7 @@ impl Ended {
                 let status = if event.is_client_error() { 400 } else { 500 };
                 Self::of_api(&event.kind(), status, event.retry_after())
             }
-            StreamError::Timeout(_) | StreamError::Connection(_) => Self::Offline,
+            StreamError::Timeout(_) | StreamError::Connection(_) => Self::Lost,
             StreamError::Decode(_) => Self::Shapeless,
             _ => Self::Fault(500),
         }
@@ -200,18 +206,22 @@ impl Claude {
                 .fallbacks(BetaFallbacksParam::Default);
         }
         let ends = Instant::now() + TO_END;
-        let call = self
-            .client
-            .beta()
-            .messages()
-            .create_stream(params)
-            .accumulate();
+        // (Once: if the answer to it is lost it may have been given all the same, and each
+        // time more is paid for. When to ask again is not for this to say.)
+        let call = self.client.beta().messages().create_stream(params);
+        let call = call.max_retries(0).accumulate();
         let mut stream = match tokio::time::timeout_at(ends, call).await {
             Ok(Ok(stream)) => stream,
-            Ok(Err(error)) => return nothing(Ended::of_call(&error)),
-            Err(_) => return nothing(Ended::Offline),
+            Ok(Err(error)) => {
+                return match Ended::of_call(&error) {
+                    Ended::Lost => broken_off(question, None, 0),
+                    ended => nothing(ended),
+                };
+            }
+            Err(_) => return broken_off(question, None, 0),
         };
         let mut text = String::new();
+        let mut came = 0;
         loop {
             let ended = match tokio::time::timeout_at(ends, stream.try_next()).await {
                 Ok(Ok(Some(event))) => {
@@ -220,6 +230,7 @@ impl Claude {
                         text.clear();
                     }
                     if let Some(more) = event.text_delta() {
+                        came += more.len();
                         text.push_str(more);
                         partly(&text);
                     }
@@ -227,10 +238,19 @@ impl Claude {
                 }
                 Ok(Ok(None)) => None,
                 Ok(Err(error)) => Some(Ended::of_stream(&error)),
-                Err(_) => Some(Ended::Offline),
+                Err(_) => Some(Ended::Lost),
             };
-            // (What was written until it broke off is billed.)
-            let Some(message) = stream.message_so_far() else {
+            let message = stream.message_so_far();
+            // (With an error in the middle of it too: it had begun, and what there was of it
+            // is paid for.)
+            let has_begun = message.is_some();
+            if ended.is_some_and(|ended| ended == Ended::Lost || (has_begun && ended.passing())) {
+                let told =
+                    message.map(|message| cost_of(message.model.as_str(), &message.usage, false));
+                return broken_off(question, told, came);
+            }
+            // (What was written until there was a fault is billed.)
+            let Some(message) = message else {
                 return nothing(ended.unwrap_or(Ended::Shapeless));
             };
             let cost = cost_of(message.model.as_str(), &message.usage, false);
@@ -268,14 +288,42 @@ impl Claude {
             .map_err(|error| Ended::of_call(&error))
     }
 
+    /// What was handed in between these two moments, with so many questions in it: the id
+    /// of each, the nearest to the first of them first. For looking for one whose answer
+    /// was lost. (Others may use the same key, so it may be somebody else's.)
+    pub async fn look_for(
+        &self,
+        from: SystemTime,
+        to: SystemTime,
+        questions: usize,
+    ) -> Result<Vec<String>, Ended> {
+        let batches = self.client.beta().messages().batches();
+        let page = batches.list(BatchListParams::new().limit(100)).await;
+        let page = page.map_err(|error| Ended::of_call(&error))?;
+        let mut found: Vec<(SystemTime, String)> = (page.data.into_iter())
+            .filter_map(|batch| {
+                let counts = &batch.request_counts;
+                let all = counts.processing
+                    + counts.succeeded
+                    + counts.errored
+                    + counts.canceled
+                    + counts.expired;
+                let made = batch.created_at.to_system_time()?;
+                let is_it = made >= from && made <= to && usize::try_from(all) == Ok(questions);
+                is_it.then_some((made, batch.id))
+            })
+            .collect();
+        found.sort();
+        Ok(found.into_iter().map(|(_, id)| id).collect())
+    }
+
     /// The answers to what was handed in, by their names, if they are all there.
     pub async fn fetch(&self, batch: &str) -> Result<Option<Vec<(String, Answered)>>, Ended> {
         let batches = self.client.beta().messages().batches();
         let about = batches.retrieve(batch).await;
-        let about = about.map_err(|error| match Ended::of_call(&error) {
-            // (It is not there any more, or is another account's.)
-            Ended::NotAllowed => Ended::Dropped,
-            ended => ended,
+        let about = about.map_err(|error| match is_gone(&error) {
+            true => Ended::Dropped,
+            false => Ended::of_call(&error),
         })?;
         if about.processing_status != BetaMessageBatchProcessingStatus::Ended {
             return Ok(None);
@@ -291,7 +339,7 @@ impl Claude {
                 Ok(Ok(Some(line))) => line,
                 Ok(Ok(None)) => return Ok(Some(answers)),
                 Ok(Err(error)) => return Err(Ended::of_stream(&error)),
-                Err(_) => return Err(Ended::Offline),
+                Err(_) => return Err(Ended::Lost),
             };
             let answered = match line.result {
                 BetaMessageBatchResult::Succeeded(result) => {
@@ -302,7 +350,7 @@ impl Claude {
                         cost: cost_of(message.model.as_str(), &message.usage, true),
                     }
                 }
-                BetaMessageBatchResult::Errored(_) => nothing(Ended::Fault(500)),
+                // (What is wrong with one says nothing of Anthropic, or of the others.)
                 _ => nothing(Ended::Dropped),
             };
             answers.push((line.custom_id, answered));
@@ -317,8 +365,7 @@ impl Claude {
     pub async fn delete(&self, batch: &str) -> bool {
         let gone = self.client.beta().messages().batches().delete(batch).await;
         // (An answer that cannot be read is one to a thing that was done.)
-        let done = [Ended::NotAllowed, Ended::Shapeless];
-        gone.is_ok() || gone.is_err_and(|e| done.contains(&Ended::of_call(&e)))
+        gone.is_ok() || gone.is_err_and(|e| is_gone(&e) || Ended::of_call(&e) == Ended::Shapeless)
     }
 
     /// Have what is not done yet of a batch not done any more.
@@ -346,6 +393,24 @@ fn shape(question: &Question) -> BetaOutputConfig {
     BetaOutputConfig::new()
         .effort(effort)
         .format(BetaJsonOutputFormat::new(question.schema.clone()))
+}
+
+/// It is not there any more, or is another account's. (One that may not be asked for just
+/// now is there still.)
+fn is_gone(error: &CallError) -> bool {
+    matches!(error, CallError::Api(error) if error.status().as_u16() == 404)
+}
+
+/// No answer, or only the beginning of one, to a question that was heard. How much was
+/// thought and written is said only at the end, so it is taken to be as much as usual, or
+/// as came if that is more. `told`: what is known already of what it cost.
+fn broken_off(question: &Question, told: Option<u64>, came: usize) -> Answered {
+    let written = question.usual.max(came as u64 / 3);
+    let about = money::estimate(question.model, question.characters(), written, false);
+    Answered {
+        text: Err(Ended::Lost),
+        cost: about.max(told.unwrap_or(0)),
+    }
 }
 
 fn nothing(ended: Ended) -> Answered {

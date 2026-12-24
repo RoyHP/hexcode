@@ -150,40 +150,92 @@ impl Desk {
 /// and there are at most `most` characters.
 pub fn plain(text: &str, most: usize) -> String {
     let mut out = String::new();
-    let mut before = None;
-    let kept = text.chars().filter_map(|c| {
+    let (mut count, mut before, mut last) = (0, None, None);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next().filter(|_| count < most) {
         let now = match c {
             // (A line break of two characters is one.)
             '\n' if before == Some('\r') => None,
             '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some('\n'),
-            '\t' => Some(' '),
-            c if c.is_control() || is_unseen(c) => None,
+            // (The second is a letter for the blind with none of its dots.)
+            '\t' | '\u{2800}' => Some(' '),
+            c if c.is_control() => None,
+            c if is_unseen(c) => joins(last, c, chars.peek().copied()).then_some(c),
             c => Some(c),
         };
         before = Some(c);
-        now
-    });
-    out.extend(kept.take(most));
+        if let Some(now) = now {
+            out.push(now);
+            count += 1;
+            last = Some(now);
+        }
+    }
     out
 }
 
-/// Characters that show nothing themselves, and can hide something from a reader
-/// that a model or a program would still read. (Not those that join an emoji.)
+/// Characters that show nothing themselves, and can hide something from a reader that a
+/// model or a program would still read: a whole sentence may stand behind one letter. All
+/// that Unicode has as `Default_Ignorable_Code_Point`, and the marks for notes between the
+/// lines.
 fn is_unseen(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'
+            | '\u{34f}'
             | '\u{61c}'
-            | '\u{180e}'
-            | '\u{200b}'
-            | '\u{200e}'
-            | '\u{200f}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
     )
+}
+
+/// Whether one of those does something to how its neighbours look, and so stays: what
+/// makes one picture of several emoji or has a sign drawn as one, and what joins and parts
+/// letters in the scripts that have them joined. One at a time, and between two of a kind.
+fn joins(last: Option<char>, c: char, next: Option<char>) -> bool {
+    let pictured = |c: char| {
+        matches!(
+            c,
+            '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}'
+                | '\u{2194}'..='\u{21aa}'
+                | '\u{2300}'..='\u{23ff}'
+                | '\u{24c2}'
+                | '\u{25aa}'..='\u{27bf}'
+                | '\u{2934}'..='\u{2935}'
+                | '\u{2b05}'..='\u{2b55}'
+                | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
+                | '\u{1f000}'..='\u{1faff}'
+        )
+    };
+    let joined = |c: char| {
+        !is_unseen(c)
+            && matches!(
+                c,
+                '\u{600}'..='\u{109f}' | '\u{1780}'..='\u{18af}' | '\u{fb50}'..='\u{fefc}'
+            )
+    };
+    let Some(last) = last else {
+        return false;
+    };
+    match (c, next) {
+        // (A digit in a key: `1`, this, and the key round it.)
+        ('\u{fe0f}', Some('\u{20e3}')) => last.is_ascii_digit() || last == '#' || last == '*',
+        ('\u{fe0f}', _) => pictured(last),
+        ('\u{200d}', Some(next)) if pictured(next) => pictured(last) || last == '\u{fe0f}',
+        ('\u{200c}' | '\u{200d}', Some(next)) => joined(last) && joined(next),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +254,64 @@ mod tests {
         let family = "\u{1f469}\u{200d}\u{1f467}";
         assert_eq!(plain(family, 99), family);
         assert_eq!(plain("\u{0}\u{0}abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn nothing_that_shows_nothing_comes_through() {
+        // Unicode 17, `DerivedCoreProperties.txt`: Default_Ignorable_Code_Point, all 4,174.
+        let ranges = [
+            (0xad, 0xad),
+            (0x34f, 0x34f),
+            (0x61c, 0x61c),
+            (0x115f, 0x1160),
+            (0x17b4, 0x17b5),
+            (0x180b, 0x180f),
+            (0x200b, 0x200f),
+            (0x202a, 0x202e),
+            (0x2060, 0x206f),
+            (0x3164, 0x3164),
+            (0xfe00, 0xfe0f),
+            (0xfeff, 0xfeff),
+            (0xffa0, 0xffa0),
+            (0xfff0, 0xfff8),
+            (0x1bca0, 0x1bca3),
+            (0x1d173, 0x1d17a),
+            (0xe0000, 0xe0fff),
+        ];
+        let all = ranges.into_iter().flat_map(|(from, to)| from..=to);
+        let all: Vec<char> = all.filter_map(char::from_u32).collect();
+        assert_eq!(all.len(), 4174);
+        for c in &all {
+            for (before, after) in [("a", "b"), ("", "a"), ("a", ""), ("1", "2")] {
+                let shown = plain(&format!("{before}{c}{after}"), 99);
+                assert_eq!(shown, format!("{before}{after}"), "{:x}", *c as u32);
+            }
+        }
+        // Many of them behind a letter, an emoji or a word in Arabic are none or one.
+        let many: String = all.iter().collect::<String>().repeat(2);
+        assert_eq!(plain(&format!("a{many}b"), 99_999), "ab");
+        for (before, after) in [("\u{1f469}", "\u{1f467}"), ("\u{645}", "\u{631}")] {
+            let shown = plain(&format!("{before}{many}{after}"), 99_999);
+            assert!(shown.chars().count() <= 4, "{shown:?}");
+        }
+        assert_eq!(plain("a\u{2800}b\u{fff9}c", 99), "a bc");
+    }
+
+    #[test]
+    fn what_changes_how_its_neighbours_look_stays() {
+        for fine in [
+            // A heart, one on fire, an eye in a bubble, somebody at a desk, a key.
+            "\u{2764}\u{fe0f}",
+            "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+            "\u{1f441}\u{fe0f}\u{200d}\u{1f5e8}\u{fe0f}",
+            "\u{1f468}\u{1f3fd}\u{200d}\u{1f4bb}",
+            "1\u{fe0f}\u{20e3}",
+            // Words in Persian and in Hindi.
+            "\u{645}\u{6cc}\u{200c}\u{631}\u{648}\u{645}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+        ] {
+            assert_eq!(plain(fine, 99), fine);
+        }
     }
 
     #[test]

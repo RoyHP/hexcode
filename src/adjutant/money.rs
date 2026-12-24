@@ -9,7 +9,11 @@ use std::{collections::BTreeMap, time::SystemTime};
 
 use serde_json::Value;
 
-use super::{Spent, when};
+use super::{
+    Spent,
+    store::{Money, Today},
+    when,
+};
 
 /// Fifty dollars a month, unless the user sets another limit.
 const LIMIT: u64 = 50_000_000;
@@ -112,19 +116,36 @@ pub fn estimate(model: &str, characters: usize, output: u64, batch: bool) -> u64
     sum / if batch { 2_000 } else { 1_000 }
 }
 
-/// Spending as it is kept: by month, in millionths of a dollar.
-pub struct Purse<'a> {
-    pub spent: &'a mut BTreeMap<String, u64>,
-    pub limit: Option<u64>,
-}
+/// What nobody asked for (judging mail, writing for what nobody has opened) costs no more
+/// in one day than this part of the month's limit: whoever sends very much mail shall not
+/// use it up.
+const UNASKED: u64 = 10;
 
-impl Purse<'_> {
-    pub fn add(&mut self, cost: u64, now: SystemTime) {
+/// Spending, by month and by day, in millionths of a dollar.
+impl Money {
+    /// `unasked`: the user did not ask for it, nor look at what it is for.
+    pub fn add(&mut self, cost: u64, unasked: bool, now: SystemTime) {
         let month = self.spent.entry(when::month(now)).or_default();
         *month = month.saturating_add(cost);
         while self.spent.len() > MONTHS {
             self.spent.pop_first();
         }
+        if unasked {
+            let today = self.today(now);
+            today.spent = today.spent.saturating_add(cost);
+        }
+    }
+
+    /// What was done today. (On another day it begins with nothing.)
+    pub fn today(&mut self, now: SystemTime) -> &mut Today {
+        let day = when::day_of(now);
+        if self.today.day != day {
+            self.today = Today {
+                day,
+                ..Today::default()
+            };
+        }
+        &mut self.today
     }
 
     pub fn shown(&self, now: SystemTime) -> Spent {
@@ -138,6 +159,26 @@ impl Purse<'_> {
     pub fn allows(&self, about: u64, under_way: u64, now: SystemTime) -> bool {
         let Spent { month, limit } = self.shown(now);
         month.saturating_add(under_way).saturating_add(about) <= limit
+    }
+
+    /// The same for what nobody asked for, with what of that is under way.
+    pub fn allows_unasked(&self, about: u64, under_way: u64, now: SystemTime) -> bool {
+        let spent = match self.today.day == when::day_of(now) {
+            true => self.today.spent,
+            false => 0,
+        };
+        let most = self.shown(now).limit / UNASKED;
+        spent.saturating_add(under_way).saturating_add(about) <= most
+    }
+
+    /// Take over what another copy of this knows more of: one of them is from a file that
+    /// was lost.
+    pub fn at_least(&mut self, limit: Option<u64>, spent: &BTreeMap<String, u64>) {
+        self.limit = self.limit.or(limit);
+        for (month, spent) in spent {
+            let known = self.spent.entry(month.clone()).or_default();
+            *known = (*known).max(*spent);
+        }
     }
 }
 
@@ -201,28 +242,59 @@ mod tests {
     #[test]
     fn spending_is_kept_by_month_and_stops_at_the_limit() {
         let day = |text: &str| when::day_named(text).unwrap();
-        let mut spent = BTreeMap::new();
-        let mut purse = Purse {
-            spent: &mut spent,
+        let mut money = Money {
             limit: Some(1_000),
+            ..Money::default()
         };
-        purse.add(600, day("2026-12-31"));
-        purse.add(300, day("2026-12-31"));
-        assert_eq!(purse.shown(day("2026-12-31")).month, 900);
-        assert!(purse.allows(100, 0, day("2026-12-31")));
-        assert!(!purse.allows(100, 1, day("2026-12-31")));
-        assert!(purse.allows(1_000, 0, day("2027-01-01")));
+        money.add(600, false, day("2026-12-31"));
+        money.add(300, false, day("2026-12-31"));
+        assert_eq!(money.shown(day("2026-12-31")).month, 900);
+        assert!(money.allows(100, 0, day("2026-12-31")));
+        assert!(!money.allows(100, 1, day("2026-12-31")));
+        assert!(money.allows(1_000, 0, day("2027-01-01")));
         // A clock that is put back finds what was spent then.
-        assert!(!purse.allows(101, 0, day("2026-12-01")));
+        assert!(!money.allows(101, 0, day("2026-12-01")));
         for year in 2027..2090 {
-            purse.add(1, day(&format!("{year}-01-01")));
+            money.add(1, false, day(&format!("{year}-01-01")));
         }
-        assert_eq!(spent.len(), MONTHS);
-        let mut none = BTreeMap::new();
-        let purse = Purse {
-            spent: &mut none,
-            limit: None,
+        assert_eq!(money.spent.len(), MONTHS);
+        assert_eq!(Money::default().shown(day("2026-12-31")).limit, LIMIT);
+    }
+
+    #[test]
+    fn what_nobody_asked_for_costs_a_tenth_of_it_in_a_day_at_the_most() {
+        let day = |text: &str| when::day_named(text).unwrap();
+        let (one, next) = (day("2026-12-30"), day("2026-12-31"));
+        let mut money = Money {
+            limit: Some(10_000),
+            ..Money::default()
         };
-        assert_eq!(purse.shown(day("2026-12-31")).limit, LIMIT);
+        assert!(money.allows_unasked(1_000, 0, one) && !money.allows_unasked(1_001, 0, one));
+        money.add(900, true, one);
+        assert!(money.allows_unasked(100, 0, one) && !money.allows_unasked(100, 1, one));
+        // What the user asked for does not count for that, and is not held back by it.
+        money.add(5_000, false, one);
+        assert!(money.allows_unasked(100, 0, one) && money.allows(4_100, 0, one));
+        assert_eq!(money.shown(one).month, 5_900);
+        assert!(money.allows_unasked(1_000, 0, next));
+        money.add(1, true, next);
+        assert_eq!(
+            (money.today.day.as_str(), money.today.spent),
+            ("2026-12-31", 1)
+        );
+    }
+
+    #[test]
+    fn what_one_file_lost_the_other_knows() {
+        let months = |all: &[(&str, u64)]| -> BTreeMap<String, u64> {
+            all.iter()
+                .map(|(month, spent)| ((*month).to_owned(), *spent))
+                .collect()
+        };
+        let mut money = Money::default();
+        money.at_least(Some(5), &months(&[("2026-11", 7), ("2026-12", 3)]));
+        assert_eq!((money.limit, money.spent.len()), (Some(5), 2));
+        money.at_least(Some(9), &months(&[("2026-12", 2)]));
+        assert_eq!((money.limit, money.spent["2026-12"]), (Some(5), 3));
     }
 }

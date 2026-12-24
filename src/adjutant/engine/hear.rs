@@ -4,13 +4,24 @@
 use super::*;
 
 impl Engine {
-    pub(super) fn hear(&mut self, told: Told) {
+    /// `unasked`: it was for something that nobody had asked for.
+    pub(super) fn hear(&mut self, told: Told, unasked: bool) {
         self.stale = true;
         let (now, rhythm) = (self.now(), self.kept.rhythm);
         match told {
             Told::Keys(ring) => self.take_keys(*ring),
-            Told::KeyKept(Ok(())) => {}
-            Told::KeyKept(Err(why)) => self.did(Err(format!(
+            Told::KeyKept(name, false, removed) => {
+                self.key_removed(&name, removed);
+                // (What was to be said once all of them are gone.)
+                if self.count(|job| matches!(job, Job::KeepKey(_))) == 0
+                    && let Some(result) = self.farewell.take()
+                    && (result.is_err() || self.book.going.is_empty())
+                {
+                    self.did(result);
+                }
+            }
+            Told::KeyKept(_, true, Ok(())) => {}
+            Told::KeyKept(_, true, Err(why)) => self.did(Err(format!(
                 "The Keychain could not be changed ({why}). What you connected works until \
                  HexCode ends."
             ))),
@@ -31,7 +42,7 @@ impl Engine {
                 }
                 self.book.changed.mail = true;
                 self.has_mail(address.clone(), gmail);
-                self.keep_key(keys::mail(&address), Some(grant));
+                self.keep_key(keys::mail(&address), grant);
                 self.did(Ok(format!("{address} is connected.")));
             }
             Told::SignedIn(Err(why)) => self.did(Err(why)),
@@ -42,9 +53,15 @@ impl Engine {
                     .is_some_and(|post| post.turn == turn)
                 {
                     match found {
-                        MailFound::Thread(letters, unread) => {
+                        MailFound::Thread(letters, unread, whole) => {
+                            let id = letters.thread.id.clone();
                             self.book.thread_found(&address, *letters, unread);
+                            match whole {
+                                true => self.book.thread_had(&address, &id),
+                                false => self.book.thread_left(&address, &id, now),
+                            }
                         }
+                        MailFound::Left(id) => self.book.thread_left(&address, &id, now),
                         MailFound::Gone(id) => self.book.thread_gone(&address, &id),
                         MailFound::Seen(id) => self.book.thread_seen(&address, &id),
                     }
@@ -62,11 +79,17 @@ impl Engine {
                 match looked {
                     Ok(looked) => {
                         post.look.went_well(&rhythm, now);
+                        // (It moves with whatever happens there, but the file is not written
+                        // for that alone each time: from a little earlier nothing is missed.)
                         if let Some(account) = account
                             && account.history != Some(looked.history)
                         {
+                            let first = account.history.is_none();
                             account.history = Some(looked.history);
-                            self.book.changed.mail = true;
+                            if first || post.kept.is_none_or(|at| at.elapsed() > HISTORY_KEPT) {
+                                post.kept = Some(Instant::now());
+                                self.book.changed.mail = true;
+                            }
                         }
                         self.prune(looked.at.unwrap_or(now));
                     }
@@ -124,13 +147,13 @@ impl Engine {
             Told::MetClaude(claude, key, met) => match met {
                 Ok(()) => {
                     self.has_claude(claude, &key);
-                    self.keep_key(keys::CLAUDE.into(), Some(key));
+                    self.keep_key(keys::CLAUDE.into(), key);
                     self.did(Ok("Claude is connected.".into()));
                 }
                 Err(ended) => self.did(Err(ended.said().into())),
             },
             Told::Sorted(turn, subject, of, choices, answered) => {
-                self.pay(answered.cost);
+                self.pay(answered.cost, unasked);
                 if self.is_mind(turn) {
                     self.sorted(&subject, of, &choices, answered.text);
                 }
@@ -141,7 +164,7 @@ impl Engine {
                 }
             }
             Told::Written(turn, id, of, choices, answered) => {
-                self.pay(answered.cost);
+                self.pay(answered.cost, unasked);
                 self.writing.remove(&(id, Text::Prompt));
                 if self.is_mind(turn) {
                     let was = self.book.get(id).map(|entry| entry.prompt.clone());
@@ -154,7 +177,7 @@ impl Engine {
                 }
             }
             Told::Reported(turn, id, of, answered) => {
-                self.pay(answered.cost);
+                self.pay(answered.cost, unasked);
                 self.writing.remove(&(id, Text::Update));
                 self.writing.remove(&(id, Text::Reply));
                 if self.is_mind(turn) {
@@ -162,7 +185,7 @@ impl Engine {
                 }
             }
             Told::DraftedTicket(request, answered) => {
-                self.pay(answered.cost);
+                self.pay(answered.cost, unasked);
                 let text = answered
                     .text
                     .and_then(|text| asking::drafted_ticket(&text).ok_or(Ended::Shapeless));
@@ -182,7 +205,7 @@ impl Engine {
                 }
             }
             Told::Proposed(request, targets, orders, answered) => {
-                self.pay(answered.cost);
+                self.pay(answered.cost, unasked);
                 let order = answered.text.and_then(|text| {
                     asking::proposed(&text, &orders, &targets).ok_or(Ended::Shapeless)
                 });
@@ -201,40 +224,12 @@ impl Engine {
                     }
                 }
             }
-            Told::HandedIn(claude, turn, items, about, handed) => {
-                if !self.is_mind(turn) {
-                    // The key was taken away while it was on its way: it is not to stay
-                    // there.
-                    if let Ok(id) = handed {
-                        self.give_up_batch(claude, id);
-                    }
-                    return;
-                }
-                match handed {
-                    Ok(id) => {
-                        self.answered();
-                        self.in_vain = (0, None);
-                        self.polled.insert(id.clone(), Instant::now());
-                        self.book.requests.batches.push(Batch {
-                            id,
-                            made: now,
-                            items,
-                            about,
-                            read: false,
-                            given_up: false,
-                        });
-                        self.book.changed.requests = true;
-                        // (It is paid for: it must not be forgotten if the app ends now.)
-                        self.write_one(REQUESTS);
-                    }
-                    Err(ended) => {
-                        // Nothing is wrong with the requests; but it is not tried again
-                        // and again.
-                        self.declined(ended);
-                        let times = self.in_vain.0;
-                        let wait = rhythm.gather * 2u32.pow(times.min(6));
-                        self.in_vain = (times + 1, Some(Instant::now() + wait));
-                    }
+            Told::HandedIn(claude, turn, word, about, handed) => {
+                self.handed_in(claude, turn, &word, about, handed);
+            }
+            Told::Sought(turn, word, found) => {
+                if self.is_mind(turn) {
+                    self.sought(&word, found);
                 }
             }
             Told::Fetched(turn, id, answers) => {
@@ -244,7 +239,8 @@ impl Engine {
             }
             Told::Deleted(id, gone) => {
                 if gone {
-                    self.book.requests.batches.retain(|batch| batch.id != id);
+                    let batches = &mut self.book.requests.batches;
+                    batches.retain(|batch| batch.id.as_ref() != Some(&id));
                     self.polled.remove(&id);
                     self.book.changed.requests = true;
                 }
@@ -261,9 +257,9 @@ impl Engine {
                             self.created(request, slip);
                         }
                         let words = match self.book.link(request, &id) {
-                            Ok(_) => format!("{name} was made."),
+                            Ok(_) => format!("{name} was created."),
                             // (The request is gone, but the ticket is there.)
-                            Err(_) => format!("{name} was made, but is not linked."),
+                            Err(_) => format!("{name} was created, but isn't linked."),
                         };
                         self.did(Ok(words));
                     }
@@ -311,9 +307,7 @@ impl Engine {
         let rhythm = self.kept.rhythm;
         let (id, me, workspaces) = match met {
             Ok((_, _, workspaces)) if workspaces.is_empty() => {
-                self.did(Err(
-                    "There is no workspace in ClickUp that this token is for.".into(),
-                ));
+                self.did(Err("This token has no ClickUp workspace.".into()));
                 return;
             }
             Ok(met) => met,
@@ -359,7 +353,7 @@ impl Engine {
         let key = clickup.token().clone();
         self.has_clickup(clickup);
         if by_user {
-            self.keep_key(keys::TICKETS.into(), Some(key));
+            self.keep_key(keys::TICKETS.into(), key);
             self.did(Ok(format!("ClickUp is connected: {name}.")));
         }
     }
@@ -444,9 +438,16 @@ impl Engine {
             }
             Err(ended) => {
                 let again = self.declined(ended);
+                let job = Job::Sort(subject.clone());
+                if ended.is_general() {
+                    // (It was not judged at all.)
+                    self.judged.remove(subject);
+                }
                 // A shape that was not kept to may be the next time.
-                let again =
-                    (again && ended.is_general()) || !self.enough(&Job::Sort(subject.clone()), of);
+                let again = match ended {
+                    Ended::Lost => self.broke_off(job),
+                    _ => (again && ended.is_general()) || !self.enough(&job, of),
+                };
                 if !again || ended == Ended::Declined {
                     self.book.not_sorted(subject, of, ended.said());
                 }
@@ -463,7 +464,12 @@ impl Engine {
             }
             Err(ended) => {
                 let again = self.declined(ended);
-                if again && !self.enough(&Job::Report(id), of) {
+                let job = Job::Report(id);
+                let again = match ended {
+                    Ended::Lost => self.broke_off(job),
+                    _ => again && !self.enough(&job, of),
+                };
+                if again {
                     return;
                 }
                 let failed = Draft::Failed(ended.said().to_owned());
@@ -482,21 +488,101 @@ impl Engine {
         }
     }
 
+    fn handed_in(
+        &mut self,
+        claude: Claude,
+        turn: u64,
+        word: &str,
+        about: u64,
+        handed: Result<String, Ended>,
+    ) {
+        if !self.is_mind(turn) {
+            // The key was taken away while it was on its way: it is not to stay there.
+            match handed {
+                Ok(id) => self.give_up_batch(claude, id, None),
+                Err(Ended::Lost) => self.pay(about, true),
+                Err(_) => {}
+            }
+            return;
+        }
+        let batches = &mut self.book.requests.batches;
+        let is_it = |batch: &Batch| batch.id.is_none() && batch.word() == word;
+        let Some(at) = batches.iter().position(is_it) else {
+            return;
+        };
+        let gather = self.kept.rhythm.gather;
+        match handed {
+            Ok(id) => {
+                batches[at].id = Some(id.clone());
+                self.answered();
+                self.in_vain = (0, None);
+                self.polled.insert(id, Instant::now());
+            }
+            // It may be there, and paid for: it is looked for, a little later.
+            Err(Ended::Lost) => {
+                self.book.requests.lost = Some(batches[at].made);
+                self.polled.insert(word.to_owned(), Instant::now());
+                self.declined(Ended::Lost);
+            }
+            // The same; but if it is not there then it never was, and nothing is paid.
+            Err(ended @ Ended::Fault(500..)) => {
+                batches[at].about = 0;
+                self.polled.insert(word.to_owned(), Instant::now());
+                self.declined(ended);
+            }
+            Err(ended) => {
+                // Nothing is wrong with the requests; but it is not tried again and again.
+                batches.remove(at);
+                self.declined(ended);
+                let times = self.in_vain.0;
+                let wait = gather * 2u32.pow(times.min(6));
+                self.in_vain = (times + 1, Some(Instant::now() + wait));
+            }
+        }
+        self.book.changed.requests = true;
+        // (It is paid for: it must not be forgotten if the app ends now.)
+        self.write_one(REQUESTS);
+    }
+
     pub(super) fn batch_fetched(
         &mut self,
         id: &str,
         answers: Result<Option<Vec<(String, Answered)>>, Ended>,
     ) {
+        let batches = &mut self.book.requests.batches;
+        let is_it = |batch: &Batch| batch.id.as_deref() == Some(id) && !batch.read;
+        let Some(at) = batches.iter().position(is_it) else {
+            return;
+        };
+        let batch = &mut batches[at];
+        let is_ours =
+            |answers: &[(String, Answered)]| batch.has(answers.iter().map(|(name, _)| name));
         let answers = match answers {
-            Ok(Some(answers)) => answers,
             Ok(None) => {
                 self.answered();
                 return;
             }
+            // Somebody else's, who uses the same key, or it has gone since: ours is looked
+            // for again.
+            Err(Ended::Dropped) if batch.doubtful => {
+                batch.id = None;
+                self.others.insert(id.to_owned());
+                self.book.changed.requests = true;
+                return;
+            }
+            Ok(Some(answers)) if batch.doubtful && !is_ours(&answers) => {
+                batch.id = None;
+                self.others.insert(id.to_owned());
+                self.book.changed.requests = true;
+                return;
+            }
+            Ok(Some(answers)) => answers,
             // It is gone, whoever deleted it: what it was for is written anew.
             Err(Ended::Dropped) => {
-                self.book.requests.batches.retain(|batch| batch.id != id);
+                let about = batch.about;
+                batches.remove(at);
                 self.book.changed.requests = true;
+                self.pay(about, true);
                 return;
             }
             Err(ended) => {
@@ -504,21 +590,19 @@ impl Engine {
                 return;
             }
         };
+        (batch.read, batch.doubtful) = (true, false);
+        let mut items = std::mem::take(&mut batch.items);
         self.answered();
-        let batches = &mut self.book.requests.batches;
-        let Some(batch) = batches
-            .iter_mut()
-            .find(|batch| batch.id == id && !batch.read)
-        else {
-            return;
-        };
-        batch.read = true;
-        let items = std::mem::take(&mut batch.items);
+        let mut came = Vec::new();
         for (name, answered) in answers {
-            self.pay(answered.cost);
-            let Some(item) = items.iter().find(|item| item.name == name) else {
-                continue;
-            };
+            self.pay(answered.cost, true);
+            if let Some(at) = items.iter().position(|item| item.name == name) {
+                came.push((items.swap_remove(at), answered.text));
+            }
+        }
+        // (One that there is no answer to is not waited for.)
+        came.extend(items.into_iter().map(|item| (item, Err(Ended::Dropped))));
+        for (item, text) in came {
             let Some(entry) = self.book.get(item.request) else {
                 continue;
             };
@@ -530,11 +614,12 @@ impl Engine {
                 || self.book.prompt_basis(entry) != item.of
                 || self.is_under_way(&Job::Write(id));
             if !settled {
-                self.prompt_came(id, item.of, &item.choices, answered.text);
+                self.prompt_came(id, item.of, &item.choices, text);
             }
         }
         self.polled.remove(id);
         // What was paid for is written down before it is deleted there.
+        self.write_one(MONEY);
         self.write_one(REQUESTS);
     }
 

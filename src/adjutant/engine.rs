@@ -35,12 +35,12 @@ use super::{
     gmail::{self, Found as MailFound, Gmail, Grant, Known, Looked as MailLooked},
     keys::{self, Keys},
     mail::{cut, harmless, line},
-    money::{self, Purse},
+    money,
     net::{Failure, For, Net, Servers, is_here},
     pair, places, plain,
     store::{
-        self, Batch, BatchItem, Choices, Found, MAIL, Mailbox, PROJECTS, Person, REQUESTS, Slip,
-        Store, TICKETS, ThreadId,
+        self, ACCOUNTS, Batch, BatchItem, Choices, Files, Found, MAIL, MONEY, Mailbox, PROJECTS,
+        Person, REQUESTS, Slip, Store, THREADS, TICKETS, ThreadId,
     },
     when,
 };
@@ -90,8 +90,15 @@ pub struct Rhythm {
     pub dwell: Duration,
     /// How long after the last change of an order all that is open is judged again.
     pub settle: Duration,
-    /// How long after something went wrong with Claude it is asked again, the first time.
+    /// Between two judgements of one thread, however fast it grows.
+    pub judge: Duration,
+    /// How long after something went wrong with Claude it is asked again, the first time;
+    /// and after it was not allowed to be asked at all.
     pub pause: Duration,
+    pub refused: Duration,
+    /// How long after answers that were lost, and are paid for all the same, the same is
+    /// asked again.
+    pub lost: Duration,
     /// How long the window has at the most to say which projects there are, before the
     /// first mail is judged without.
     pub projects: Duration,
@@ -99,6 +106,8 @@ pub struct Rhythm {
     pub view: Duration,
     pub save: Duration,
     pub save_large: Duration,
+    /// How often it is tried to have the folder when another copy of the app has it.
+    pub claim: Duration,
 }
 
 impl Default for Rhythm {
@@ -113,11 +122,15 @@ impl Default for Rhythm {
             poll: secs(60),
             dwell: Duration::from_millis(600),
             settle: secs(2),
+            judge: secs(2 * 60),
             pause: secs(20),
+            refused: secs(10 * 60),
+            lost: secs(60 * 60),
             projects: secs(15),
             view: Duration::from_millis(100),
             save: secs(1),
             save_large: secs(10),
+            claim: secs(3),
         }
     }
 }
@@ -129,11 +142,21 @@ const TEXTS_AT_ONCE: usize = 3;
 const BATCH_MOST: usize = 50;
 /// A batch is answered within a day or not at all; this is a little after that.
 const BATCH_LATE: Duration = Duration::from_secs(25 * 60 * 60);
+/// How far the clocks here and there may be apart, with how long it takes to hand one in.
+const BATCH_CLOCKS: Duration = Duration::from_secs(15 * 60);
 const BATCH_GONE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 const MISSING_AT_ONCE: usize = 20;
 /// How far the time up to which tickets are known may go on before it is written down, in
 /// thousandths of a second.
 const UNTIL_KEPT: u64 = 10 * 60 * 1000;
+/// The same for how far Gmail's list of changes was followed.
+const HISTORY_KEPT: Duration = Duration::from_secs(10 * 60);
+/// The longest that Claude is left alone when it was not allowed to be asked.
+const REFUSED_MOST: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often a prompt that nobody has opened is written again in one day, and for how many
+/// requests of one stranger one is prepared.
+const REWRITTEN_MOST: u8 = 2;
+const PREPARED_MOST: usize = 10;
 /// Between two pieces of a text that is being written.
 const PARTLY: Duration = Duration::from_millis(80);
 
@@ -163,7 +186,7 @@ fn run(kept: Kept, desk: Desk) {
             runtime.shutdown_background();
         }
         Err(_) => desk.show(only(
-            "Adjutant could not be started: this Mac is out of resources.",
+            "Adjutant couldn't start: this Mac is out of resources.",
         )),
     }
 }
@@ -183,42 +206,81 @@ fn trouble(text: &str, passing: bool) -> Trouble {
     }
 }
 
+const ANOTHER: &str = "Another open HexCode is already running Adjutant.";
+
 async fn work(kept: Kept, mut desk: Desk) {
-    // A copy of the app that has just ended may hold the folder a moment longer.
-    let mut store = None;
-    let mut why = "Another HexCode that is open has Adjutant already.";
-    for _ in 0..100 {
-        match Store::claim(&kept.folder) {
-            Ok(Some(claimed)) => {
-                store = Some(claimed);
-                break;
-            }
-            Ok(None) if desk.commands.is_closed() => return,
-            Ok(None) => tokio::time::sleep(Duration::from_millis(20)).await,
-            Err(_) => {
-                why = "Adjutant cannot use the folder it keeps things in.";
-                break;
-            }
-        }
-    }
     let servers = [
         &kept.servers.gmail,
         &kept.servers.sign_in,
         &kept.servers.tickets,
     ];
     let net = Net::new(servers.into_iter().any(|server| is_here(server)));
-    let (Some(store), Ok(net)) = (store, net) else {
-        desk.show(only(why));
-        while desk.commands.recv().await.is_some() {}
-        return;
+    let mut held = Vec::new();
+    let store = claimed(&kept, &mut desk, &mut held).await;
+    let (store, net) = match (store, net) {
+        (Ok(Some(store)), Ok(net)) => (store, net),
+        (Ok(None), _) => return,
+        _ => {
+            desk.show(only("Adjutant can't use the folder it keeps its data in."));
+            while desk.commands.recv().await.is_some() {}
+            return;
+        }
     };
     let (tell, told) = unbounded_channel();
     let Some(mut engine) = Engine::new(kept, desk, net, store, tell).await else {
         return;
     };
+    for command in held {
+        engine.obey(command);
+    }
     engine.run(told).await;
-    engine.write(true);
-    engine.let_go().await;
+    engine.close().await;
+}
+
+/// Have the folder to ourselves. Another copy of the app may have it: then the user is told,
+/// and it is taken over as soon as that one has ended. None if nobody waits any more.
+/// `held`: what the window has said meanwhile that holds then too.
+async fn claimed(
+    kept: &Kept,
+    desk: &mut Desk,
+    held: &mut Vec<Command>,
+) -> std::io::Result<Option<Store>> {
+    // (One that has just ended may hold it a moment longer: that is not worth a word.)
+    for _ in 0..100 {
+        if let Some(store) = Store::claim(&kept.folder)? {
+            return Ok(Some(store));
+        }
+        if desk.commands.is_closed() {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    desk.show(only(ANOTHER));
+    let mut next = Instant::now();
+    loop {
+        if next <= Instant::now() {
+            if let Some(store) = Store::claim(&kept.folder)? {
+                return Ok(Some(store));
+            }
+            next = Instant::now() + kept.rhythm.claim;
+        }
+        let command = tokio::select! {
+            command = desk.commands.recv() => command,
+            () = tokio::time::sleep_until(next) => continue,
+        };
+        match command {
+            None => return Ok(None),
+            Some(command @ (Command::Projects(_) | Command::Show(_))) => {
+                // (Of these the last one holds.)
+                let kind = std::mem::discriminant(&command);
+                held.retain(|its| std::mem::discriminant(its) != kind);
+                held.push(command);
+            }
+            Some(command @ Command::Session { .. }) => held.push(command),
+            Some(Command::CheckNow | Command::Woke) => next = Instant::now(),
+            Some(_) => desk.say(Event::Did(Err(ANOTHER.into()))),
+        }
+    }
 }
 
 /// Something that is under way. There is never more than one of each.
@@ -240,6 +302,7 @@ enum Job {
     DraftTicket(RequestId),
     Propose(RequestId),
     HandIn,
+    Seek,
     Fetch(String),
     Delete(String),
     Create(RequestId),
@@ -247,11 +310,25 @@ enum Job {
     Attachment(String),
 }
 
+/// What something is taken to cost until that is known, and whether it is for something that
+/// nobody has asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Price {
+    about: u64,
+    unasked: bool,
+}
+
+const FREE: Price = Price {
+    about: 0,
+    unasked: false,
+};
+
 /// What came of it, or was heard on the way. `u64`s are the turns of an account: what an
 /// account that was changed since had asked is not listened to.
 enum Told {
     Keys(Box<Keyring>),
-    KeyKept(Result<(), String>),
+    /// (The name of a key, and whether it was to be kept or to be removed.)
+    KeyKept(String, bool, Result<(), String>),
     Page(String),
     SignedIn(Result<(String, Gmail), String>),
     Mail(String, u64, MailFound),
@@ -273,7 +350,9 @@ enum Told {
     Reported(u64, RequestId, u64, Answered),
     DraftedTicket(RequestId, Answered),
     Proposed(RequestId, Vec<Target>, Vec<Order>, Answered),
-    HandedIn(Claude, u64, Vec<BatchItem>, u64, Result<String, Ended>),
+    /// (A batch by the word in the names of what is in it, and what it is taken to cost.)
+    HandedIn(Claude, u64, String, u64, Result<String, Ended>),
+    Sought(u64, String, Result<Vec<String>, Ended>),
     Fetched(u64, String, Result<Option<Vec<(String, Answered)>>, Ended>),
     Deleted(String, bool),
     Created(RequestId, String, Result<Slip, String>),
@@ -286,6 +365,8 @@ struct Keyring {
     claude: Result<Option<Secret>, String>,
     tickets: Result<Option<Secret>, String>,
     mail: Vec<(String, Result<Option<Secret>, String>)>,
+    /// Those that were still to be removed, and whether they are.
+    removed: Vec<(String, Result<(), String>)>,
 }
 
 /// When something is looked at next, and how it went.
@@ -323,6 +404,11 @@ impl Look {
         self.again = false;
     }
 
+    /// It is done now, and what went wrong before counts no more.
+    fn anew(&mut self) {
+        (self.next, self.failures) = (Instant::now(), 0);
+    }
+
     /// Twice as long after each failure, and no sooner than was asked for.
     fn went_wrong(
         &mut self,
@@ -344,6 +430,8 @@ struct Post {
     gmail: Gmail,
     turn: u64,
     look: Look,
+    /// When it was last written down how far Gmail's list of changes was followed.
+    kept: Option<Instant>,
 }
 
 struct Desks {
@@ -367,8 +455,10 @@ struct Mind {
     turn: u64,
     /// The last characters of its key, to know it by.
     tail: String,
-    /// It cannot be asked at all until the user does something about it.
-    refused: Option<String>,
+    /// It cannot be asked at all, and why: until then, or until the user does something
+    /// about it. And how often that was so.
+    refused: Option<(String, Option<Instant>)>,
+    refusals: u32,
     /// It is left alone until then, after so many failures one after the other.
     until: Option<Instant>,
     failures: u32,
@@ -385,7 +475,7 @@ struct Engine {
     tell: UnboundedSender<Told>,
     jobs: JoinSet<Told>,
     /// What each of them is, what it is taken to cost, and how it is stopped.
-    under_way: HashMap<Id, (Job, u64, AbortHandle)>,
+    under_way: HashMap<Id, (Job, Price, AbortHandle)>,
     /// Keys are kept and removed in the order that was asked for.
     keeping: Arc<tokio::sync::Mutex<()>>,
 
@@ -401,12 +491,21 @@ struct Engine {
     /// When the request on screen came there, and those that the user wants written again.
     shown_at: Option<Instant>,
     again: BTreeSet<RequestId>,
-    /// How often something was tried in vain.
+    /// What there is to say once the last key is gone.
+    farewell: Option<Result<String, String>>,
+    /// How often something was tried in vain, and when answers to it broke off.
     tries: HashMap<(Job, u64), u8>,
+    broken: HashMap<Job, Vec<Instant>>,
+    /// When each thing was last judged.
+    judged: HashMap<Subject, Instant>,
+    /// What nobody has asked for has cost so much today that the rest waits.
+    full: bool,
     gather: Option<Instant>,
     /// Nothing is handed in before then, after so many times in vain.
     in_vain: (u32, Option<Instant>),
     polled: HashMap<String, Instant>,
+    /// Batches that look like one of ours, but are somebody else's.
+    others: BTreeSet<String>,
     settle: Option<Instant>,
     /// Until when the projects are waited for.
     projects: Option<Instant>,
@@ -419,6 +518,8 @@ struct Engine {
     /// Since when each file is behind what is known, and up to which number requests
     /// may be shown.
     unsaved: HashMap<&'static str, Instant>,
+    /// Which threads are.
+    unwritten: BTreeSet<ThreadId>,
     numbered: RequestId,
     storing: Option<String>,
     damaged: bool,
@@ -436,17 +537,9 @@ impl Engine {
     ) -> Option<Self> {
         let now = (kept.clock)();
         let mut damaged = false;
-        let book = loop {
-            let mut alone = false;
-            let mut read = Reading {
-                store: &store,
-                damaged: &mut damaged,
-                alone: &mut alone,
-            };
-            let (mail, tickets) = (read.one(MAIL), read.one(TICKETS));
-            let (requests, projects) = (read.one(REQUESTS), read.one(PROJECTS));
-            if !alone {
-                break Book::new(mail, tickets, requests, projects, now);
+        let mut book = loop {
+            if let Some(files) = read(&store, &mut damaged) {
+                break Book::new(files, now);
             }
             // Nothing is done rather than anything lost; but the user may want to begin
             // anew.
@@ -463,16 +556,34 @@ impl Engine {
             // The keys go too, of all accounts that can be made out.
             let mut names = vec![keys::CLAUDE.to_owned(), keys::TICKETS.to_owned()];
             names.extend(store.addresses().iter().map(|address| keys::mail(address)));
+            // (Written down before it is done: should it not come to that, they are removed
+            // the next time, and not used.)
+            let still = |going: Vec<String>| store::Accounts {
+                going,
+                ..store::Accounts::default()
+            };
+            let emptied = store.empty();
+            let emptied = emptied.and(store.write(ACCOUNTS, &still(names.clone())));
             let keyring = kept.keys.clone();
-            let removed = tokio::task::spawn_blocking(move || {
-                names.iter().all(|name| keyring.remove(name).is_ok())
+            let all = names.clone();
+            let left = tokio::task::spawn_blocking(move || {
+                names.retain(|name| keyring.remove(name).is_err());
+                names
             });
-            let removed = removed.await.unwrap_or(false);
-            desk.say(Event::Did(match store.empty().is_ok() && removed {
-                true => Ok("All that Adjutant kept is deleted.".into()),
-                false => Err("Not all that Adjutant kept could be deleted.".into()),
+            let left = left.await.unwrap_or(all);
+            let is_gone = left.is_empty();
+            let written = store.write_small(ACCOUNTS, &still(left));
+            desk.say(Event::Did(match emptied.and(written).is_ok() && is_gone {
+                true => Ok("Everything Adjutant kept has been deleted.".into()),
+                false => Err("Not everything Adjutant kept could be deleted.".into()),
             }));
         };
+        if !damaged {
+            // (Of an account that was taken away when the app was ended by force.)
+            let _ = store.forget_threads(&book.accounts().mail);
+        }
+        // What one of the files does not have, being older or lost, it gets now.
+        (book.changed.accounts, book.changed.money) = (true, true);
         let instant = Instant::now();
         let mut engine = Self {
             servers: Arc::new(kept.servers.clone()),
@@ -495,16 +606,22 @@ impl Engine {
             writing: HashMap::new(),
             shown_at: None,
             again: BTreeSet::new(),
+            farewell: None,
             tries: HashMap::new(),
+            broken: HashMap::new(),
+            judged: HashMap::new(),
+            full: false,
             gather: None,
             in_vain: (0, None),
             polled: HashMap::new(),
+            others: BTreeSet::new(),
             settle: None,
             projects: None,
             clocks: (instant, now),
             viewed: instant,
             stale: true,
             unsaved: HashMap::new(),
+            unwritten: BTreeSet::new(),
             storing: None,
             damaged,
             next: None,
@@ -512,7 +629,7 @@ impl Engine {
         if engine.book.atlas.projects.known.is_empty() {
             engine.projects = Some(instant + engine.kept.rhythm.projects);
         }
-        engine.lost();
+        engine.lost("HexCode ended");
         engine.read_keys();
         Some(engine)
     }
@@ -530,26 +647,37 @@ impl Engine {
                     Some(command) => self.obey(command),
                     None => return,
                 },
-                Some(told) = told.recv() => self.hear(told),
+                Some(told) = told.recv() => self.hear(told, false),
                 Some(ended) = self.jobs.join_next_with_id() => self.ended(ended),
                 () = tokio::time::sleep_until(due) => {}
             }
         }
     }
 
-    /// Nobody is there any more. What the user wanted gone is gone before this is: keys
-    /// from the Keychain, and what was handed in. (Not for long: the Keychain may ask
-    /// somebody first.)
-    async fn let_go(&mut self) {
+    /// Nobody is there any more. What is known is written, and what the user wanted gone is
+    /// gone before this is: keys from the Keychain, and what was handed in. (Not for long:
+    /// the Keychain may ask somebody first.)
+    async fn close(&mut self) {
+        // (Nobody will hear what this comes to, but it is paid for.)
+        self.stop(is_of_claude);
+        self.write(true);
         let until = Instant::now() + Duration::from_secs(5);
         while self.count(|job| matches!(job, Job::KeepKey(_) | Job::Delete(_))) > 0 {
             let next = tokio::time::timeout_at(until, self.jobs.join_next_with_id());
             match next.await {
-                Ok(Some(Ok((id, _)))) => self.under_way.remove(&id),
-                Ok(Some(Err(ended))) => self.under_way.remove(&ended.id()),
-                _ => return,
-            };
+                Ok(Some(Ok((id, told)))) => {
+                    self.under_way.remove(&id);
+                    if matches!(told, Told::KeyKept(..) | Told::Deleted(..)) {
+                        self.hear(told, false);
+                    }
+                }
+                Ok(Some(Err(ended))) => {
+                    self.under_way.remove(&ended.id());
+                }
+                _ => break,
+            }
         }
+        self.write(true);
     }
 
     fn now(&self) -> SystemTime {
@@ -558,12 +686,12 @@ impl Engine {
 
     // What is under way.
 
-    fn begin(&mut self, job: Job, cost: u64, work: impl Future<Output = Told> + Send + 'static) {
+    fn begin(&mut self, job: Job, price: Price, work: impl Future<Output = Told> + Send + 'static) {
         if self.is_under_way(&job) {
             return;
         }
         let handle = self.jobs.spawn(work);
-        self.under_way.insert(handle.id(), (job, cost, handle));
+        self.under_way.insert(handle.id(), (job, price, handle));
         self.stale = true;
     }
 
@@ -579,32 +707,34 @@ impl Engine {
     }
 
     fn stop(&mut self, is_one: impl Fn(&Job) -> bool) {
-        let mut spent = 0;
-        self.under_way.retain(|_, (job, cost, handle)| {
+        let mut spent = Vec::new();
+        self.under_way.retain(|_, (job, price, handle)| {
             let stops = is_one(job);
             if stops {
                 handle.abort();
                 // (Nobody will say what it did cost.)
-                spent += *cost;
+                spent.push(*price);
             }
             !stops
         });
-        self.pay(spent);
+        spent
+            .iter()
+            .for_each(|its| self.pay(its.about, its.unasked));
     }
 
     fn ended(&mut self, ended: Result<(Id, Told), JoinError>) {
         match ended {
             Ok((id, told)) => {
-                let known = self.under_way.remove(&id).is_some();
                 // (One that was stopped is not listened to.)
-                if known {
-                    self.hear(told);
+                if let Some((_, price, _)) = self.under_way.remove(&id) {
+                    self.hear(told, price.unasked);
                 }
             }
             Err(e) => {
                 // It fell over: a fault of ours, which must not take the rest with it.
-                if let Some((job, ..)) = self.under_way.remove(&e.id()) {
+                if let Some((job, price, _)) = self.under_way.remove(&e.id()) {
                     log::error!("something of Adjutant's broke off");
+                    self.pay(price.about, price.unasked);
                     self.fell(&job);
                 }
             }
@@ -613,7 +743,7 @@ impl Engine {
     }
 
     fn fell(&mut self, job: &Job) {
-        let words = "Something went wrong in HexCode with this.".to_owned();
+        let words = "Something went wrong in HexCode.".to_owned();
         let rhythm = self.kept.rhythm;
         match job {
             Job::LookAtMail(address) => {
@@ -645,7 +775,9 @@ impl Engine {
                 self.did(Err(words));
             }
             Job::Create(_) | Job::Comment(_) => {
-                self.did(Err("It may have been made or not: look in ClickUp.".into()));
+                self.did(Err(
+                    "It may or may not have been created. Check ClickUp.".into()
+                ));
             }
             _ => {}
         }
@@ -674,28 +806,46 @@ impl Engine {
         let keys = self.kept.keys.clone();
         let accounts = self.book.mail.accounts.iter();
         let mail: Vec<String> = accounts.map(|account| account.address.clone()).collect();
-        self.begin(Job::Keys, 0, async move {
-            let read = move || Keyring {
-                claude: keys.get(keys::CLAUDE),
-                tickets: keys.get(keys::TICKETS),
-                mail: (mail.into_iter())
-                    .map(|address| {
-                        let key = keys.get(&keys::mail(&address));
-                        (address, key)
-                    })
-                    .collect(),
+        let going = self.book.going.clone();
+        let gone = going.clone();
+        self.begin(Job::Keys, FREE, async move {
+            let read = move || {
+                // What is to be gone goes first, and is not used whatever comes of that.
+                let removed: Vec<_> = (going.iter())
+                    .map(|name| (name.clone(), keys.remove(name)))
+                    .collect();
+                let get = |name: &str| match going.iter().any(|its| its == name) {
+                    true => Ok(None),
+                    false => keys.get(name),
+                };
+                Keyring {
+                    claude: get(keys::CLAUDE),
+                    tickets: get(keys::TICKETS),
+                    mail: (mail.into_iter())
+                        .map(|address| {
+                            let key = get(&keys::mail(&address));
+                            (address, key)
+                        })
+                        .collect(),
+                    removed,
+                }
             };
             let ring = tokio::task::spawn_blocking(read).await;
+            let why = || "the Keychain couldn't be read".to_owned();
             Told::Keys(Box::new(ring.unwrap_or_else(|_| Keyring {
-                claude: Err("the Keychain could not be read".into()),
-                tickets: Err("the Keychain could not be read".into()),
+                claude: Err(why()),
+                tickets: Err(why()),
                 mail: Vec::new(),
+                removed: gone.into_iter().map(|name| (name, Err(why()))).collect(),
             })))
         });
     }
 
     fn take_keys(&mut self, ring: Keyring) {
         self.keys_read = true;
+        for (name, removed) in ring.removed {
+            self.key_removed(&name, removed);
+        }
         match ring.claude {
             Ok(Some(key)) => match Claude::new(&self.servers.claude, &key) {
                 Ok(claude) => self.has_claude(claude, &key),
@@ -719,7 +869,7 @@ impl Engine {
                     self.has_mail(address, gmail);
                 }
                 Ok(None) => {
-                    let why = "its sign-in is not in the Keychain any more: connect it again";
+                    let why = "its sign-in is no longer in the Keychain: sign in again";
                     self.locked.push((Which::Mail(address), why.into()));
                 }
                 Err(why) => self.locked.push((Which::Mail(address), why)),
@@ -727,18 +877,57 @@ impl Engine {
         }
     }
 
-    fn keep_key(&mut self, name: String, key: Option<Secret>) {
+    /// Keep a key that was just given; it may be one that was to be removed.
+    fn keep_key(&mut self, name: String, key: Secret) {
+        self.book.going.retain(|its| *its != name);
+        self.book.changed.accounts = true;
+        self.change_key(name, Some(key));
+    }
+
+    /// Remove a key. That it is to go is written down until it is gone.
+    fn remove_key(&mut self, name: String) {
+        if !self.book.going.contains(&name) {
+            self.book.going.push(name.clone());
+        }
+        self.book.changed.accounts = true;
+        self.change_key(name, None);
+    }
+
+    fn change_key(&mut self, name: String, key: Option<Secret>) {
         let (keys, keeping) = (self.kept.keys.clone(), self.keeping.clone());
         let job = Job::KeepKey(format!("{name} {}", self.turn()));
-        self.begin(job, 0, async move {
+        self.begin(job, FREE, async move {
             let _turn = keeping.lock().await;
+            let (its, is_kept) = (name.clone(), key.is_some());
             let keep = move || match key {
-                Some(key) => keys.set(&name, &key),
-                None => keys.remove(&name),
+                Some(key) => keys.set(&its, &key),
+                None => keys.remove(&its),
             };
-            let kept = tokio::task::spawn_blocking(keep).await;
-            Told::KeyKept(kept.unwrap_or_else(|_| Err("the Keychain could not be used".into())))
+            let done = tokio::task::spawn_blocking(keep).await;
+            let done = done.unwrap_or_else(|_| Err("the Keychain couldn't be used".into()));
+            Told::KeyKept(name, is_kept, done)
         });
+    }
+
+    fn key_removed(&mut self, name: &str, removed: Result<(), String>) {
+        // (It may have been given again in the meantime.)
+        if !self.book.going.iter().any(|its| its == name) {
+            return;
+        }
+        let Err(why) = removed else {
+            self.book.going.retain(|its| its != name);
+            self.book.changed.accounts = true;
+            return;
+        };
+        let what = match name.strip_prefix("gmail:") {
+            Some(address) => format!("The sign-in of {address}"),
+            None if name == keys::CLAUDE => "Your Claude key".to_owned(),
+            None => "Your ClickUp token".to_owned(),
+        };
+        self.did(Err(format!(
+            "{what} is still in the Keychain ({why}). HexCode won't use it, and will try \
+             again to delete it when it next starts."
+        )));
     }
 
     fn turn(&mut self) -> u64 {
@@ -751,8 +940,13 @@ impl Engine {
         self.stop(|job| *job == Job::LookAtMail(address.clone()));
         self.locked
             .retain(|(which, _)| *which != Which::Mail(address.clone()));
-        let look = Look::new();
-        self.post.insert(address, Post { gmail, turn, look });
+        let post = Post {
+            gmail,
+            turn,
+            look: Look::new(),
+            kept: None,
+        };
+        self.post.insert(address, post);
     }
 
     fn has_clickup(&mut self, clickup: ClickUp) {
@@ -792,6 +986,7 @@ impl Engine {
             turn,
             tail,
             refused: None,
+            refusals: 0,
             until: None,
             failures: 0,
             trouble: None,
@@ -819,15 +1014,28 @@ impl Engine {
         let (before, then) = std::mem::replace(&mut self.clocks, (instant, now));
         let slept = when::since(then, now).saturating_sub(instant - before);
         if slept > Duration::from_secs(30) {
-            let posts = self.post.values_mut().map(|post| &mut post.look);
-            for look in posts.chain(self.tickets.as_mut().map(|desks| &mut desks.look)) {
-                look.next = instant;
-            }
+            self.woke();
         }
+    }
+
+    /// Mail and tickets are looked at now, and what went wrong before counts no more.
+    fn woke(&mut self) {
+        // (What was asked before is asked anew: nobody answers on those connections.)
+        self.stop(|job| matches!(job, Job::LookAtMail(_) | Job::LookAtTickets));
+        let posts = self.post.values_mut().map(|post| &mut post.look);
+        for look in posts.chain(self.tickets.as_mut().map(|desks| &mut desks.look)) {
+            look.anew();
+        }
+        if let Some(mind) = &mut self.mind {
+            (mind.until, mind.failures) = (None, 0);
+        }
+        self.in_vain = (0, None);
+        self.clocks = (Instant::now(), self.now());
     }
 
     fn look_at_mail(&mut self) {
         let addresses: Vec<String> = self.post.keys().cloned().collect();
+        let clock = self.now();
         for address in &addresses {
             let job = Job::LookAtMail(address.clone());
             let Some(account) = self
@@ -854,13 +1062,16 @@ impl Engine {
                 threads: (account.threads.iter())
                     .map(|(id, letters)| (id.clone(), letters.history))
                     .collect(),
+                left: (account.left.iter())
+                    .map(|(id, left)| (id.clone(), left.next <= clock))
+                    .collect(),
             };
             // (This account's own address first.)
             let mut own = vec![address.clone()];
             own.extend(addresses.iter().filter(|other| *other != address).cloned());
             let (gmail, turn, tell) = (post.gmail.clone(), post.turn, self.tell.clone());
             let address = address.clone();
-            self.begin(job, 0, async move {
+            self.begin(job, FREE, async move {
                 let found = |found| {
                     let _ = tell.send(Told::Mail(address.clone(), turn, found));
                 };
@@ -900,7 +1111,7 @@ impl Engine {
                     since: (!whole).then_some(self.book.tickets.until),
                 };
                 let clickup = clickup.clone();
-                self.begin(Job::LookAtTickets, 0, async move {
+                self.begin(Job::LookAtTickets, FREE, async move {
                     let looked = clickup.look(&wanted).await;
                     Told::Tickets(turn, wanted, looked)
                 });
@@ -939,7 +1150,7 @@ impl Engine {
         };
         for id in singly {
             let (clickup, whom) = (clickup.clone(), whom(&id));
-            self.begin(Job::Ticket(id.clone()), 0, async move {
+            self.begin(Job::Ticket(id.clone()), FREE, async move {
                 let slip = clickup.ticket(&id, me, whom).await;
                 Told::Ticket(turn, id, slip)
             });
@@ -948,20 +1159,20 @@ impl Engine {
             let (clickup, whom) = (clickup.clone(), whom(&id));
             let known = self.book.tickets.known.get(&id);
             let updated = known.map_or(0, |slip| slip.updated);
-            self.begin(Job::Comments(id.clone()), 0, async move {
+            self.begin(Job::Comments(id.clone()), FREE, async move {
                 let comments = clickup.comments(&id, me, whom).await;
                 Told::Comments(turn, id, updated, comments)
             });
         }
         if lists {
-            self.begin(Job::Lists, 0, async move {
+            self.begin(Job::Lists, FREE, async move {
                 Told::Lists(turn, clickup.lists(&workspace.id).await)
             });
         }
     }
 
     fn meet_clickup(&mut self, clickup: ClickUp, by_user: bool) {
-        self.begin(Job::MeetClickUp, 0, async move {
+        self.begin(Job::MeetClickUp, FREE, async move {
             let met = clickup.hello().await;
             Told::MetClickUp(clickup, by_user, met)
         });
@@ -972,7 +1183,7 @@ fn is_of_claude(job: &Job) -> bool {
     match job {
         Job::Sort(_) | Job::Write(_) | Job::Report(_) | Job::DraftTicket(_) => true,
         // (Not what is on its way there or to be deleted: that has to be seen through.)
-        Job::Propose(_) | Job::Fetch(_) => true,
+        Job::Propose(_) | Job::Seek | Job::Fetch(_) => true,
         _ => false,
     }
 }
@@ -996,23 +1207,62 @@ fn partly(
     }
 }
 
-/// The files as they are read.
-struct Reading<'a> {
-    store: &'a Store,
-    damaged: &'a mut bool,
-    alone: &'a mut bool,
-}
-
-impl Reading<'_> {
-    fn one<T: serde::de::DeserializeOwned + Default>(&mut self, name: &str) -> T {
-        match self.store.read(name) {
-            Found::Read(kept) => return kept,
+/// Read all that is kept. None if some of it is to be left as it is: a newer version wrote
+/// it, or it cannot even be put aside. `damaged`: some of it was.
+fn read(store: &Store, damaged: &mut bool) -> Option<Files> {
+    fn one<T: serde::de::DeserializeOwned + Default>(
+        store: &Store,
+        name: &str,
+        damaged: &mut bool,
+    ) -> Option<T> {
+        match store.read(name) {
+            Found::Read(kept) => return Some(kept),
             Found::Nothing => {}
-            Found::PutAside => *self.damaged = true,
-            Found::LeftAlone => *self.alone = true,
+            Found::PutAside => *damaged = true,
+            Found::LeftAlone => return None,
         }
-        T::default()
+        Some(T::default())
     }
+    let mut files = Files {
+        mail: one(store, MAIL, damaged)?,
+        tickets: one(store, TICKETS, damaged)?,
+        requests: one(store, REQUESTS, damaged)?,
+        projects: one(store, PROJECTS, damaged)?,
+        accounts: one(store, ACCOUNTS, damaged)?,
+        money: one(store, MONEY, damaged)?,
+    };
+    // (Whichever of the two was lost, the other has them; and one whose key was to be
+    // removed is none any more.)
+    let accounts = &mut files.mail.accounts;
+    for address in &files.accounts.mail {
+        if !accounts.iter().any(|its| its.address == *address) {
+            accounts.push(Mailbox {
+                address: address.clone(),
+                ..Mailbox::default()
+            });
+        }
+    }
+    let going = &files.accounts.going;
+    accounts.retain(|account| !going.contains(&keys::mail(&account.address)));
+    for account in accounts {
+        let (threads, lost) = store.read_threads(&account.address)?;
+        if lost {
+            // What could not be read is fetched again.
+            (account.history, *damaged) = (None, true);
+        }
+        // (In the first version they were all in that one file.)
+        let inside = std::mem::replace(&mut account.threads, threads);
+        for (id, letters) in inside {
+            if let std::collections::btree_map::Entry::Vacant(place) = account.threads.entry(id) {
+                let written = store.write_thread(&account.address, place.key(), Some(&letters));
+                if written.is_err() {
+                    account.history = None;
+                }
+                place.insert(letters);
+            }
+        }
+    }
+    Some(files)
 }
 
 #[cfg(test)]

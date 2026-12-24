@@ -854,6 +854,8 @@ impl Workspace {
         if let Some(adjutant) = &mut self.adjutant {
             adjutant.handing.woke = Some(SystemTime::now());
         }
+        // (Nor is it known what came in.)
+        self.tell_engine(Command::Woke);
     }
 
     /// Whether what is known of a session is from before its machine was lost, or from

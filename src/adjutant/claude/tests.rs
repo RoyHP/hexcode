@@ -144,7 +144,7 @@ fn an_answer_that_breaks_off_is_none_and_what_there_was_is_counted() {
     let server =
         Standin::new(|_| streamed(WRITER, &["{", "}"], "end_turn", (1_000, 100)).breaks_off(560));
     let (_, answered) = ask(&server, WRITER);
-    assert_eq!(answered.text, Err(Ended::Offline));
+    assert_eq!(answered.text, Err(Ended::Lost));
     assert!(answered.cost >= 2_000);
     let server = Standin::new(|_| {
         let mut reply = streamed(WRITER, &["{"], "end_turn", (1_000, 100));
@@ -155,7 +155,32 @@ fn an_answer_that_breaks_off_is_none_and_what_there_was_is_counted() {
         reply
     });
     let (_, answered) = ask(&server, WRITER);
-    assert_eq!(answered.text, Err(Ended::Busy(None)));
+    assert_eq!(answered.text, Err(Ended::Lost));
+    assert!(answered.cost >= 2_000);
+    // Never answered at all: what was sent is counted, and what is usual to come.
+    let server = Standin::new(|_| Reply::new(0, ""));
+    let (_, answered) = ask(&server, WRITER);
+    assert_eq!(answered.text, Err(Ended::Lost));
+    assert!(answered.cost > 0);
+    assert_eq!(server.asked().len(), 1);
+    // Very much of it had come: that is more than usual.
+    let usual = answered.cost;
+    let piece = "x".repeat(1_000);
+    let server = Standin::new(move |_| {
+        let reply = streamed(WRITER, &[&*piece; 100], "end_turn", (1_000, 100));
+        let end = reply.body.len() - 700;
+        reply.breaks_off(end)
+    });
+    let (_, answered) = ask(&server, WRITER);
+    assert_eq!(answered.text, Err(Ended::Lost));
+    assert!(answered.cost > usual * 5, "{} {usual}", answered.cost);
+    // Nobody there: nothing was asked, and nothing is paid.
+    let port = server.port;
+    drop(server);
+    std::thread::sleep(Duration::from_millis(50));
+    let nobody = Claude::new(&format!("http://127.0.0.1:{port}"), &Secret::new("k")).unwrap();
+    let answered = block(nobody.ask(&question(WRITER), |_| ()));
+    assert_eq!(answered, nothing(Ended::Offline));
 }
 
 #[test]
@@ -274,7 +299,7 @@ fn what_is_handed_in_is_fetched_when_it_is_done_and_then_deleted() {
     let paid = |text| Answered { text, cost: 1_500 };
     assert_eq!(answers[0], ("q2".into(), paid(Ok("{\"b\":2}".into()))));
     assert_eq!(answers[1], ("q3".into(), nothing(Ended::Dropped)));
-    assert_eq!(answers[2], ("q4".into(), nothing(Ended::Fault(500))));
+    assert_eq!(answers[2], ("q4".into(), nothing(Ended::Dropped)));
     assert_eq!(answers[3], ("q1".into(), paid(Err(Ended::Declined))));
     assert!(block(claude.delete("msgbatch_1")));
     assert_eq!(server.count("DELETE", "/v1/messages/batches/msgbatch_1"), 1);
@@ -291,10 +316,50 @@ fn a_batch_is_handed_in_once_and_one_that_is_gone_is_said_to_be() {
     });
     let claude = claude(&server);
     let handed = block(claude.hand_in(&[("q1".to_owned(), question(WRITER))]));
-    assert_eq!(handed, Err(Ended::Offline));
+    assert_eq!(handed, Err(Ended::Lost));
     assert_eq!(server.count("POST", "/v1/messages/batches"), 1);
     assert_eq!(block(claude.fetch("msgbatch_1")), Err(Ended::Dropped));
     assert!(block(claude.delete("msgbatch_1")));
+}
+
+#[test]
+fn a_batch_that_may_not_be_asked_for_now_is_there_still() {
+    let server = Standin::new(|_: &Asked| {
+        let error = r#"{"type":"error","error":{"type":"permission_error","message":"x"}}"#;
+        Reply::new(403, error)
+    });
+    let claude = claude(&server);
+    assert_eq!(block(claude.fetch("msgbatch_1")), Err(Ended::NotAllowed));
+    assert!(!block(claude.delete("msgbatch_1")));
+}
+
+#[test]
+fn a_batch_is_looked_for_by_when_it_was_made_and_how_much_is_in_it() {
+    let one = |id: &str, made: &str, counts: [u64; 5]| {
+        let [open, well, wrong, off, late] = counts;
+        json!({ "id": id, "type": "message_batch", "processing_status": "in_progress",
+                "request_counts": { "processing": open, "succeeded": well, "errored": wrong,
+                                    "canceled": off, "expired": late },
+                "created_at": made, "expires_at": "2030-12-24T00:00:00Z" })
+    };
+    let server = Standin::new(move |_: &Asked| {
+        Reply::json(
+            json!({ "has_more": true, "first_id": null, "last_id": null, "data": [
+            one("late", "2026-12-23T12:20:00Z", [3, 0, 0, 0, 0]),
+            one("second", "2026-12-23T12:05:00Z", [0, 1, 1, 0, 1]),
+            one("larger", "2026-12-23T12:01:00Z", [3, 1, 0, 0, 0]),
+            one("first", "2026-12-23T12:00:00Z", [3, 0, 0, 0, 0]),
+            one("early", "2026-12-23T11:00:00Z", [3, 0, 0, 0, 0]),
+        ] }),
+        )
+    });
+    // (Noon on that day, by the clock of the world.)
+    let noon = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_027_200);
+    let quarter = Duration::from_secs(15 * 60);
+    let found = block(claude(&server).look_for(noon - quarter, noon + quarter, 3));
+    assert_eq!(found, Ok(vec!["first".to_owned(), "second".to_owned()]));
+    // (All in one question: whoever has made hundreds since is not followed for ever.)
+    assert_eq!(server.asked().len(), 1);
 }
 
 #[test]

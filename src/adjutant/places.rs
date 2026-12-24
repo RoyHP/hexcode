@@ -109,26 +109,60 @@ fn origin(text: &str) -> Option<String> {
     (!rest.is_empty()).then_some(rest)
 }
 
-/// The name of a folder, as it is on a disk that does not mind capitals.
-fn name(place: &Place) -> String {
-    let dir = place.dir.trim_end_matches('/');
-    crate::dirs::folded(dir.rsplit('/').next().unwrap_or(dir))
-}
-
-fn is_same(one: (&Place, Option<&str>), other: (&Place, Option<&str>)) -> bool {
+/// Whether two are the same project, wherever they are: by where the repository comes
+/// from, if that is known of both. Else only if they are in the same place on two
+/// machines: a folder's name alone says nothing, `api` is one of many people's.
+fn same(one: (&Place, Option<&str>), other: (&Place, Option<&str>)) -> bool {
     match (one.1, other.1) {
         (Some(a), Some(b)) => a == b,
-        // (Of one of them it is not known: the name has to do.)
-        _ => name(one.0) == name(other.0),
+        _ => {
+            let dir = |place: &Place| crate::dirs::folded(&place.dir);
+            one.0.machine != other.0.machine && dir(one.0) == dir(other.0)
+        }
     }
 }
 
-/// Whether two are the same project, wherever they are.
-fn same(one: &Project, other: &Project) -> bool {
-    is_same(
-        (&one.place, one.origin.as_deref()),
-        (&other.place, other.origin.as_deref()),
-    )
+/// Which of these are one project, by their numbers, in the order they are in: first
+/// those whose origin is known, then the others where they are in the same place as one of
+/// those, if there is no doubt of which.
+fn grouped(known: &[Project], order: &[usize]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let (with, without): (Vec<usize>, Vec<usize>) =
+        order.iter().partition(|one| known[**one].origin.is_some());
+    for one in with {
+        let is_its = |group: &&mut Vec<usize>| known[group[0]].origin == known[one].origin;
+        match groups.iter_mut().find(is_its) {
+            Some(group) => group.push(one),
+            None => groups.push(vec![one]),
+        }
+    }
+    // (Each folder's name is made ready once, and not for each two of them.)
+    let dirs: Vec<String> = known
+        .iter()
+        .map(|p| crate::dirs::folded(&p.place.dir))
+        .collect();
+    let machine = |one: usize| &known[one].place.machine;
+    for one in without {
+        // (As `same` has it, where one of the origins is not known.)
+        let is_its = |group: &Vec<usize>| {
+            let mut all = group.iter();
+            all.any(|other| machine(*other) != machine(one) && dirs[*other] == dirs[one])
+        };
+        let its: Vec<usize> = (0..groups.len())
+            .filter(|at| is_its(&groups[*at]))
+            .collect();
+        match its[..] {
+            [at] => groups[at].push(one),
+            _ => groups.push(vec![one]),
+        }
+    }
+    // (The one worked in last is first again, in each and among them all.)
+    let place = |one: &usize| order.iter().position(|its| its == one);
+    for group in &mut groups {
+        group.sort_by_key(place);
+    }
+    groups.sort_by_key(|group| place(&group[0]));
+    groups
 }
 
 /// The projects as they are looked for: which are the same one on several machines, and
@@ -149,16 +183,7 @@ impl Atlas {
         let known = &projects.known;
         let mut sorted: Vec<usize> = (0..known.len()).collect();
         sorted.sort_by(|a, b| known[*b].last.cmp(&known[*a].last));
-        let mut groups: Vec<Vec<usize>> = Vec::new();
-        for one in sorted {
-            match groups
-                .iter_mut()
-                .find(|group| same(&known[group[0]], &known[one]))
-            {
-                Some(group) => group.push(one),
-                None => groups.push(vec![one]),
-            }
-        }
+        let groups = grouped(known, &sorted);
         let mut at = HashMap::new();
         for (group, places) in groups.iter().enumerate() {
             for one in places {
@@ -223,9 +248,9 @@ pub fn remember(known: &mut Projects, place: &Place) {
     let project = known.known.iter().find(|project| project.place == *place);
     let origin = project.and_then(|project| project.origin.clone());
     let new = (place, origin.as_deref());
-    known
-        .chosen
-        .retain(|old| !is_same((&old.place, old.origin.as_deref()), new));
+    let is_it =
+        |old: &Chosen| old.place == *place || same((&old.place, old.origin.as_deref()), new);
+    known.chosen.retain(|old| !is_it(old));
     let place = place.clone();
     known.chosen.insert(0, Chosen { origin, place });
     known.chosen.truncate(CHOSEN_MOST);
@@ -309,9 +334,9 @@ pub fn choose(said: Said, known: &Atlas, now: SystemTime) -> Choice {
         let order = said.order?;
         let target = current(order.target.as_ref()?, known);
         let why = match said.once {
-            true => "by what you said for this one".to_owned(),
+            true => "because of what you told Adjutant".to_owned(),
             false => format!(
-                "by your order for \u{201c}{}\u{201d}",
+                "your order for \u{201c}{}\u{201d}",
                 cut(&line(&order.when, 200), 80)
             ),
         };
@@ -324,7 +349,7 @@ pub fn choose(said: Said, known: &Atlas, now: SystemTime) -> Choice {
             Target::New(_) => false,
         };
         let why = if missing {
-            why + ", but that conversation was not seen there lately"
+            why + ", but that conversation hasn't been there lately"
         } else {
             why
         };
@@ -374,8 +399,8 @@ pub fn choose(said: Said, known: &Atlas, now: SystemTime) -> Choice {
     let place = place_of(&target);
     if let Some(since) = known.project(place).and_then(|project| project.stale) {
         let away = match ago(since, now).strip_suffix(" ago") {
-            Some(long) => format!("{} has been out of reach for {long}", on_name(place)),
-            None => format!("{} is out of reach", on_name(place)),
+            Some(long) => format!("{} has been offline for {long}", on_name(place)),
+            None => format!("{} is offline", on_name(place)),
         };
         why = if why.is_empty() {
             away
@@ -507,14 +532,19 @@ mod tests {
             vec![talk("s1", "Gift card totals", 3 * DAY)],
         );
         away.stale = Some(before(2 * 3600));
+        let shop = |project: Project| Project {
+            origin: Some("example.com/shop".into()),
+            ..project
+        };
+        away = shop(away);
         Atlas::new(Projects {
             known: vec![
-                project(
+                shop(project(
                     "",
                     "~/shop/storefront",
                     9 * DAY,
                     vec![talk("h1", "Receipts by mail", 9 * DAY)],
-                ),
+                )),
                 project(
                     "",
                     "~/papers",
@@ -525,12 +555,12 @@ mod tests {
                         2 * DAY,
                     )],
                 ),
-                project(
+                shop(project(
                     "mini",
                     "~/storefront",
                     12 * MINUTE,
                     vec![talk("m1", "Checkout rounding", 12 * MINUTE)],
-                ),
+                )),
                 project("mini", "~/billing-api", DAY, vec![]),
                 away,
             ],
@@ -587,7 +617,7 @@ mod tests {
                 "the user before all",
                 all,
                 Some(by_hand.clone()),
-                "you chose it; studio has been out of reach for 2 hours",
+                "you chose it; studio has been offline for 2 hours",
             ),
             (
                 "then the order, by the name the conversation has now",
@@ -598,7 +628,7 @@ mod tests {
                     "h2",
                     "Complete vendor security questionnaire",
                 )),
-                "by your order for \u{201c}A vendor security questionnaire is to be filled in\u{201d}",
+                "your order for \u{201c}A vendor security questionnaire is to be filled in\u{201d}",
             ),
             (
                 "an order that says nothing of a place is passed over",
@@ -670,7 +700,7 @@ mod tests {
         assert_eq!(here.target.as_ref(), Some(&gone));
         assert!(
             here.why
-                .ends_with("but that conversation was not seen there lately"),
+                .ends_with("but that conversation hasn't been there lately"),
             "{}",
             here.why
         );
@@ -680,13 +710,10 @@ mod tests {
         assert!(
             choice(&away)
                 .why
-                .ends_with("; studio has been out of reach for 2 hours")
+                .ends_with("; studio has been offline for 2 hours")
         );
         let nowhere = conversation("mini", "~/gone", "h9", "x");
-        assert_eq!(
-            choice(&nowhere).why,
-            "by your order for \u{201c}Forms\u{201d}"
-        );
+        assert_eq!(choice(&nowhere).why, "your order for \u{201c}Forms\u{201d}");
         assert_eq!(choice(&nowhere).others, [new("mini", "~/gone")]);
     }
 
@@ -766,24 +793,82 @@ mod tests {
     }
 
     #[test]
-    fn a_project_is_the_same_on_two_machines_by_its_origin_or_its_name() {
+    fn a_project_is_the_same_on_two_machines_by_its_origin_or_its_place() {
         let from = |machine: &str, dir: &str, origin: Option<&str>| {
             let mut project = project(machine, dir, DAY, vec![]);
             project.origin = origin.map(str::to_owned);
             clean(project).unwrap()
         };
+        let is_same = |a: &Project, b: &Project| {
+            let grouped = grouped(&[a.clone(), b.clone()], &[0, 1]).len() == 1;
+            let its = |p: &'_ Project| (p.place.clone(), p.origin.clone());
+            let (a, b) = (its(a), its(b));
+            assert_eq!(
+                grouped,
+                same((&a.0, a.1.as_deref()), (&b.0, b.1.as_deref()))
+            );
+            grouped
+        };
         let https = from("", "~/shop", Some("https://key@GitHub.com/Acme/shop.git"));
         assert_eq!(https.origin.as_deref(), Some("github.com/acme/shop"));
         let ssh = from("mini", "~/storefront", Some("git@github.com:acme/shop.git"));
-        let long = from(
-            "mini",
-            "~/storefront",
-            Some("ssh://git@github.com/acme/shop/"),
-        );
+        let long = from("mini", "~/x", Some("ssh://git@github.com/acme/shop/"));
         let other = from("studio", "~/shop", Some("https://example.com/acme/shop"));
-        let unknown = from("studio", "~/work/Shop", None);
-        assert!(same(&https, &ssh) && same(&https, &long) && same(&https, &unknown));
-        assert!(!same(&https, &other) && !same(&ssh, &unknown));
+        let unknown = from("studio", "~/Shop", None);
+        assert!(is_same(&https, &ssh) && is_same(&https, &long) && is_same(&https, &unknown));
+        assert!(!is_same(&https, &other) && !is_same(&ssh, &unknown));
+        // The same name says nothing.
+        assert!(!is_same(&https, &from("mini", "~/acme/shop", None)));
+    }
+
+    #[test]
+    fn folders_of_one_name_that_belong_to_different_people_are_different_projects() {
+        let from = |machine: &str, dir: &str, origin: &str, ago: u64| Project {
+            origin: (!origin.is_empty()).then(|| origin.to_owned()),
+            ..project(machine, dir, ago, vec![])
+        };
+        let groups = |known: Vec<Project>| -> Vec<Vec<String>> {
+            let atlas = Atlas::new(Projects {
+                known,
+                ..Projects::default()
+            });
+            let written = |p: &&Project| format!("{} {}", on_name(&p.place), p.place.dir);
+            (atlas.groups())
+                .map(|group| group.iter().map(written).collect())
+                .collect()
+        };
+        // Two clients', and nobody knows where they come from.
+        assert_eq!(
+            groups(vec![
+                from("", "~/clients/acme/api", "", 1),
+                from("", "~/clients/umbrella/api", "", 2),
+                from("mini", "~/api", "", 3),
+                from("studio", "~/api", "", 4),
+            ]),
+            [
+                vec!["this Mac ~/clients/acme/api"],
+                vec!["this Mac ~/clients/umbrella/api"],
+                vec!["mini ~/api", "studio ~/api"],
+            ]
+        );
+        // Of two that are known to differ neither is taken for a third by its place; one
+        // that is known is, and what comes of the same place is one wherever it is.
+        assert_eq!(
+            groups(vec![
+                from("", "~/api", "", 1),
+                from("mini", "~/api", "github.com/one/api", 2),
+                from("studio", "~/api", "github.com/two/api", 3),
+                from("", "~/two", "github.com/two/api", 4),
+                from("", "~/shop", "", 5),
+                from("mini", "~/shop", "github.com/acme/shop", 6),
+            ]),
+            [
+                vec!["this Mac ~/api"],
+                vec!["mini ~/api"],
+                vec!["studio ~/api", "this Mac ~/two"],
+                vec!["this Mac ~/shop", "mini ~/shop"],
+            ]
+        );
     }
 
     #[test]

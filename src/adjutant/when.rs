@@ -46,6 +46,12 @@ pub fn month(at: SystemTime) -> String {
     format!("{year:04}-{month:02}")
 }
 
+/// The day, as what was done on it is kept by: `2026-12-24`.
+pub fn day_of(at: SystemTime) -> String {
+    let (year, month, day) = day(at).unwrap_or((1970, 1, 1));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// A day as a model is told it: `Wednesday, 2026-12-23`.
 pub fn day_in_words(at: SystemTime) -> String {
     const DAYS: [&str; 7] = [
@@ -176,6 +182,7 @@ mod tests {
         assert_eq!(day_in_words(at), "Friday, 2026-12-25");
         assert!(in_words(at).ends_with(" 12:00"));
         assert_eq!(month(at), "2026-12");
+        assert_eq!(day_of(at), "2026-12-25");
         for wrong in ["2026-02-30", "2026-13-01", "26-1-1", "", "2026-12", "x-y-z"] {
             assert_eq!(day_named(wrong), None, "{wrong}");
         }

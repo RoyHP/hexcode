@@ -82,11 +82,17 @@ fn look(gmail: &Gmail, known: &Known) -> (Vec<String>, Result<u64, Failure>) {
     let mut found = Vec::new();
     let looked = block(gmail.look(&own(), known, |one| {
         found.push(match one {
-            Found::Thread(letters, unread) => {
-                format!("{}{}", letters.thread.id, if unread { "*" } else { "" })
+            Found::Thread(letters, unread, whole) => {
+                let unread = if unread { "*" } else { "" };
+                format!(
+                    "{}{unread}{}",
+                    letters.thread.id,
+                    if whole { "" } else { "~" }
+                )
             }
             Found::Gone(id) => format!("-{id}"),
             Found::Seen(id) => format!("={id}"),
+            Found::Left(id) => format!("?{id}"),
         });
     }));
     (found, looked.map(|looked| looked.history))
@@ -124,6 +130,7 @@ fn the_first_look_takes_what_people_wrote_before_the_rest_and_nothing_twice() {
     let gmail = gmail(&server);
     // One of them is known as it is.
     let known = Known {
+        left: BTreeMap::new(),
         history: None,
         threads: [("a2".to_owned(), 7), ("a3".to_owned(), 6)].into(),
     };
@@ -169,6 +176,7 @@ fn what_has_changed_is_fetched_and_what_only_was_read_is_not() {
         })
     });
     let known = Known {
+        left: BTreeMap::new(),
         history: Some(100),
         threads: [("binned", 5), ("read", 5), ("fetched", 106), ("deleted", 5)]
             .map(|(id, history)| (id.to_owned(), history))
@@ -191,6 +199,7 @@ fn when_gmail_has_forgotten_the_number_all_is_looked_at_again() {
         })
     });
     let known = Known {
+        left: BTreeMap::new(),
         history: Some(3),
         threads: [("a1".to_owned(), 7)].into(),
     };
@@ -210,6 +219,7 @@ fn a_quarter_of_a_million_changes_at_once_are_not_followed_one_by_one() {
         })
     });
     let known = Known {
+        left: BTreeMap::new(),
         history: Some(3),
         ..Known::default()
     };
@@ -233,6 +243,7 @@ fn a_list_of_changes_without_an_end_is_not_followed_for_ever() {
         })
     });
     let known = Known {
+        left: BTreeMap::new(),
         history: Some(3),
         ..Known::default()
     };
@@ -244,44 +255,141 @@ fn a_list_of_changes_without_an_end_is_not_followed_for_ever() {
     assert!(server.asked().len() < 60);
 }
 
+/// A mailbox with these threads, of which some are answered otherwise.
+fn mailbox(
+    ids: &'static [&'static str],
+    otherwise: impl Fn(&str, bool) -> Option<Reply> + Send + Sync + 'static,
+) -> Standin {
+    Standin::new(move |asked| {
+        google(asked).unwrap_or_else(|| {
+            if asked.path.contains("/threads?") {
+                let list = ids.iter().map(|id| json!({ "id": id, "historyId": "7" }));
+                return Reply::json(json!({ "threads": list.collect::<Vec<_>>() }));
+            }
+            let id = asked.path.split(['/', '?']).nth(6).unwrap();
+            let whole = asked.path.ends_with("full");
+            otherwise(id, whole).unwrap_or_else(|| Reply::json(thread(id, 7)))
+        })
+    })
+}
+
 #[test]
 fn a_look_that_breaks_off_says_so_and_what_came_before_is_kept() {
-    for (wrong, expected) in [
-        (Reply::new(500, "oh"), Failure::No(500, String::new())),
-        (
-            Reply::new(429, "").header("retry-after", "7"),
-            Failure::Busy(Some(Duration::from_secs(7))),
-        ),
-        (
-            Reply::new(
-                403,
-                r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#,
-            ),
-            Failure::Busy(None),
-        ),
-        (Reply::new(0, ""), Failure::Lost),
-        (Reply::json(thread("b", 1)).breaks_off(40), Failure::Lost),
-        (
-            Reply::json(thread("b", 1)).after(Duration::from_secs(4)),
-            Failure::Lost,
-        ),
+    let limit = r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#;
+    for (wrong, wait, expected) in [
+        (429, "7", Failure::Busy(Some(Duration::from_secs(7)))),
+        (403, "", Failure::Busy(None)),
+        (401, "", Failure::SignedOut),
     ] {
-        let wrong = Shared::new(Some(wrong));
-        let server = Standin::new(move |asked| {
-            google(asked).unwrap_or_else(|| {
-                if asked.path.contains("/threads?") {
-                    let list = ["a", "b", "c"].map(|id| json!({ "id": id, "historyId": "7" }));
-                    return Reply::json(json!({ "threads": list }));
-                }
-                match asked.path.contains("/b?") {
-                    true => wrong.lock().unwrap().take().unwrap(),
-                    false => Reply::json(thread("a", 7)),
-                }
-            })
+        let server = mailbox(&["a", "b", "c"], move |id, _| {
+            let reply = Reply::new(wrong, if wrong == 403 { limit } else { "" });
+            let reply = match wait.is_empty() {
+                true => reply,
+                false => reply.header("retry-after", wait),
+            };
+            (id == "b").then_some(reply)
         });
         let (found, looked) = look(&gmail(&server), &Known::default());
         assert_eq!((found.join(" ").as_str(), looked), ("a*", Err(expected)));
     }
+}
+
+#[test]
+fn what_has_changed_is_not_taken_for_known_if_it_could_not_all_be_fetched() {
+    let server = Standin::new(|asked| {
+        google(asked).unwrap_or_else(|| match asked.path.contains("/history?") {
+            true => {
+                let added = |id: &str| json!({ "message": { "id": "m", "threadId": id } });
+                Reply::json(json!({ "historyId": "120", "history": [
+                    { "id": "110", "messagesAdded": [added("a"), added("b")] },
+                ] }))
+            }
+            false if asked.path.contains("/b?") => Reply::new(429, ""),
+            false => Reply::json(thread("a", 7)),
+        })
+    });
+    let known = Known {
+        history: Some(100),
+        ..Known::default()
+    };
+    let (found, looked) = look(&gmail(&server), &known);
+    // (A look that went well would say up to where: from there the next one begins.)
+    assert_eq!(
+        (found.join(" ").as_str(), looked),
+        ("a*", Err(Failure::Busy(None)))
+    );
+}
+
+#[test]
+fn a_thread_that_gmail_has_a_fault_with_does_not_keep_back_the_others() {
+    let ill: [fn() -> Reply; 4] = [
+        || Reply::new(500, "oh"),
+        || Reply::new(503, "oh"),
+        || Reply::new(0, ""),
+        || Reply::json(thread("b", 1)).breaks_off(40),
+    ];
+    for ill in ill {
+        // Neither whole nor in outline, and then only not whole.
+        let server = mailbox(&["a", "b", "c"], move |id, _| (id == "b").then(ill));
+        let (found, looked) = look(&gmail(&server), &Known::default());
+        assert_eq!((found.join(" ").as_str(), looked), ("a* ?b c*", Ok(500)));
+        let server = mailbox(&["a", "b", "c"], move |id, whole| {
+            (id == "b" && whole).then(ill)
+        });
+        let (found, looked) = look(&gmail(&server), &Known::default());
+        assert_eq!((found.join(" ").as_str(), looked), ("a* b*~ c*", Ok(500)));
+    }
+    // One that takes too long.
+    let server = mailbox(&["a", "b", "c"], |id, whole| {
+        let slow = || Reply::json(thread("b", 1)).after(Duration::from_secs(4));
+        (id == "b" && whole).then(slow)
+    });
+    let (found, looked) = look(&gmail(&server), &Known::default());
+    assert_eq!((found.join(" ").as_str(), looked), ("a* b*~ c*", Ok(500)));
+}
+
+#[test]
+fn a_thread_that_was_left_is_asked_for_when_it_is_due_and_not_before() {
+    let server = mailbox(&["a", "b"], |_, _| None);
+    let known = |due: bool| Known {
+        left: BTreeMap::from([("b".to_owned(), due), ("old".to_owned(), due)]),
+        ..Known::default()
+    };
+    let (found, _) = look(&gmail(&server), &known(false));
+    assert_eq!(found, ["a*"]);
+    // (Also one that is on no list any more.)
+    let (found, _) = look(&gmail(&server), &known(true));
+    assert_eq!(found, ["a*", "b*", "old*"]);
+}
+
+#[test]
+fn a_gmail_that_answers_for_no_thread_at_all_is_not_asked_for_all_of_them() {
+    const MANY: &[&str] = &[
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n",
+    ];
+    // It answers what else it is asked: some are left, and the look breaks off.
+    let server = mailbox(MANY, |_, _| Some(Reply::new(500, "")));
+    let (found, looked) = look(&gmail(&server), &Known::default());
+    assert_eq!(found.len(), LEFT_MOST);
+    assert_eq!(looked, Err(Failure::No(500, String::new())));
+    // It answers nothing any more.
+    let ill = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_ill = ill.clone();
+    let server = Standin::new(move |asked| {
+        if asked.path.contains("/threads/") {
+            is_ill.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Reply::new(500, "");
+        }
+        if is_ill.load(std::sync::atomic::Ordering::Relaxed) && asked.path.contains("/profile") {
+            return Reply::new(500, "");
+        }
+        google(asked).unwrap_or_else(|| {
+            let list = MANY.iter().map(|id| json!({ "id": id, "historyId": "7" }));
+            Reply::json(json!({ "threads": list.collect::<Vec<_>>() }))
+        })
+    });
+    let (found, looked) = look(&gmail(&server), &Known::default());
+    assert_eq!((found.len(), looked.is_err()), (3, true));
 }
 
 #[test]
@@ -313,7 +421,7 @@ fn a_thread_that_cannot_be_read_whole_is_read_in_outline_and_the_others_as_ever(
     });
     let mut texts = Vec::new();
     let looked = block(gmail(&server).look(&own(), &Known::default(), |found| {
-        if let Found::Thread(letters, _) = found {
+        if let Found::Thread(letters, _, _) = found {
             texts.push(letters.thread.messages[0].text.clone());
         }
     }));
@@ -357,7 +465,7 @@ fn a_sign_in_that_has_run_out_is_made_new_and_one_that_has_ended_is_said_to_have
     assert_eq!(*given.lock().unwrap(), 2);
     let ended = look(&gmail, &from(2)).1.unwrap_err();
     let (words, over) = said(&ended);
-    assert!(over && words.contains("connect it again") && !words.contains("priya@"));
+    assert!(over && words.contains("again") && !words.contains("priya@"));
 }
 
 #[test]
@@ -548,14 +656,15 @@ fn signing_in_takes_the_one_answer_to_its_own_question() {
 fn a_sign_in_that_is_not_allowed_or_not_whole_is_said_in_words() {
     let server = Standin::new(|asked| google(asked).unwrap());
     let no = signed_in(&server, |port, state| {
-        knock(port, &format!("/?state={state}&error=access_denied"));
+        let page = knock(port, &format!("/?state={state}&error=access_denied"));
+        assert!(page.contains("wasn't given access"));
     });
-    assert_eq!(no.unwrap_err(), "You did not let HexCode in.");
+    assert_eq!(no.unwrap_err(), "You didn't give HexCode access.");
 
     for (answer, words) in [
         (
             json!({ "access_token": "x", "scope": "openid", "refresh_token": "y" }),
-            "leave the tick",
+            "leave that box checked",
         ),
         (
             json!({ "access_token": "x", "scope": SCOPE }),
@@ -565,7 +674,9 @@ fn a_sign_in_that_is_not_allowed_or_not_whole_is_said_in_words() {
     ] {
         let server = Standin::new(move |_| Reply::json(answer.clone()));
         let result = signed_in(&server, |port, state| {
-            knock(port, &format!("/?state={state}&code=c"));
+            // The page does not say that it is done when it is not.
+            let page = knock(port, &format!("/?state={state}&code=c"));
+            assert!(page.contains("didn't work") && !page.contains("signed in"));
         });
         assert!(result.unwrap_err().contains(words));
     }
@@ -573,7 +684,27 @@ fn a_sign_in_that_is_not_allowed_or_not_whole_is_said_in_words() {
     let result = signed_in(&server, |port, state| {
         knock(port, &format!("/?state={state}&code=c"));
     });
-    assert!(result.unwrap_err().contains("client id and secret"));
+    assert!(result.unwrap_err().contains("client ID and secret"));
+}
+
+#[test]
+fn connections_that_say_nothing_do_not_hold_up_the_answer() {
+    let server = Standin::new(|asked| google(asked).unwrap());
+    let begun = std::time::Instant::now();
+    let signed_in = signed_in(&server, |port, state| {
+        let port = format!("127.0.0.1:{port}");
+        let idle: Vec<_> = (0..OPEN_MOST + 10)
+            .map(|_| std::net::TcpStream::connect(&port).unwrap())
+            .collect();
+        let page = knock(
+            port.rsplit(':').next().unwrap(),
+            &format!("/?state={state}&code=c"),
+        );
+        assert!(page.contains("HexCode is signed in"), "{page}");
+        drop(idle);
+    });
+    assert_eq!(signed_in.unwrap().0, "priya@example.com");
+    assert!(begun.elapsed() < TO_ASK / 2);
 }
 
 #[test]
@@ -618,4 +749,55 @@ fn an_attachment_is_fetched_by_the_part_it_is_and_only_up_to_a_size() {
     for wrong in ["", "m1", "../../profile/1", "/1"] {
         assert_eq!(fetch(wrong), Err(Failure::Rubbish), "{wrong}");
     }
+}
+
+#[test]
+fn a_mail_made_to_be_slow_holds_up_nothing_else() {
+    // As large as any that is taken in, and every part of it the worst there is.
+    let page = "<b>".repeat(250) + &"<p/><td>".repeat(12_000);
+    let part =
+        json!({ "mimeType": "text/html", "body": { "data": BASE64_URL_SAFE.encode(&page) } });
+    let parts: Vec<Value> = (0..170).map(|_| part.clone()).collect();
+    let mut slow = thread("slow", 7);
+    slow["messages"][0]["payload"]["mimeType"] = json!("multipart/mixed");
+    slow["messages"][0]["payload"]["parts"] = json!(parts);
+    // How long it takes to read, for whoever has nothing else to do.
+    let began = std::time::Instant::now();
+    assert!(letters(&slow, "priya@example.com", &own()).is_some());
+    let whole = began.elapsed();
+    let slow = slow.to_string();
+    assert!(slow.len() > 20 << 20 && slow.len() < super::super::net::ANSWER_MOST);
+    let server = Standin::new(move |asked| {
+        google(asked).unwrap_or_else(|| match asked.path.contains("/threads?") {
+            true => Reply::json(json!({ "threads": [{ "id": "slow", "historyId": "7" }] })),
+            false => Reply::new(200, slow.clone()),
+        })
+    });
+    let gmail = gmail(&server);
+    let mut longest = Duration::ZERO;
+    let mut found = 0;
+    block(async {
+        let own = own();
+        let known = Known::default();
+        let look = gmail.look(&own, &known, |_| found += 1);
+        tokio::pin!(look);
+        let mut last = std::time::Instant::now();
+        loop {
+            let looked = tokio::select! {
+                looked = &mut look => Some(looked),
+                () = tokio::time::sleep(Duration::from_millis(2)) => None,
+            };
+            longest = longest.max(last.elapsed());
+            last = std::time::Instant::now();
+            if let Some(looked) = looked {
+                break assert!(looked.is_ok());
+            }
+        }
+    });
+    assert_eq!(found, 1);
+    // (It was more than five seconds before there was a bound to it, and is less than one
+    // now; a slower machine than this is let have more.)
+    println!("{whole:?} to read it, and nothing else done for {longest:?}");
+    assert!(whole < Duration::from_secs(5), "{whole:?}");
+    assert!(longest < whole / 2, "{longest:?} of {whole:?}");
 }

@@ -25,11 +25,6 @@ impl Engine {
             .chain(self.tickets.as_ref().map(|desks| &desks.look));
         // (The one that was looked at the longest ago: the others are no older.)
         let checked = looks.map(|look| look.last).min().flatten();
-        let mut spent = self.book.requests.spent.clone();
-        let purse = Purse {
-            spent: &mut spent,
-            limit: self.book.requests.limit,
-        };
         let looking = |job: &Job| matches!(job, Job::LookAtMail(_) | Job::LookAtTickets);
         self.desk.show(View {
             orders: self.book.orders(&requests),
@@ -38,7 +33,7 @@ impl Engine {
             unassigned: self.book.requests.unassigned,
             checked,
             checking: self.count(looking) > 0,
-            spent: purse.shown(moment.now),
+            spent: self.book.money.shown(moment.now),
             troubles: self.troubles(),
             lists: self.book.tickets.lists.clone(),
             about: self.book.requests.about.clone(),
@@ -88,7 +83,7 @@ impl Engine {
             (Some(mind), None) => Some(account(
                 mind.tail.clone(),
                 match &mind.refused {
-                    Some(why) => AccountState::Refused(why.clone()),
+                    Some((why, _)) => AccountState::Refused(why.clone()),
                     None => AccountState::Connected,
                 },
             )),
@@ -155,6 +150,7 @@ impl Engine {
         }
         let mind = self.mind.as_ref();
         let refused = mind.and_then(|mind| mind.refused.as_ref());
+        let refused = refused.map(|(why, _)| why);
         match (
             locked(Which::Claude).or(refused),
             mind.and_then(|mind| mind.trouble.as_ref()),
@@ -162,6 +158,26 @@ impl Engine {
             (Some(why), _) => all.push(trouble(&format!("Claude: {why}"), false)),
             (None, Some(why)) => all.push(trouble(why, true)),
             (None, None) => {}
+        }
+        match self.book.still_left() {
+            0 => {}
+            1 => all.push(trouble(
+                "Gmail keeps failing to hand over one conversation. HexCode will keep trying.",
+                true,
+            )),
+            many => all.push(trouble(
+                &format!(
+                    "Gmail keeps failing to hand over {many} conversations. HexCode will keep \
+                     trying."
+                ),
+                true,
+            )),
+        }
+        if self.full {
+            all.push(trouble(
+                "Lots of mail today: the rest will be sorted tomorrow, or when you open it.",
+                true,
+            ));
         }
         // The weightiest first, and what two accounts have in common once.
         all.sort_by_key(|trouble| trouble.passing);
@@ -172,22 +188,28 @@ impl Engine {
     /// Write what has changed: at once, or once it has been a while.
     pub(super) fn write(&mut self, now: bool) {
         let changed = std::mem::take(&mut self.book.changed);
+        self.unwritten.extend(changed.threads);
+        // (The accounts before all that hangs on them, and the threads before the file that
+        // says up to where they are known.)
         let files = [
+            (ACCOUNTS, changed.accounts),
+            (MONEY, changed.money),
             (REQUESTS, changed.requests),
+            (THREADS, !self.unwritten.is_empty()),
             (MAIL, changed.mail),
             (TICKETS, changed.tickets),
             (PROJECTS, changed.projects),
         ];
         for (name, changed) in files {
-            if changed {
-                self.stale = true;
-                self.unsaved.entry(name).or_insert_with(Instant::now);
+            if changed && !self.unsaved.contains_key(name) {
+                self.stale |= name != THREADS;
+                self.unsaved.insert(name, Instant::now());
             }
             let Some(since) = self.unsaved.get(name).copied() else {
                 continue;
             };
             let wait = match name {
-                REQUESTS => self.kept.rhythm.save,
+                ACCOUNTS | MONEY | REQUESTS => self.kept.rhythm.save,
                 _ => self.kept.rhythm.save_large,
             };
             if now || since + wait <= Instant::now() {
@@ -201,12 +223,25 @@ impl Engine {
         }
     }
 
-    pub(super) fn write_one(&mut self, name: &'static str) {
+    /// Whether it could be written.
+    pub(super) fn write_one(&mut self, name: &'static str) -> bool {
         let written = match name {
-            MAIL => self.store.write(name, &self.book.mail),
+            ACCOUNTS => self.store.write_small(name, &self.book.accounts()),
+            MONEY => self.store.write_small(name, &self.book.money),
+            THREADS => self.write_threads(),
+            // (Up to where they are known is only true with them.)
+            MAIL => {
+                let threads = self.write_threads();
+                threads.and_then(|()| self.store.write(name, &self.book.mail))
+            }
             TICKETS => self.store.write(name, &self.book.tickets),
             PROJECTS => self.store.write(name, &self.book.atlas.projects),
-            _ => self.store.write(name, &self.book.requests),
+            _ => {
+                let requests = &mut self.book.requests;
+                (requests.limit, requests.spent) =
+                    (self.book.money.limit, self.book.money.spent.clone());
+                self.store.write(name, &self.book.requests)
+            }
         };
         match written {
             Ok(()) => {
@@ -214,15 +249,26 @@ impl Engine {
                 if self.unsaved.is_empty() {
                     self.storing = None;
                 }
+                true
             }
             Err(e) => {
                 // (It stays unsaved, and is tried again in a while.)
                 log::warn!("a file of Adjutant's could not be written: {}", e.kind());
-                self.storing = Some("What Adjutant knows cannot be written to the disk.".into());
+                self.storing = Some("Adjutant can't save its data.".into());
                 let wait = self.kept.rhythm.save_large;
                 self.unsaved.insert(name, Instant::now() + wait);
                 self.stale = true;
+                false
             }
         }
+    }
+
+    fn write_threads(&mut self) -> std::io::Result<()> {
+        while let Some(id) = self.unwritten.first() {
+            let letters = self.book.letters(id);
+            self.store.write_thread(&id.0, &id.1, letters)?;
+            self.unwritten.pop_first();
+        }
+        Ok(())
     }
 }

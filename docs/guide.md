@@ -1851,7 +1851,10 @@ are kept in this Mac's Keychain.
   to Anthropic's API, along with the names of your projects and conversations; what is
   attached to a mail doesn't. That's billed to the key, not to a Claude plan. The cost
   this month is at the foot of the window. When it reaches the limit you set, Claude
-  isn't used again until next month; the lists still work.
+  isn't used again until next month; the lists still work. What HexCode does by itself
+  (sorting new mail, drafting prompts you haven't opened) uses at most a tenth of that
+  limit a day, so a flood of mail can't use it up. After that, new mail is sorted by
+  simple rules until the next day, or until you open it.
 
 "disconnect" deletes that account's data from this Mac, once you confirm it. "delete
 everything" does so for all of them, with every sign-in. Nothing in Gmail or ClickUp

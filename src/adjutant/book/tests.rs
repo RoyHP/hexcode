@@ -86,13 +86,7 @@ fn with(slip: Slip, change: impl FnOnce(&mut Ticket)) -> Slip {
 }
 
 fn book() -> Book {
-    let mut book = Book::new(
-        Mail::default(),
-        Tickets::default(),
-        Requests::default(),
-        Projects::default(),
-        now(),
-    );
+    let mut book = Book::new(Files::default(), now());
     book.mail.accounts.push(Mailbox {
         address: ME.into(),
         ..Mailbox::default()
@@ -336,7 +330,7 @@ fn what_is_not_judged_yet_waits_out_of_the_way_and_without_claude_goes_by_rule()
     let due: Vec<_> = book
         .unsorted(moment(true))
         .into_iter()
-        .map(|(subject, _)| subject)
+        .map(|due| due.subject)
         .collect();
     let mail = |id: &str| Subject::Mail(ThreadId(ME.into(), id.into()));
     assert_eq!(due, [mail("a"), mail("b"), mail("c")]);
@@ -346,7 +340,7 @@ fn what_is_not_judged_yet_waits_out_of_the_way_and_without_claude_goes_by_rule()
     let id = ThreadId(ME.into(), "c".into());
     book.not_sorted(
         &Subject::Mail(id),
-        book.unsorted(moment(true))[0].1,
+        book.unsorted(moment(true))[0].basis,
         "Claude declined.",
     );
     assert!(book.unsorted(moment(true)).is_empty());
@@ -509,13 +503,11 @@ fn a_number_is_never_given_twice() {
         ..Requests::default()
     };
     let make = |requests, now| {
-        Book::new(
-            Mail::default(),
-            Tickets::default(),
+        let files = Files {
             requests,
-            Projects::default(),
-            now,
-        )
+            ..Files::default()
+        };
+        Book::new(files, now)
     };
     let mut two = make(kept, before(9 * DAY));
     two.mail.accounts.push(Mailbox {
@@ -561,7 +553,13 @@ fn files_of_different_age_are_made_to_fit_each_other() {
         ..Entry::default()
     });
     requests.entries[0].prompt = Draft::Writing("half".into());
-    let book = Book::new(old.mail, old.tickets, requests, Projects::default(), now());
+    let files = Files {
+        mail: old.mail,
+        tickets: old.tickets,
+        requests,
+        ..Files::default()
+    };
+    let book = Book::new(files, now());
     let ids: Vec<_> = book
         .requests
         .entries
@@ -902,10 +900,7 @@ fn a_request_says_by_which_order_it_was_treated_and_where_it_is_opened() {
         (view[0].order, view[0].target.as_ref()),
         (Some(1), Some(&papers))
     );
-    assert_eq!(
-        view[0].target_why,
-        "by your order for \u{201c}Forms\u{201d}"
-    );
+    assert_eq!(view[0].target_why, "your order for \u{201c}Forms\u{201d}");
     assert_eq!(book.orders(&view)[0].used, 1);
 
     // The order is what it is in the store now, not when it was found to fit.
@@ -975,7 +970,7 @@ fn after_a_change_of_orders_only_what_is_open_is_judged_again() {
     let due = book.unsorted(moment(true));
     let due: Vec<_> = due
         .iter()
-        .map(|(subject, _)| match subject {
+        .map(|due| match &due.subject {
             Subject::Mail(id) => id.1.as_str(),
             Subject::Ticket(id) => id,
         })
@@ -983,6 +978,225 @@ fn after_a_change_of_orders_only_what_is_open_is_judged_again() {
     assert_eq!(due, ["a", "b"]);
     // Until then it stays where it was.
     assert_eq!(shown(&book, true)[0], "NeedsYou Title of a");
+}
+
+#[test]
+fn a_stranger_is_who_is_not_of_the_users_firm_and_was_never_written_to() {
+    let mut book = book();
+    let from = |book: &mut Book, id: &str, address: &str, texts: &[&str]| {
+        let mut letters = letters(id, texts, 10);
+        letters.people[0].address = address.into();
+        for message in &mut Arc::make_mut(&mut letters.thread).messages {
+            message.address = if message.own { ME } else { address }.into();
+        }
+        book.thread_found(ME, letters, false);
+    };
+    from(&mut book, "a", "sam@Example.com", &["Could you look?"]);
+    from(
+        &mut book,
+        "b",
+        "Someone@elsewhere.example",
+        &["Could you look?"],
+    );
+    from(
+        &mut book,
+        "c",
+        "customer@acme.example",
+        &["Could you look?"],
+    );
+    from(
+        &mut book,
+        "d",
+        "Customer@acme.example",
+        &["Hello?", "o hello"],
+    );
+    from(&mut book, "e", "dana@gmail.com", &["Could you look?"]);
+    let strangers = |book: &Book| -> Vec<String> {
+        let known = book.written_to();
+        let entries = book.requests.entries.iter();
+        entries
+            .filter_map(|entry| book.stranger(entry, &known))
+            .collect()
+    };
+    let all = ["someone@elsewhere.example", "dana@gmail.com"];
+    assert_eq!(strangers(&book), all);
+    // Also if the user has their mail where anybody can have it.
+    book.mail.accounts.push(Mailbox {
+        address: "priya@gmail.com".into(),
+        ..Mailbox::default()
+    });
+    assert_eq!(strangers(&book), all);
+}
+
+/// The same after the app has ended and begun again.
+fn begun_again(book: &Book) -> Book {
+    let kept = serde_json::to_string(&book.requests).unwrap();
+    let mail = Mailbox {
+        address: ME.into(),
+        threads: book.mail.accounts[0].threads.clone(),
+        ..Mailbox::default()
+    };
+    let files = Files {
+        requests: serde_json::from_str(&kept).unwrap(),
+        mail: Mail {
+            accounts: vec![mail],
+        },
+        ..Files::default()
+    };
+    Book::new(files, now())
+}
+
+#[test]
+fn three_requests_one_after_the_other_in_one_conversation_are_each_told_of_their_own() {
+    // (With and without the app being begun again between any two reports.)
+    for restarts in [false, true] {
+        let mut book = book();
+        for id in ["a", "b", "c"] {
+            book.thread_found(ME, letters(id, &["Could you look?"], 10), false);
+            judge(&mut book, id, Stands::Neither);
+        }
+        let ids = ["a", "b", "c"].map(|id| id_of(&book, &format!("of {id}")));
+        let [a, b, c] = ids;
+        let tell = |book: &mut Book, id, state, typed, moved_on, said: Option<&str>| {
+            let session = Linked {
+                typed,
+                moved_on,
+                ..linked("c1", state)
+            };
+            book.session(id, session, said.map(str::to_owned));
+            if restarts {
+                *book = begun_again(book);
+            }
+        };
+        let how = |book: &Book| {
+            ids.map(|id| {
+                let entry = book.get(id).unwrap();
+                let session = entry.session.as_ref();
+                let state = session.map_or("-".into(), |s| format!("{:?}", s.state));
+                format!("{state} {}", entry.said)
+            })
+        };
+        use SessionState::*;
+        tell(&mut book, a, Ready, 0, false, None);
+        tell(&mut book, a, Working, 100, false, None);
+        tell(&mut book, a, Done, 100, false, Some("A is fixed."));
+        // It has the second now, and what comes of the first comes late.
+        tell(&mut book, a, Done, 100, true, None);
+        tell(&mut book, b, Ready, 0, false, None);
+        tell(&mut book, b, Working, 200, false, None);
+        tell(&mut book, a, Working, 100, false, None);
+        tell(&mut book, a, Done, 100, false, Some("B is fixed."));
+        assert_eq!(how(&book), ["Done A is fixed.", "Working ", "- "]);
+        // The second was not done when the third came.
+        tell(&mut book, b, Closed, 200, true, None);
+        tell(&mut book, c, Working, 300, false, None);
+        tell(&mut book, b, Working, 200, false, None);
+        tell(&mut book, c, Done, 300, false, Some("C is fixed."));
+        tell(&mut book, b, Done, 200, false, Some("C is fixed."));
+        assert_eq!(
+            how(&book),
+            ["Done A is fixed.", "Closed ", "Done C is fixed."]
+        );
+        // What the user has dealt with stays so, whatever is still said about it.
+        book.thread_found(ME, letters("a", &["Could you look?", "o done"], 5), false);
+        judge(&mut book, "a", Stands::Neither);
+        assert!(book.get(a).unwrap().settled);
+        tell(&mut book, a, Done, 100, true, None);
+        tell(&mut book, a, Asks, 100, false, None);
+        assert!(book.get(a).unwrap().settled);
+        let all = shown(&book, true);
+        assert!(all.contains(&"Nothing Title of a*".to_owned()), "{all:?}");
+        // Handed over again after the others it is new, and what it came to before is gone.
+        tell(&mut book, a, Ready, 0, false, None);
+        assert_eq!(how(&book)[0], "Ready ");
+        assert!(!book.get(a).unwrap().settled);
+        tell(&mut book, a, Done, 100, true, None);
+        assert_eq!(how(&book)[0], "Ready ");
+        tell(&mut book, a, Working, 400, false, None);
+        tell(&mut book, a, Done, 100, false, Some("A is fixed."));
+        assert_eq!(how(&book)[0], "Working ");
+        tell(&mut book, a, Done, 400, false, Some("A is fixed for good."));
+        let all = ["Done A is fixed for good.", "Closed ", "Done C is fixed."];
+        assert_eq!(how(&book), all);
+    }
+}
+
+#[test]
+fn a_request_that_goes_to_another_conversation_hears_no_more_of_the_first() {
+    let mut book = book();
+    book.thread_found(ME, letters("a", &["Could you look?"], 10), false);
+    let a = id_of(&book, "of a");
+    let with = |conversation: &str, state, typed, moved_on| Linked {
+        typed,
+        moved_on,
+        ..linked(conversation, state)
+    };
+    book.session(a, with("c1", SessionState::Working, 100, false), None);
+    book.session(a, with("c2", SessionState::Ready, 0, false), None);
+    book.session(
+        a,
+        with("c1", SessionState::Done, 100, true),
+        Some("Old.".into()),
+    );
+    let entry = book.get(a).unwrap();
+    let session = entry.session.as_ref().unwrap();
+    assert_eq!(session.conversation.as_deref(), Some("c2"));
+    assert_eq!(
+        (session.state, entry.said.as_str()),
+        (SessionState::Ready, "")
+    );
+}
+
+/// An order that such as this ticket needs nobody, and the judgement by it.
+fn quieted(book: &mut Book, ticket: &str) -> u64 {
+    let order = Order {
+        when: "tickets of the shop".into(),
+        then: "they are not for me".into(),
+        ..Order::default()
+    };
+    book.save_order(order).unwrap();
+    let order = book.requests.orders[0].id;
+    let sorted = Sorted {
+        of: book.tickets.known[ticket].basis,
+        order: Some(order),
+        ..judged(Stands::Neither, "x")
+    };
+    book.sorted(&Subject::Ticket(ticket.into()), sorted);
+    order
+}
+
+#[test]
+fn a_ticket_that_an_order_made_quiet_is_quiet_only_as_it_was_then() {
+    let needs = |book: &Book| shown(book, true)[0].starts_with("NeedsYou Ticket 1");
+    let begin = || {
+        let mut book = book();
+        let due = |n: u64| with(slip("1", "me", n), |ticket| ticket.due = Some(now()));
+        book.ticket_found(due(5), true);
+        assert!(needs(&book));
+        let order = quieted(&mut book, "1");
+        assert!(!needs(&book) && book.unsorted(moment(true)).is_empty());
+        (book, order)
+    };
+    // Somebody writes in it: it may be for the user, until it is judged again.
+    let (mut book, _) = begin();
+    let said = Message {
+        from: "Sam Ortega".into(),
+        text: "Priya, can you do this today?".into(),
+        at: Some(before(1)),
+        ..Message::default()
+    };
+    book.comments_found("1", 5, vec![said]);
+    assert!(needs(&book));
+    assert_eq!(book.unsorted(moment(true)).len(), 1);
+    // The order goes, and with it what it said.
+    let (mut book, order) = begin();
+    book.remove_order(order);
+    assert!(needs(&book));
+    // It could not be judged: nothing says that it is quiet.
+    let (mut book, _) = begin();
+    let of = book.tickets.known["1"].basis;
+    book.not_sorted(&Subject::Ticket("1".into()), of, "no answer");
+    assert!(needs(&book));
 }
 
 #[test]
@@ -994,7 +1208,7 @@ fn a_ticket_is_judged_when_it_needs_the_user_or_is_looked_at() {
     let due = |book: &Book| -> Vec<Subject> {
         book.unsorted(moment(true))
             .into_iter()
-            .map(|(s, _)| s)
+            .map(|due| due.subject)
             .collect()
     };
     assert_eq!(due(&book), [Subject::Ticket("2".into())]);
@@ -1004,15 +1218,7 @@ fn a_ticket_is_judged_when_it_needs_the_user_or_is_looked_at() {
         [Subject::Ticket("1".into()), Subject::Ticket("2".into())]
     );
     // An order may say that such as this needs nobody.
-    let of = book.tickets.known["2"].basis;
-    book.sorted(
-        &Subject::Ticket("2".into()),
-        Sorted {
-            of,
-            order: Some(4),
-            ..judged(Stands::Neither, "x")
-        },
-    );
+    quieted(&mut book, "2");
     assert!(shown(&book, true).contains(&"Tickets Ticket 2".to_owned()));
     // Another status is nothing to judge it by again.
     let moved = with(slip("2", "me", 6), |ticket| ticket.status = "review".into());

@@ -23,6 +23,9 @@ const TEXT_MOST: usize = 40_000;
 const QUOTED_MOST: usize = 20_000;
 /// How much of one part is looked at, in bytes.
 const PART_MOST: usize = 2 << 20;
+/// And of all parts of one message.
+const MESSAGE_MOST: usize = 4 << 20;
+const LABELS_MOST: usize = 200;
 const PARTS_MOST: usize = 200;
 const DEPTH_MOST: usize = 24;
 const PEOPLE_MOST: usize = 60;
@@ -52,8 +55,9 @@ impl Letter {
         self.labels.iter().any(|l| l == label)
     }
 
-    /// One message as Gmail's API has it.
-    pub fn read(message: &Value) -> Option<Self> {
+    /// One message as Gmail's API has it, but for what is written in it: of that there is
+    /// only the beginning that Gmail shows (see [`Letter::fill`]).
+    pub fn outline(message: &Value) -> Option<Self> {
         let payload = &message["payload"];
         let headers = Headers(payload["headers"].as_array().map_or(&[], Vec::as_slice));
         let mut from = people(headers.get("from").unwrap_or_default());
@@ -63,27 +67,12 @@ impl Letter {
         }
         to.truncate(PEOPLE_MOST);
         let subject = words(headers.get("subject").unwrap_or_default());
-        let mut found = Found::default();
-        found.walk(payload, 0);
-        // (Fetched without its parts, or with none that can be read, there is only the
-        // beginning that Gmail shows.)
-        let snippet = || html::text(message["snippet"].as_str().unwrap_or_default());
-        let whole = match found.text.trim().is_empty() && payload["body"].is_null() {
-            true => snippet(),
-            false => found.text,
-        };
-        let (text, quoted) = part(&whole, is_forward(&subject));
+        let snippet = message["snippet"].as_str().unwrap_or_default();
         let labels = message["labelIds"].as_array().into_iter().flatten();
         let sent_by = headers.get("auto-submitted").unwrap_or("no");
         let precedence = headers.get("precedence").unwrap_or_default();
-        let id = message["id"].as_str()?.to_owned();
-        // (Gmail has other numbers for what is attached each time it is asked; the
-        // message and which part of it are always the same.)
-        for attachment in &mut found.attached {
-            attachment.id = format!("{id}/{}", attachment.id);
-        }
         Some(Self {
-            id,
+            id: message["id"].as_str()?.to_owned(),
             from: match from.is_empty() {
                 true => Person::default(),
                 false => from.swap_remove(0),
@@ -91,18 +80,53 @@ impl Letter {
             to,
             subject: line(&subject, 300),
             at: millis(&message["internalDate"]).and_then(when::from_millis),
-            text: plain(&text, TEXT_MOST),
-            quoted: plain(&quoted, QUOTED_MOST),
-            attached: found.attached,
+            text: plain(&html::text(first(snippet, 2_000)), TEXT_MOST),
+            quoted: String::new(),
+            attached: Vec::new(),
             by_list: headers.get("list-id").is_some()
                 || headers.get("list-unsubscribe").is_some()
                 || !sent_by.trim().eq_ignore_ascii_case("no")
                 || ["bulk", "list", "junk"].contains(&precedence.trim()),
             labels: labels
+                .take(LABELS_MOST)
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect(),
         })
+    }
+
+    /// Read what is written in it, and what is attached. `left` is how many bytes more may
+    /// be read of all the mail that this is one of: without any the outline has to do.
+    pub fn fill(&mut self, message: &Value, left: &mut usize) {
+        let payload = &message["payload"];
+        let mut found = Found {
+            left: (*left).min(MESSAGE_MOST),
+            ..Found::default()
+        };
+        let before = found.left;
+        found.walk(payload, 0);
+        *left -= before - found.left;
+        // (Gmail has other numbers for what is attached each time it is asked; the
+        // message and which part of it are always the same.)
+        for attachment in &mut found.attached {
+            attachment.id = format!("{}/{}", self.id, attachment.id);
+        }
+        self.attached = found.attached;
+        // (Fetched without its parts, or with none that can be read, there is only the
+        // beginning.)
+        if found.text.trim().is_empty() && (payload["body"].is_null() || found.is_cut) {
+            return;
+        }
+        let (text, quoted) = part(&found.text, is_forward(&self.subject));
+        self.text = plain(&text, TEXT_MOST);
+        self.quoted = plain(&quoted, QUOTED_MOST);
+    }
+
+    #[cfg(test)]
+    fn read(message: &Value) -> Option<Self> {
+        let mut letter = Self::outline(message)?;
+        letter.fill(message, &mut { usize::MAX });
+        Some(letter)
     }
 }
 
@@ -160,6 +184,9 @@ struct Found {
     /// (By the number of its part alone.)
     attached: Vec<Attachment>,
     looked: usize,
+    /// How many bytes more are read, and whether there would have been more.
+    left: usize,
+    is_cut: bool,
 }
 
 impl Found {
@@ -187,6 +214,14 @@ impl Found {
             return;
         }
         if is_text {
+            let size = part["body"]["data"].as_str().map_or(0, str::len);
+            // (base64, which is a third larger than what is in it.)
+            let size = size.min(PART_MOST / 3 * 4);
+            if size > self.left {
+                self.is_cut = true;
+                return;
+            }
+            self.left -= size;
             self.add(&text_of(part, &kind));
             return;
         }
@@ -203,10 +238,12 @@ impl Found {
         for part in parts.iter().take(PARTS_MOST) {
             let mut one = Self {
                 looked: self.looked,
+                left: self.left,
                 ..Self::default()
             };
             one.walk(part, depth + 1);
-            self.looked = one.looked;
+            (self.looked, self.left) = (one.looked, one.left);
+            self.is_cut |= one.is_cut;
             let room = ATTACHED_MOST.saturating_sub(self.attached.len());
             self.attached.extend(one.attached.into_iter().take(room));
             let is_plain = part["mimeType"].as_str() == Some("text/plain");

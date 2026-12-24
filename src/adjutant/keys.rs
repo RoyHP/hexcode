@@ -35,21 +35,41 @@ pub fn theirs() -> Arc<dyn Keys> {
     if let Some(folder) = std::env::var_os("HEXCODE_ADJUTANT_KEYS").filter(|f| !f.is_empty()) {
         return Arc::new(Folder(folder.into()));
     }
-    Arc::new(Keychain)
+    Arc::new(Keychain {
+        // (Looked at once, at the start: an update may take the place of the app on the disk
+        // while it runs.)
+        service: service(cfg!(debug_assertions), is_signed_by_a_developer()),
+    })
 }
 
-/// What the entries go by there. A development build is another program to the
-/// Keychain, which would ask the user about each entry of the installed app's.
-const SERVICE: &str = if cfg!(debug_assertions) {
-    "HexCode Adjutant (development)"
-} else {
-    "HexCode Adjutant"
-};
+/// What the entries go by there. A development build, or one that is signed only for this
+/// Mac, is another program to the Keychain each time it is built, which would ask the user
+/// about each entry of the installed app's.
+fn service(is_development: bool, is_signed: bool) -> &'static str {
+    match is_signed && !is_development {
+        true => "HexCode Adjutant",
+        false => "HexCode Adjutant (development)",
+    }
+}
+
+/// Whether this program is signed as the ones that are given out are, by a developer whom
+/// Apple knows.
+fn is_signed_by_a_developer() -> bool {
+    use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
+    let itself = SecCode::for_self(Flags::NONE);
+    let by_a_developer = "anchor apple generic".parse::<SecRequirement>();
+    match (itself, by_a_developer) {
+        (Ok(itself), Ok(wanted)) => itself.check_validity(Flags::NONE, &wanted).is_ok(),
+        _ => false,
+    }
+}
 
 /// There is no such entry.
 const NOT_THERE: i32 = -25300;
 
-struct Keychain;
+struct Keychain {
+    service: &'static str,
+}
 
 fn not_in_a_test() {
     #[cfg(test)]
@@ -66,7 +86,7 @@ impl Keychain {
 impl Keys for Keychain {
     fn get(&self, name: &str) -> Result<Option<Secret>, String> {
         not_in_a_test();
-        match security_framework::passwords::get_generic_password(SERVICE, name) {
+        match security_framework::passwords::get_generic_password(self.service, name) {
             Ok(bytes) => Ok(String::from_utf8(bytes).ok().map(Secret::new)),
             Err(e) if e.code() == NOT_THERE => Ok(None),
             Err(e) => Err(Self::said(&e)),
@@ -76,23 +96,26 @@ impl Keys for Keychain {
     fn set(&self, name: &str, secret: &Secret) -> Result<(), String> {
         not_in_a_test();
         let bytes = secret.reveal().as_bytes();
-        security_framework::passwords::set_generic_password(SERVICE, name, bytes)
+        security_framework::passwords::set_generic_password(self.service, name, bytes)
             .map_err(|e| Self::said(&e))
     }
 
     fn remove(&self, name: &str) -> Result<(), String> {
         not_in_a_test();
-        match security_framework::passwords::delete_generic_password(SERVICE, name) {
+        match security_framework::passwords::delete_generic_password(self.service, name) {
             Err(e) if e.code() != NOT_THERE => Err(Self::said(&e)),
             _ => Ok(()),
         }
     }
 }
 
-/// Kept until the program ends, for tests.
+/// Kept until the program ends, for tests. It may be told to let go of nothing.
 #[cfg(test)]
 #[derive(Default)]
-pub struct InMemory(Mutex<BTreeMap<String, Secret>>);
+pub struct InMemory(
+    Mutex<BTreeMap<String, Secret>>,
+    pub std::sync::atomic::AtomicBool,
+);
 
 #[cfg(test)]
 impl Keys for InMemory {
@@ -108,6 +131,9 @@ impl Keys for InMemory {
     }
 
     fn remove(&self, name: &str) -> Result<(), String> {
+        if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("the Keychain did not allow it (-128)".into());
+        }
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         kept.remove(name);
         Ok(())
@@ -160,6 +186,16 @@ impl Keys for Folder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_that_is_signed_for_this_mac_alone_leaves_the_installed_apps_keys_be() {
+        // (Tests are such a build.)
+        assert!(!is_signed_by_a_developer());
+        for (is_development, is_signed) in [(false, false), (true, false), (true, true)] {
+            assert!(service(is_development, is_signed).contains("development"));
+        }
+        assert_eq!(service(false, true), "HexCode Adjutant");
+    }
 
     fn keeps(keys: &dyn Keys) {
         let name = mail("dana@example.com");

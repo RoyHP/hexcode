@@ -9,6 +9,8 @@ use std::{
 use base64::prelude::{BASE64_URL_SAFE, Engine as _};
 use serde_json::{Value, json};
 
+mod losses;
+
 use super::{
     super::{
         Conversation, Linked, Place, Project,
@@ -44,6 +46,16 @@ struct World {
     batches: BTreeMap<String, Vec<Value>>,
     batch_done: bool,
     date: Option<&'static str>,
+    /// Threads that Gmail has a fault with.
+    ill: Vec<&'static str>,
+    /// How handing in a batch is answered, if not well, and whether it is there all the same.
+    handing: Option<(fn() -> Reply, bool)>,
+    /// Batches of somebody else's who uses the same key, with how many questions in them.
+    foreign: Vec<(&'static str, usize)>,
+    /// Whether all that is in a batch comes to nothing.
+    errored: bool,
+    /// The key may not be used just now.
+    barred: bool,
 }
 
 impl Default for World {
@@ -66,6 +78,11 @@ impl Default for World {
             batches: BTreeMap::new(),
             batch_done: false,
             date: None,
+            ill: Vec::new(),
+            handing: None,
+            foreign: Vec::new(),
+            errored: false,
+            barred: false,
         }
     }
 }
@@ -164,6 +181,9 @@ impl World {
                     let mut all = self.threads.values().flat_map(|(_, messages)| messages);
                     return Reply::json(all.find(|m| m["id"] == id).unwrap().clone());
                 }
+                if self.ill.contains(&id) {
+                    return Reply::new(500, "{}");
+                }
                 match self.threads.get(id) {
                     Some((history, messages)) => Reply::json(
                         json!({ "id": id, "historyId": history.to_string(), "messages": messages }),
@@ -227,11 +247,12 @@ impl World {
     }
 
     fn claude(&mut self, asked: &Asked, path: &str) -> Reply {
-        let batch = |id: &str, done: bool| {
+        let batch = |id: &str, many: usize, done: bool| {
+            let (open, over) = if done { (0, many) } else { (many, 0) };
             json!({ "id": id, "type": "message_batch",
             "processing_status": if done { "ended" } else { "in_progress" },
-            "request_counts": { "processing": 0, "succeeded": 0, "errored": 0, "canceled": 0, "expired": 0 },
-            "created_at": "2026-12-23T00:00:00Z", "expires_at": "2026-12-24T00:00:00Z" })
+            "request_counts": { "processing": open, "succeeded": over, "errored": 0, "canceled": 0, "expired": 0 },
+            "created_at": rfc(SystemTime::now()), "expires_at": "2030-12-24T00:00:00Z" })
         };
         match (asked.method.as_str(), path) {
             ("GET", path) if path.starts_with("/v1/models/") => match asked.header("authorization")
@@ -247,6 +268,27 @@ impl World {
                     r#"{"type":"error","error":{"type":"authentication_error","message":"x"}}"#,
                 ),
             },
+            _ if self.barred => Reply::new(
+                403,
+                r#"{"type":"error","error":{"type":"permission_error","message":"x"}}"#,
+            ),
+            ("GET", "/v1/messages/batches") => {
+                let foreign = self.foreign.iter().map(|(id, many)| batch(id, *many, true));
+                let ours = self
+                    .batches
+                    .iter()
+                    .map(|(id, all)| batch(id, all.len(), false));
+                let all: Vec<Value> = foreign.chain(ours).collect();
+                Reply::json(
+                    json!({ "data": all, "has_more": false, "first_id": null, "last_id": null }),
+                )
+            }
+            ("GET", path) if self.foreign.iter().any(|(id, _)| path.contains(id)) => {
+                match path.ends_with("/results") {
+                    true => results(&[succeeded("theirs", "{}", "end_turn")]),
+                    false => Reply::json(batch(path.rsplit('/').next().unwrap(), 1, true)),
+                }
+            }
             ("POST", "/v1/messages") => {
                 let sent = asked.json();
                 let about = sent["messages"][0]["content"].to_string();
@@ -287,17 +329,24 @@ impl World {
             ("POST", "/v1/messages/batches") => {
                 let id = format!("msgbatch_{}", self.batches.len() + 1);
                 let requests = asked.json()["requests"].as_array().unwrap().clone();
-                self.batches.insert(id.clone(), requests);
-                Reply::json(batch(&id, false))
+                let many = requests.len();
+                if self.handing.is_none_or(|(_, is_there)| is_there) {
+                    self.batches.insert(id.clone(), requests);
+                }
+                match self.handing {
+                    Some((answer, _)) => answer(),
+                    None => Reply::json(batch(&id, many, false)),
+                }
             }
             ("GET", path) if path.ends_with("/results") => {
                 let id = path.split('/').nth(4).unwrap();
                 let lines = self.batches[id].iter().map(|request| {
-                    succeeded(
-                        request["custom_id"].as_str().unwrap(),
-                        &self.prompt.to_string(),
-                        "end_turn",
-                    )
+                    let name = request["custom_id"].as_str().unwrap();
+                    match self.errored {
+                        true => json!({ "custom_id": name, "result": { "type": "errored", "error": {
+                            "type": "error", "error": { "type": "invalid_request_error", "message": "x" } } } }),
+                        false => succeeded(name, &self.prompt.to_string(), "end_turn"),
+                    }
                 });
                 results(&lines.collect::<Vec<_>>())
             }
@@ -315,11 +364,27 @@ impl World {
                             json!({ "id": id, "message_batch_id": id, "type": "message_batch_deleted" }),
                         )
                     }
-                    _ => Reply::json(batch(&id, self.batch_done)),
+                    _ => Reply::json(batch(&id, self.batches[&id].len(), self.batch_done)),
                 }
             }
         }
     }
+}
+
+/// As the API writes a time.
+fn rfc(at: SystemTime) -> String {
+    let secs = at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    // (Days to a date, as in every book on calendars; the year begins in March here.)
+    let days = secs / 86_400 + 719_468;
+    let (era, of_era) = (days / 146_097, days % 146_097);
+    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + era * 400 + u64::from(month <= 2);
+    let (hour, minute, second) = (secs / 3_600 % 24, secs / 60 % 60, secs % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 /// An engine with a world of its own, that can be ended and begun again.
@@ -358,11 +423,15 @@ impl Rig {
                 poll: millis(60),
                 dwell: millis(10),
                 settle: millis(30),
+                judge: Duration::ZERO,
                 pause: millis(50),
+                refused: millis(60_000),
+                lost: millis(60_000),
                 projects: Duration::ZERO,
                 view: millis(20),
                 save: millis(10),
                 save_large: millis(10),
+                claim: millis(50),
             },
             woken: Arc::default(),
         }
@@ -834,7 +903,7 @@ fn a_fault_at_the_other_end_passes_and_a_key_that_is_refused_does_not() {
     // Another key, a wrong one and a good one.
     rig.world().sorting = None;
     rig.tell(Command::ConnectClaude(Secret::new("sk-bad")));
-    assert!(rig.did().unwrap_err().contains("does not take this key"));
+    assert!(rig.did().unwrap_err().contains("doesn't accept this key"));
     rig.tell(Command::ConnectClaude(Secret::new(" sk-good ")));
     assert!(rig.did().is_ok());
     rig.until("judged again", |view| {
@@ -863,7 +932,7 @@ fn a_sign_in_that_has_ended_is_said_and_not_tried_for_ever() {
     assert!(
         view.troubles
             .iter()
-            .all(|trouble| !trouble.passing && trouble.text.contains("connect it again"))
+            .all(|trouble| !trouble.passing && trouble.text.contains("again"))
     );
     let asked = rig.server.asked().len();
     rig.rest();
@@ -947,7 +1016,10 @@ fn a_ticket_is_made_at_a_click_and_once() {
     rig.tell(make("3", "Totals are off"));
     rig.tell(make("3", "Totals are off"));
     let said = [rig.did(), rig.did()];
-    assert!(said.contains(&Ok("CU-made was made.".into())), "{said:?}");
+    assert!(
+        said.contains(&Ok("CU-made was created.".into())),
+        "{said:?}"
+    );
     assert_eq!(rig.server.count("POST", "/cu/list/3/task"), 1);
     let view = rig.until("linked", |view| !one(view).tickets.is_empty());
     assert_eq!(one(&view).tickets[0].title, "Totals are off");
@@ -1329,12 +1401,46 @@ fn what_is_to_be_forgotten_is_gone_though_adjutant_goes_at_once() {
 
 #[test]
 fn a_second_copy_of_the_app_leaves_the_first_alone() {
-    let mut rig = Rig::connected(|_| ());
-    rig.begin().until("there", |view| view.checked.is_some());
+    let mut rig = Rig::connected(|world| {
+        world.mail("t1", message("m1", DANA, "Could you look?", recent()));
+    });
+    let view = rig.begin().until("there", |view| !view.requests.is_empty());
+    let id = one(&view).id;
     let first = rig.adjutant.take();
     let view = rig.begin().until("said", |view| !view.troubles.is_empty());
-    assert!(view.troubles[0].text.contains("Another HexCode"));
+    assert!(view.troubles[0].text.contains("Another open HexCode"));
+    // What only holds for the one that works is refused, and what holds then too is kept.
+    rig.tell(Command::SetLimit(1));
+    assert!(rig.did().unwrap_err().contains("Another open HexCode"));
+    let shop = Project {
+        place: Place {
+            machine: None,
+            dir: "/work/shop".into(),
+        },
+        ..Project::default()
+    };
+    rig.tell(Command::Projects(vec![Project::default()]));
+    rig.tell(Command::Projects(vec![shop]));
+    rig.tell(Command::Session {
+        request: id,
+        session: Linked {
+            conversation: Some("0f8b3c1e-1111-4222-8333-444455556666".into()),
+            state: SessionState::Working,
+            typed: 100,
+            ..Linked::default()
+        },
+        said: None,
+    });
+    // It takes over as soon as the first has ended, with what that one knew.
     drop(first);
+    let view = rig.until("taken over", |view| view.checked.is_some());
+    let session = one(&view).session.as_ref().unwrap();
+    assert_eq!((one(&view).id, session.state), (id, SessionState::Working));
+    assert!(rig.view().troubles.is_empty());
+    rig.until("written", |_| {
+        let file = std::fs::read_to_string(rig.folder.join("projects.json"));
+        file.is_ok_and(|text| text.contains("shop"))
+    });
 }
 
 #[test]
@@ -1393,6 +1499,7 @@ fn with_three_macs_a_request_is_opened_where_it_was_worked_on() {
         ..Conversation::default()
     };
     let project = |place: Place, minutes: u64, conversations: Vec<Conversation>| Project {
+        origin: Some("example.com/shop".into()),
         place,
         last: ago(minutes),
         conversations,
@@ -1478,7 +1585,7 @@ fn with_three_macs_a_request_is_opened_where_it_was_worked_on() {
     };
     rig.tell(Command::Projects(vec![here.clone(), away, studio.clone()]));
     let view = rig.until("away", |view| {
-        one(view).target_why.contains("mini is out of reach")
+        one(view).target_why.contains("mini is offline")
     });
     assert_eq!(one(&view).target, Some(conversation));
     // The user chooses, for this and for the next about the same project.

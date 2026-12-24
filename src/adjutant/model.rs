@@ -350,6 +350,8 @@ pub enum Command {
     /// it is made ready now. With 0 nothing is on screen, as when the window is closed.
     Show(RequestId),
     CheckNow,
+    /// This Mac has slept: what there was to look at meanwhile is looked at now.
+    Woke,
     /// Put a request to no action needed, or back where it belongs.
     Dismiss(RequestId),
     Restore(RequestId),

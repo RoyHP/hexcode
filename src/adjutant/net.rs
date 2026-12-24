@@ -22,6 +22,8 @@ pub const ANSWER_MOST: usize = 24 << 20;
 /// The longest one request takes, from the first word to the last of its answer.
 const PATIENCE: Duration = Duration::from_secs(45);
 const TO_CONNECT: Duration = Duration::from_secs(10);
+/// An answer of so many bytes is not read on the engine's own thread.
+const ASIDE: usize = 100_000;
 
 /// Where each of them is reached.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,13 +133,15 @@ impl Failure {
     /// In words for the user, about a server of this name.
     pub fn said(&self, whose: &str) -> String {
         match self {
-            Self::Offline => format!("{whose} cannot be reached"),
-            Self::Lost => format!("{whose} did not answer"),
-            Self::TooLarge => format!("{whose} answered with more than can be read"),
-            Self::Rubbish => format!("{whose} answered with something that makes no sense"),
-            Self::Busy(_) => format!("{whose} asks for a pause"),
-            Self::SignedOut => format!("{whose} does not take the sign-in any more"),
-            Self::No(status, _) if *status >= 500 => format!("{whose} has a fault ({status})"),
+            Self::Offline => format!("{whose} can't be reached"),
+            Self::Lost => format!("{whose} didn't answer"),
+            Self::TooLarge => format!("{whose} sent too long an answer"),
+            Self::Rubbish => format!("{whose} sent an answer that makes no sense"),
+            Self::Busy(_) => format!("{whose} is asking HexCode to slow down"),
+            Self::SignedOut => format!("{whose} no longer accepts the sign-in"),
+            Self::No(status, _) if *status >= 500 => {
+                format!("{whose} is having a problem (error {status})")
+            }
             Self::No(status, _) => format!("{whose} refused this (error {status})"),
         }
     }
@@ -248,11 +252,19 @@ impl Net {
         let body = body?;
         let body = match body.iter().all(u8::is_ascii_whitespace) {
             true => Value::Null,
-            // (This goes no deeper than 128 into it.)
-            false => serde_json::from_slice(&body).map_err(|_| Failure::Rubbish)?,
+            // (This goes no deeper than 128 into it. Much of it is read aside: the engine
+            // has other things to do meanwhile.)
+            false if body.len() < ASIDE => read_json(&body)?,
+            false => tokio::task::spawn_blocking(move || read_json(&body))
+                .await
+                .map_err(|_| Failure::Rubbish)??,
         };
         Ok(Answer { body, at })
     }
+}
+
+fn read_json(body: &[u8]) -> Result<Value, Failure> {
+    serde_json::from_slice(body).map_err(|_| Failure::Rubbish)
 }
 
 fn failure_of(error: &reqwest::Error) -> Failure {
@@ -501,6 +513,19 @@ mod tests {
         assert_eq!(said(google), "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
         assert_eq!(said(r#"{"error":"no mail for dana@example.com"}"#), "");
         assert_eq!(said("[1]"), "");
+    }
+
+    #[test]
+    fn a_key_does_not_follow_to_where_a_server_points() {
+        use super::super::standin::{Reply, Standin, block};
+        let elsewhere = Standin::new(|_| Reply::new(200, "{}"));
+        let there = format!("{}/there", elsewhere.url);
+        let server = Standin::new(move |_| Reply::new(302, "{}").header("location", &there));
+        let net = Net::new(true).unwrap();
+        let (address, key) = (format!("{}/here", server.url), Secret::new("Bearer x"));
+        let answer = block(net.ask(Method::GET, &address, Some(&key), Sent::Nothing));
+        assert!(matches!(answer, Err(Failure::No(302, _))), "{answer:?}");
+        assert!(elsewhere.asked().is_empty());
     }
 
     #[test]

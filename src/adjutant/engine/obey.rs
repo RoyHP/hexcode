@@ -34,10 +34,11 @@ impl Engine {
                     desks.whole = None;
                 }
                 if let Some(mind) = &mut self.mind {
-                    mind.until = None;
+                    (mind.until, mind.refused) = (None, None);
                 }
                 self.unlock();
             }
+            Command::Woke => self.woke(),
             Command::Dismiss(id) => self.book.dismiss(id),
             Command::Restore(id) => self.book.restore(id),
             Command::Link(id, ticket) => {
@@ -66,7 +67,9 @@ impl Engine {
                 if let Some(why) = self.cannot_ask() {
                     self.did(Err(why));
                 } else if let Some(entry) = self.book.get(id) {
-                    self.again.insert(entry.id);
+                    let id = entry.id;
+                    self.again.insert(id);
+                    self.broken.remove(&Job::Write(id));
                     if let Some(mind) = &mut self.mind {
                         mind.until = None;
                     }
@@ -160,7 +163,7 @@ impl Engine {
                     Ok(_) if key.reveal().is_empty() => {
                         self.did(Err("The key is empty.".into()));
                     }
-                    Ok(claude) => self.begin(Job::MeetClaude, 0, async move {
+                    Ok(claude) => self.begin(Job::MeetClaude, FREE, async move {
                         let met = claude.hello().await;
                         Told::MetClaude(claude, key, met)
                     }),
@@ -168,8 +171,8 @@ impl Engine {
             }
             Command::Disconnect(which) => self.disconnect(which),
             Command::SetLimit(limit) => {
-                self.book.requests.limit = Some(limit);
-                self.book.changed.requests = true;
+                self.book.money.limit = Some(limit);
+                (self.book.changed.money, self.book.changed.requests) = (true, true);
             }
             Command::Forget => self.forget(),
         }
@@ -203,8 +206,14 @@ impl Engine {
                 desks.comments.insert(id);
             }
         }
-        // What came to nothing for a reason that may have passed is tried again.
         let id = entry.id;
+        if self.book.shown != before {
+            self.opened(id);
+        }
+        let Some(entry) = self.book.get(id) else {
+            return;
+        };
+        // What came to nothing for a reason that may have passed is tried again.
         let failed = |draft: &Draft| match draft {
             Draft::Failed(why) => why != Ended::Declined.said(),
             _ => false,
@@ -214,7 +223,7 @@ impl Engine {
             && let Some(entry) = self.book.get_mut(id)
         {
             if failed(&entry.prompt) {
-                entry.prompt_of = 0;
+                (entry.prompt_of, entry.in_vain) = (0, (0, 0));
             }
             if failed(&entry.reply) {
                 entry.report_of = 0;
@@ -224,15 +233,38 @@ impl Engine {
         }
     }
 
+    /// The user has opened a request: what was held back because nobody had asked for it,
+    /// or given up, is done now.
+    fn opened(&mut self, id: RequestId) {
+        self.book.judge_again(id, Ended::Declined.said());
+        let Some(entry) = self.book.get(id) else {
+            return;
+        };
+        let threads = entry.threads.iter().cloned().map(Subject::Mail);
+        let tickets = entry.tickets.iter().cloned().map(Subject::Ticket);
+        let subjects: Vec<Subject> = threads.chain(tickets).collect();
+        let is_often = entry.rewritten.1 > 0;
+        for subject in subjects {
+            self.judged.remove(&subject);
+            self.broken.remove(&Job::Sort(subject));
+        }
+        for job in [Job::Write(id), Job::Report(id)] {
+            self.broken.remove(&job);
+        }
+        if is_often && let Some(entry) = self.book.get_mut(id) {
+            entry.rewritten = Default::default();
+        }
+    }
+
     /// Why Claude cannot be asked for something that the user wants now.
     pub(super) fn cannot_ask(&self) -> Option<String> {
         let Some(mind) = &self.mind else {
             return Some("Connect Claude first.".into());
         };
-        if let Some(why) = &mind.refused {
+        if let Some((why, _)) = &mind.refused {
             return Some(why.clone());
         }
-        (!self.affords(1)).then(|| "This month's limit for Claude is reached.".to_owned())
+        (!self.affords(1, false)).then(|| "This month's limit for Claude is reached.".to_owned())
     }
 
     pub(super) fn draft_ticket(&mut self, id: RequestId) {
@@ -244,7 +276,7 @@ impl Engine {
             return;
         };
         let question = asking::new_ticket(&user, &self.book.brief(entry, None));
-        let Some((claude, _, cost)) = self.ready(&question) else {
+        let Some((claude, _, cost)) = self.ready(&question, false) else {
             return self.did(Err("This month's limit for Claude is reached.".into()));
         };
         self.begin(Job::DraftTicket(id), cost, async move {
@@ -302,7 +334,7 @@ impl Engine {
             targets: &targets,
         };
         let question = asking::propose(&user, &wish);
-        let Some((claude, _, cost)) = self.ready(&question) else {
+        let Some((claude, _, cost)) = self.ready(&question, false) else {
             return self.did(Err("This month's limit for Claude is reached.".into()));
         };
         let (id, orders) = (request.id, user.orders);
@@ -329,7 +361,7 @@ impl Engine {
             (None, _, _) => Some("Connect ClickUp first."),
             (_, true, _) => Some("The ticket has no title."),
             (_, _, false) => Some("Choose the list it goes in."),
-            _ if self.is_under_way(&Job::Create(id)) => Some("It is being made already."),
+            _ if self.is_under_way(&Job::Create(id)) => Some("It's already being created."),
             _ => None,
         };
         if let Some(wrong) = wrong {
@@ -344,7 +376,7 @@ impl Engine {
         self.book.requests.sending.push(title.clone());
         self.write_one(REQUESTS);
         let me = self.book.tickets.my_id;
-        self.begin(Job::Create(id), 0, async move {
+        self.begin(Job::Create(id), FREE, async move {
             let made = clickup
                 .create(&list, &title, &text, mine.then_some(me), me)
                 .await;
@@ -358,12 +390,12 @@ impl Engine {
         let wrong = match (&self.tickets, entry) {
             (None, _) => Some("Connect ClickUp first."),
             (_, Some(entry)) if !entry.tickets.contains(&ticket) => {
-                Some("That ticket does not belong to this request any more.")
+                Some("That ticket no longer belongs to this request.")
             }
-            (_, None) => Some("That request is not there any more."),
+            (_, None) => Some("That request no longer exists."),
             _ if text.is_empty() => Some("The comment is empty."),
             _ if self.is_under_way(&Job::Comment(ticket.clone())) => {
-                Some("The comment is being sent already.")
+                Some("The comment is already being sent.")
             }
             _ => None,
         };
@@ -376,18 +408,41 @@ impl Engine {
         };
         self.book.requests.sending.push(text.clone());
         self.write_one(REQUESTS);
-        self.begin(Job::Comment(ticket.clone()), 0, async move {
+        self.begin(Job::Comment(ticket.clone()), FREE, async move {
             let made = clickup.comment(&ticket, &text).await;
             Told::Commented(request, ticket, text, made)
         });
     }
 
-    /// What was being made when the app ended the last time may be there or not.
-    pub(super) fn lost(&mut self) {
+    /// What is on its way to ClickUp while the account goes: nobody will hear any more
+    /// whether it got there.
+    fn cut_off(&mut self, by: &str) {
+        let of = |ticket: &String| {
+            let mut entries = self.book.requests.entries.iter();
+            let entry = entries.find(|entry| entry.tickets.contains(ticket))?;
+            Some((entry.id, Some(ticket.clone())))
+        };
+        let cut: Vec<_> = (self.under_way.values())
+            .filter_map(|(job, ..)| match job {
+                Job::Create(id) => Some((*id, None)),
+                Job::Comment(ticket) => of(ticket),
+                _ => None,
+            })
+            .collect();
+        self.stop(|job| matches!(job, Job::Create(_) | Job::Comment(_)));
+        for (request, ticket) in cut {
+            self.wrote(request, ticket, false);
+        }
+        self.lost(by);
+    }
+
+    /// What was being made when the app ended the last time, or when something else cut it
+    /// off, may be there or not.
+    pub(super) fn lost(&mut self, by: &str) {
         for what in std::mem::take(&mut self.book.requests.sending) {
             self.book.changed.requests = true;
             self.did(Err(format!(
-                "HexCode ended while \u{201c}{}\u{201d} was being sent to ClickUp: it may be \
+                "{by} while \u{201c}{}\u{201d} was being sent to ClickUp: it may be \
                  there or not. Look there before you send it again.",
                 cut(&line(&what, 200), 60)
             )));
@@ -419,12 +474,12 @@ impl Engine {
             });
         };
         let Some((ThreadId(address, _), its)) = found else {
-            return refuse(self, "That attachment is not there any more.");
+            return refuse(self, "That attachment no longer exists.");
         };
         if its.bytes > gmail::ATTACHMENT_MOST {
             return refuse(
                 self,
-                "It is larger than 25 MB: open the mail in Gmail for it.",
+                "It's larger than 25 MB. Open the mail in Gmail to get it.",
             );
         }
         let path = self.store.fetched(&its.id, &harmless(&its.name));
@@ -437,17 +492,17 @@ impl Engine {
             });
         }
         let Some(gmail) = self.post.get(&address).map(|post| post.gmail.clone()) else {
-            return refuse(self, "Its account is not connected.");
+            return refuse(self, "Its account isn't connected.");
         };
-        self.begin(Job::Attachment(its.id.clone()), 0, async move {
+        self.begin(Job::Attachment(its.id.clone()), FREE, async move {
             let fetched = match gmail.attachment(&its.id).await {
                 Ok(bytes) => store::put_fetched(&path, &bytes)
                     .map(|()| path)
-                    .map_err(|_| "It could not be written to the disk.".to_owned()),
+                    .map_err(|_| "It couldn't be saved.".to_owned()),
                 Err(Failure::TooLarge) => {
-                    Err("It is larger than 25 MB: open the mail in Gmail for it.".to_owned())
+                    Err("It's larger than 25 MB. Open the mail in Gmail to get it.".to_owned())
                 }
-                Err(Failure::No(404, _)) => Err("Gmail does not have it any more.".to_owned()),
+                Err(Failure::No(404, _)) => Err("Gmail no longer has it.".to_owned()),
                 Err(failure) => Err(gmail::said(&failure).0),
             };
             Told::Attachment(request, attachment, fetched)
@@ -458,7 +513,7 @@ impl Engine {
         // (Begun again: the page from before is not waited for any more.)
         self.stop(|job| *job == Job::SignIn);
         let (net, servers, tell) = (self.net.clone(), self.servers.clone(), self.tell.clone());
-        self.begin(Job::SignIn, 0, async move {
+        self.begin(Job::SignIn, FREE, async move {
             let open = |page| {
                 let _ = tell.send(Told::Page(page));
             };
@@ -491,10 +546,12 @@ impl Engine {
                 self.post.remove(&address);
                 self.book.forget_mail(&address);
                 self.forget_fetched();
+                self.unwritten.retain(|id| id.0 != address);
                 self.turn();
-                self.keep_key(keys::mail(&address), None);
+                self.remove_key(keys::mail(&address));
             }
             Which::Tickets => {
+                self.cut_off("ClickUp was disconnected");
                 self.stop(|job| {
                     let its = [Job::LookAtTickets, Job::Lists, Job::MeetClickUp];
                     its.contains(job) || matches!(job, Job::Ticket(_) | Job::Comments(_))
@@ -502,7 +559,7 @@ impl Engine {
                 self.tickets = None;
                 self.book.forget_tickets();
                 self.turn();
-                self.keep_key(keys::TICKETS.into(), None);
+                self.remove_key(keys::TICKETS.into());
             }
             Which::Claude => {
                 self.stop(is_of_claude);
@@ -513,11 +570,20 @@ impl Engine {
                     self.give_up_batches(&mind.claude);
                 }
                 self.turn();
-                self.keep_key(keys::CLAUDE.into(), None);
+                self.remove_key(keys::CLAUDE.into());
             }
         }
-        // It is gone from the disk now, and not in a while.
+        // It is gone from the disk now, and not in a while; also from what was put aside
+        // because it could not be read.
         self.write(true);
+        self.store.forget_aside();
+        if self
+            .store
+            .forget_threads(&self.book.accounts().mail)
+            .is_err()
+        {
+            self.did(Err("Some of its mail couldn't be deleted.".into()));
+        }
     }
 
     /// Without the key nobody can fetch what was handed in: it is stopped, and deleted if
@@ -525,12 +591,26 @@ impl Engine {
     pub(super) fn give_up_batches(&mut self, claude: &Claude) {
         for batch in std::mem::take(&mut self.book.requests.batches) {
             self.book.changed.requests = true;
-            self.give_up_batch(claude.clone(), batch.id);
+            // (One whose answer was lost, and that was not found yet, is not looked for any
+            // more: it is taken to be paid for.)
+            let its = batch.doubtful.then(|| batch.clone());
+            match batch.id {
+                Some(id) => self.give_up_batch(claude.clone(), id, its),
+                None if self.is_under_way(&Job::HandIn) => {}
+                None => self.pay(batch.about, true),
+            }
         }
     }
 
-    pub(super) fn give_up_batch(&mut self, claude: Claude, id: String) {
-        self.begin(Job::Delete(id.clone()), 0, async move {
+    /// `doubtful`: it may be somebody else's, and is only deleted if it can be seen to be
+    /// this one.
+    pub(super) fn give_up_batch(&mut self, claude: Claude, id: String, doubtful: Option<Batch>) {
+        self.begin(Job::Delete(id.clone()), FREE, async move {
+            if let Some(its) = doubtful {
+                let answers = claude.fetch(&id).await.ok().flatten().unwrap_or_default();
+                let is_ours = its.has(answers.iter().map(|(name, _)| name));
+                return Told::Deleted(id.clone(), is_ours && claude.delete(&id).await);
+            }
             claude.cancel(&id).await;
             // (It ends a moment after it was told to, and can be deleted only then.)
             for wait in [0, 5, 20, 60, 300] {
@@ -557,6 +637,7 @@ impl Engine {
         let mut names = vec![keys::CLAUDE.to_owned(), keys::TICKETS.to_owned()];
         let accounts = self.book.mail.accounts.iter();
         names.extend(accounts.map(|account| keys::mail(&account.address)));
+        self.cut_off("Adjutant was reset");
         let mind = self.mind.take();
         // (All that is under way is for something that is not there any more. But a key
         // that is being kept is removed after that, and what is being handed in is deleted
@@ -572,6 +653,10 @@ impl Engine {
         self.again.clear();
         self.tries.clear();
         self.polled.clear();
+        self.broken.clear();
+        self.judged.clear();
+        self.unwritten.clear();
+        self.full = false;
         self.gather = None;
         self.in_vain = (0, None);
         self.settle = None;
@@ -583,22 +668,22 @@ impl Engine {
             ..store::Requests::default()
         };
         let now = self.now();
-        self.book = Book::new(
-            store::Mail::default(),
-            store::Tickets::default(),
+        let files = Files {
             requests,
-            store::Projects::default(),
-            now,
-        );
+            ..Files::default()
+        };
+        self.book = Book::new(files, now);
         self.unsaved.clear();
         let emptied = self.store.empty();
         self.turn();
         for name in names {
-            self.keep_key(name, None);
+            self.remove_key(name);
         }
-        self.did(match emptied {
-            Ok(()) => Ok("All that Adjutant kept is deleted.".into()),
-            Err(_) => Err("Not all that Adjutant kept could be deleted.".into()),
+        self.write(true);
+        // (Said once the keys are gone too.)
+        self.farewell = Some(match emptied {
+            Ok(()) => Ok("Everything Adjutant kept has been deleted.".into()),
+            Err(_) => Err("Not everything Adjutant kept could be deleted.".into()),
         });
     }
 }

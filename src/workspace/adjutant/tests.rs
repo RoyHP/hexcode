@@ -528,6 +528,20 @@ fn what_was_typed_last_is_told_as_the_app_quits_and_closed_nothing_is_on_screen(
 }
 
 #[test]
+fn the_engine_is_told_that_the_mac_woke() {
+    let Some((mut w, _place)) = whole("slept") else {
+        return;
+    };
+    let mut desk = listened(&mut w);
+    w.woke();
+    let mut told = Vec::new();
+    while let Ok(command) = desk.commands.try_recv() {
+        told.push(format!("{command:?}"));
+    }
+    assert_eq!(told, ["Woke"]);
+}
+
+#[test]
 fn what_is_typed_is_told_as_the_window_closes_and_it_opens_again_with_the_app() {
     let Some(mut w) = workspace() else { return };
     let place = Place_::new("open");

@@ -20,8 +20,8 @@ use super::{
     places::{self, Atlas, Said},
     plain,
     store::{
-        Entry, Letters, Mail, Mailbox, Person, Projects, Requests, Slip, Sorted, Stands, ThreadId,
-        Tickets,
+        Accounts, Entry, Files, Left, Letters, Mail, Mailbox, Money, Person, Requests, Slip,
+        Sorted, Stands, ThreadId, Tickets,
     },
     when,
     words::Words,
@@ -34,6 +34,10 @@ const THREADS_MOST: usize = 1_000;
 /// How much text of one account is kept, and of one thread, in bytes.
 const TEXT_MOST: usize = 48 << 20;
 const THREAD_MOST: usize = 256 << 10;
+/// How soon a thread that Gmail could not give twice is asked for again, and how late at
+/// the most.
+const LEFT_AGAIN: Duration = Duration::from_secs(5 * 60);
+const LEFT_AGAIN_MOST: Duration = Duration::from_secs(6 * 60 * 60);
 const TICKETS_MOST: usize = 3_000;
 /// What the user may write about themself and their orders, together, and how many.
 pub const ORDERS_MOST: usize = 100;
@@ -100,6 +104,46 @@ pub enum Subject {
     Ticket(String),
 }
 
+/// Something that is to be judged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Due {
+    pub subject: Subject,
+    pub basis: u64,
+    /// It is on screen.
+    pub shown: bool,
+    /// The user has asked for it, by looking at it or by changing what it is judged by.
+    pub asked: bool,
+}
+
+/// Whoever has an address there is not of one firm with the others who do.
+const PUBLIC: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "msn.com",
+    "yahoo.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "gmx.net",
+    "gmx.de",
+    "gmx.com",
+    "web.de",
+    "mail.com",
+    "zoho.com",
+    "fastmail.com",
+    "hey.com",
+    "yandex.ru",
+    "mail.ru",
+    "qq.com",
+    "163.com",
+];
+
 /// A text that is being written for a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Text {
@@ -109,12 +153,17 @@ pub enum Text {
 }
 
 /// Which files are behind what is known.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changed {
+    /// Which accounts there are and how far each is known; and of the mail itself each
+    /// thread that is another or gone.
     pub mail: bool,
+    pub threads: BTreeSet<ThreadId>,
+    pub accounts: bool,
     pub tickets: bool,
     pub requests: bool,
     pub projects: bool,
+    pub money: bool,
 }
 
 /// What holds at the moment for all requests.
@@ -131,6 +180,9 @@ pub struct Book {
     pub tickets: Tickets,
     pub requests: Requests,
     pub atlas: Atlas,
+    pub money: Money,
+    /// Keys that are still to be removed (see `store::Accounts`).
+    pub going: Vec<String>,
     pub changed: Changed,
     /// The request that is on screen.
     pub shown: Option<RequestId>,
@@ -139,14 +191,20 @@ pub struct Book {
 }
 
 impl Book {
-    pub fn new(
-        mail: Mail,
-        tickets: Tickets,
-        requests: Requests,
-        projects: Projects,
-        now: SystemTime,
-    ) -> Self {
+    pub fn new(files: Files, now: SystemTime) -> Self {
+        let Files {
+            mail,
+            tickets,
+            requests,
+            projects,
+            accounts,
+            mut money,
+        } = files;
+        // (Whichever of the two files was lost, the other has it.)
+        money.at_least(requests.limit, &requests.spent);
         let mut book = Self {
+            money,
+            going: accounts.going,
             // (With nothing kept, from a number that none can have had before: the
             // sessions that were started from a request know it by its number.)
             next: requests.next.max(when::to_millis(now)),
@@ -297,9 +355,8 @@ impl Book {
         letters.sorted = before.and_then(|before| before.sorted.clone());
         let news = theirs && unread && !letters.automatic;
         account.threads.insert(id.clone(), letters);
-        self.changed.mail = true;
-
         let id = ThreadId(address.to_owned(), id);
+        self.changed.threads.insert(id.clone());
         let shown = self.shown;
         let at = self
             .requests
@@ -332,13 +389,52 @@ impl Book {
     }
 
     pub fn thread_gone(&mut self, address: &str, id: &str) {
-        if let Some(account) = self.mailbox(address)
-            && account.threads.remove(id).is_some()
-        {
-            self.changed.mail = true;
-            let gone = ThreadId(address.to_owned(), id.to_owned());
+        let Some(account) = self.mailbox(address) else {
+            return;
+        };
+        let was_left = account.left.remove(id).is_some();
+        let gone = ThreadId(address.to_owned(), id.to_owned());
+        if account.threads.remove(id).is_some() {
+            self.changed.threads.insert(gone.clone());
             self.drop_from_requests(|entry| entry.threads.retain(|id| *id != gone));
         }
+        self.changed.mail |= was_left;
+    }
+
+    /// Gmail could not give a thread, or only in outline. It is asked for again with the next
+    /// look, after five minutes, and then less and less often.
+    pub fn thread_left(&mut self, address: &str, id: &str, now: SystemTime) {
+        let Some(account) = self.mailbox(address) else {
+            return;
+        };
+        let left = account.left.entry(id.to_owned()).or_insert(Left {
+            tries: 0,
+            since: now,
+            next: now,
+        });
+        let longer = left.tries.checked_sub(1).map(|n| 2u32.pow(n.min(10)));
+        left.next = now + (LEFT_AGAIN * longer.unwrap_or(0)).min(LEFT_AGAIN_MOST);
+        left.tries += 1;
+        self.changed.mail = true;
+    }
+
+    /// It could be had, all of it.
+    pub fn thread_had(&mut self, address: &str, id: &str) {
+        let account = self.mailbox(address);
+        if account.is_some_and(|account| account.left.remove(id).is_some()) {
+            self.changed.mail = true;
+        }
+    }
+
+    /// How many conversations there are that Gmail does not give, however often it is
+    /// asked.
+    pub fn still_left(&self) -> usize {
+        let left = self
+            .mail
+            .accounts
+            .iter()
+            .flat_map(|account| account.left.values());
+        left.filter(|left| left.tries >= 3).count()
     }
 
     /// The user has read it in Gmail.
@@ -400,8 +496,14 @@ impl Book {
                 }
             }
         }
-        if !gone.is_empty() {
-            self.changed.mail = true;
+        self.changed.threads.extend(gone.iter().cloned());
+        // (What could not be had in as long as mail is kept is let go as well.)
+        for account in &mut self.mail.accounts {
+            let before = account.left.len();
+            account
+                .left
+                .retain(|_, left| when::since(left.since, now) < KEPT);
+            self.changed.mail |= account.left.len() != before;
         }
         for id in &closed {
             self.tickets.known.remove(id);
@@ -609,7 +711,8 @@ impl Book {
         self.mail
             .accounts
             .retain(|account| account.address != address);
-        self.changed.mail = true;
+        self.changed.threads.retain(|id| id.0 != address);
+        (self.changed.mail, self.changed.accounts) = (true, true);
         self.drop_from_requests(|entry| entry.threads.retain(|id| id.0 != address));
     }
 
@@ -659,13 +762,13 @@ impl Book {
     /// A ticket belongs to a request. If it is in another one already the two are one
     /// from now on.
     pub fn link(&mut self, id: RequestId, ticket: &str) -> Result<String, String> {
-        let gone = || "That request is not there any more.".to_owned();
+        let gone = || "That request no longer exists.".to_owned();
         let name = self
             .tickets
             .known
             .get(ticket)
             .map(|slip| slip.ticket.name.clone());
-        let name = name.ok_or("That ticket is not known any more.")?;
+        let name = name.ok_or("That ticket no longer exists.")?;
         let at = self.at(id).ok_or_else(gone)?;
         let id = self.requests.entries[at].id;
         let holds = |entry: &Entry| entry.id != id && entry.tickets.iter().any(|t| t == ticket);
@@ -693,6 +796,7 @@ impl Book {
             if entry.session.is_none() && other.session.is_some() {
                 entry.session = other.session;
                 entry.said = other.said;
+                entry.over = other.over;
                 entry.settled = other.settled;
                 (entry.update, entry.reply) = (other.update, other.reply);
                 entry.report_of = other.report_of;
@@ -713,18 +817,16 @@ impl Book {
 
     /// A thread or a ticket is a request of its own again.
     pub fn unlink(&mut self, id: RequestId, what: &str) -> Result<String, String> {
-        let entry = self
-            .get_mut(id)
-            .ok_or("That request is not there any more.")?;
+        let entry = self.get_mut(id).ok_or("That request no longer exists.")?;
         if entry.threads.len() + entry.tickets.len() < 2 && entry.session.is_none() {
-            return Err("There is nothing else in this request.".into());
+            return Err("There's nothing else in this request.".into());
         }
         let thread = entry.threads.iter().position(|id| id.1 == what);
         let thread = thread.map(|at| entry.threads.remove(at));
         let ticket = entry.tickets.iter().position(|id| id == what);
         let ticket = ticket.map(|at| entry.tickets.remove(at));
         if thread.is_none() && ticket.is_none() {
-            return Err("That does not belong to this request any more.".into());
+            return Err("That no longer belongs to this request.".into());
         }
         let is_mail = thread.is_some();
         if let Some(ticket) = &ticket {
@@ -768,14 +870,30 @@ impl Book {
         let Some(entry) = self.get(id) else {
             return;
         };
-        let (id, before) = (entry.id, entry.session.clone());
+        let (id, before, over) = (entry.id, entry.session.clone(), entry.over);
         session.name = line(&session.name, 200);
         session.conversation = session
             .conversation
             .filter(|id| crate::history::valid_id(id));
         let other = |a: &Option<String>, b: &Option<String>| a.is_some() && b.is_some() && a != b;
-        let is_new = (before.as_ref())
-            .is_none_or(|before| other(&before.conversation, &session.conversation));
+        // (What comes late, of when it was handed over before or from before the session went
+        // on to something else, is over: it says nothing of how it is now.)
+        let typed = session.typed;
+        let is_late = before.as_ref().is_some_and(|before| {
+            let is_over = before.moved_on && !session.moved_on;
+            let is_old =
+                typed <= over || typed < before.typed || (typed == before.typed && is_over);
+            (typed != 0 && is_old)
+                || (session.moved_on && other(&before.conversation, &session.conversation))
+        });
+        if is_late {
+            return;
+        }
+        // One that had gone on to another request and has this one again begins anew.
+        let is_new = before.as_ref().is_none_or(|before| {
+            other(&before.conversation, &session.conversation)
+                || (before.moved_on && !session.moved_on)
+        });
         if let Some(before) = before.as_ref().filter(|_| session.unreachable) {
             // Nobody knows how it does now: what was known stays.
             session.state = before.state;
@@ -785,6 +903,7 @@ impl Book {
             (entry.dismissed, entry.settled) = (false, false);
             (entry.update, entry.reply) = (Draft::None, Draft::None);
             entry.report_of = 0;
+            entry.over = before.map_or(0, |before| before.typed).max(over);
         }
         let said = said.map(|said| plain(&said, 4_000));
         let seen = self.shown == Some(id);
@@ -821,7 +940,7 @@ impl Book {
         let text = |order: &Order| order.when.chars().count() + order.then.chars().count();
         let all = about.chars().count() + orders.iter().map(text).sum::<usize>();
         match (orders.len() > ORDERS_MOST, all > ORDERS_TEXT) {
-            (true, _) => Err(format!("There can be {ORDERS_MOST} orders at most.")),
+            (true, _) => Err(format!("You can have {ORDERS_MOST} orders at most.")),
             (_, true) => Err(format!(
                 "Your orders and what you say about yourself have {all} characters; \
                  {ORDERS_TEXT} is the most."
@@ -852,7 +971,7 @@ impl Book {
             return Err("Say which requests this order is for.".into());
         }
         if order.then.is_empty() && order.target.is_none() {
-            return Err("Say what is to be done with them, or where they are opened.".into());
+            return Err("Say what to do with them, or where to open them.".into());
         }
         let mut orders = self.requests.orders.clone();
         match orders
@@ -901,6 +1020,34 @@ impl Book {
         }
     }
 
+    /// What of a request could not be judged is to be judged once more, but for what came to
+    /// nothing for this reason: that would be the same again.
+    pub fn judge_again(&mut self, id: RequestId, but: &str) {
+        let Some(entry) = self.get(id) else {
+            return;
+        };
+        let (threads, tickets) = (entry.threads.clone(), entry.tickets.clone());
+        let is_open = |sorted: &Sorted| !sorted.word.is_empty() && sorted.word != but;
+        for id in threads {
+            let letters = self
+                .mailbox(&id.0)
+                .and_then(|account| account.threads.get_mut(&id.1));
+            let sorted = letters.and_then(|letters| letters.sorted.as_mut());
+            if let Some(sorted) = sorted.filter(|sorted| is_open(sorted)) {
+                sorted.of = 0;
+                self.changed.threads.insert(id);
+            }
+        }
+        for id in tickets {
+            let sorted = self.tickets.known.get_mut(&id);
+            let sorted = sorted.and_then(|slip| slip.sorted.as_mut());
+            if let Some(sorted) = sorted.filter(|sorted| is_open(sorted)) {
+                sorted.of = 0;
+                self.changed.tickets = true;
+            }
+        }
+    }
+
     /// What is open is judged again, by what the user has ordered now.
     pub fn sort_again(&mut self, moment: Moment) {
         let open = [Section::NeedsYou, Section::Working, Section::Waiting];
@@ -921,7 +1068,7 @@ impl Book {
                 .and_then(|account| account.threads.get_mut(&id.1));
             if let Some(sorted) = letters.and_then(|letters| letters.sorted.as_mut()) {
                 sorted.of = 0;
-                self.changed.mail = true;
+                self.changed.threads.insert(id);
             }
         }
         for id in tickets {
@@ -956,8 +1103,12 @@ impl Book {
             facts.nobodys |= its.assigned.is_empty();
             let due = its.due.is_some_and(|due| when::has_come(due, moment.now));
             facts.pressing |= its.own && (due || slip.news);
-            let sorted = slip.sorted.as_ref();
-            facts.quiet |= sorted.is_some_and(|s| s.order.is_some() && s.stands == Stands::Neither);
+            // (Only as it was judged to be as it is now, and by an order that is still
+            // there: what somebody has said since may well be for the user.)
+            let sorted = slip.sorted.as_ref().filter(|s| s.of == slip.basis);
+            let quiet = sorted.filter(|s| s.word.is_empty() && s.stands == Stands::Neither);
+            let is_there = |id: u64| self.requests.orders.iter().any(|order| order.id == id);
+            facts.quiet |= quiet.and_then(|s| s.order).is_some_and(is_there);
             let last = its.comments.last();
             facts.waits |= its.own && last.is_some_and(|last| last.own && last.text.contains('?'));
         }
@@ -1077,20 +1228,30 @@ impl Book {
 
     /// What is not judged yet, or was before something changed; the newest first, and
     /// what is on screen before all.
-    pub fn unsorted(&self, moment: Moment) -> Vec<(Subject, u64)> {
-        let is_due =
-            |sorted: Option<&Sorted>, basis| sorted.is_none_or(|sorted| sorted.of != basis);
-        let mut due: Vec<(bool, Option<SystemTime>, Subject, u64)> = Vec::new();
+    pub fn unsorted(&self, moment: Moment) -> Vec<Due> {
+        let mut due: Vec<(Option<SystemTime>, Due)> = Vec::new();
+        let mut look = |sorted: Option<&Sorted>, basis, at, subject: Subject, shown| {
+            if sorted.is_none_or(|sorted| sorted.of != basis) {
+                // (By 0 it was marked for the user's own words having changed.)
+                let asked = shown || sorted.is_some_and(|sorted| sorted.of == 0);
+                let one = Due {
+                    subject,
+                    basis,
+                    shown,
+                    asked,
+                };
+                due.push((at, one));
+            }
+        };
         for entry in &self.requests.entries {
             let shown = self.shown == Some(entry.id);
             for id in &entry.threads {
                 let Some(letters) = self.letters(id).filter(|letters| !letters.automatic) else {
                     continue;
                 };
-                if is_due(letters.sorted.as_ref(), letters.basis) {
-                    let at = last(&letters.thread.messages);
-                    due.push((shown, at, Subject::Mail(id.clone()), letters.basis));
-                }
+                let at = last(&letters.thread.messages);
+                let subject = Subject::Mail(id.clone());
+                look(letters.sorted.as_ref(), letters.basis, at, subject, shown);
             }
             if !entry.threads.is_empty() {
                 continue;
@@ -1098,16 +1259,58 @@ impl Book {
             let section = self.section(entry, moment);
             let wanted = section == Some(Section::NeedsYou) || (shown && section.is_some());
             for slip in self.slips(entry).filter(|_| wanted) {
-                if is_due(slip.sorted.as_ref(), slip.basis) {
-                    let subject = Subject::Ticket(slip.ticket.id.clone());
-                    due.push((shown, slip.ticket.changed, subject, slip.basis));
-                }
+                let subject = Subject::Ticket(slip.ticket.id.clone());
+                look(
+                    slip.sorted.as_ref(),
+                    slip.basis,
+                    slip.ticket.changed,
+                    subject,
+                    shown,
+                );
             }
         }
-        due.sort_by_key(|(shown, at, ..)| std::cmp::Reverse((*shown, *at)));
-        due.into_iter()
-            .map(|(_, _, subject, basis)| (subject, basis))
+        due.sort_by_key(|(at, one)| std::cmp::Reverse((one.shown, *at)));
+        due.into_iter().map(|(_, one)| one).collect()
+    }
+
+    /// Everybody whom the user has written to, or answered.
+    pub fn written_to(&self) -> BTreeSet<String> {
+        let all = self
+            .mail
+            .accounts
+            .iter()
+            .flat_map(|account| account.threads.values());
+        all.filter(|letters| letters.thread.messages.iter().any(|message| message.own))
+            .flat_map(|letters| &letters.people)
+            .map(|person| person.address.to_lowercase())
             .collect()
+    }
+
+    /// Who wrote what a request is about, if that is somebody the user does not know: not
+    /// of their own firm, and never written to (`known`).
+    pub fn stranger(&self, entry: &Entry, known: &BTreeSet<String>) -> Option<String> {
+        let mut mails: Vec<&Letters> = self.mails(entry).collect();
+        mails.sort_by_key(|letters| last(&letters.thread.messages));
+        let messages = &mails.last()?.thread.messages;
+        let theirs = messages.iter().rev().find(|message| !message.own)?;
+        let address = theirs.address.to_lowercase();
+        let domain = |address: &str| {
+            let (_, domain) = address.rsplit_once('@')?;
+            let domain = domain.to_lowercase();
+            (!PUBLIC.contains(&domain.as_str())).then_some(domain)
+        };
+        let own = self
+            .mail
+            .accounts
+            .iter()
+            .map(|account| account.address.as_str());
+        let mut own = own
+            .chain([self.tickets.me.address.as_str()])
+            .filter_map(domain);
+        if domain(&address).is_some_and(|its| own.any(|own| own == its)) {
+            return None;
+        }
+        (!known.contains(&address)).then_some(address)
     }
 
     pub fn is_sorted(&self, entry: &Entry) -> bool {
@@ -1137,7 +1340,7 @@ impl Book {
                 let letters = self.mailbox(&id.0).and_then(|a| a.threads.get_mut(&id.1));
                 if let Some(letters) = letters {
                     letters.sorted = Some(sorted);
-                    self.changed.mail = true;
+                    self.changed.threads.insert(id.clone());
                 }
             }
             Subject::Ticket(id) => {
@@ -1167,6 +1370,15 @@ impl Book {
     }
 
     // What there is to show.
+
+    /// The accounts, as they are kept apart from what is known of them.
+    pub fn accounts(&self) -> Accounts {
+        let mail = self.mail.accounts.iter();
+        Accounts {
+            mail: mail.map(|account| account.address.clone()).collect(),
+            going: self.going.clone(),
+        }
+    }
 
     /// All requests, in the order they are shown in. `writing` is what is there of the
     /// texts that are being written.

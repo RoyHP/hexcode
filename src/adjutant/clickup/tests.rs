@@ -241,15 +241,15 @@ fn nothing_is_made_twice_whatever_becomes_of_the_answer() {
         assert!(comment.unwrap_err().contains("may be there or not"));
     }
     let (ticket, asked, _) = make(|| Reply::new(400, r#"{"err":"bad","ECODE":"INPUT_005"}"#));
-    assert!(asked == 1 && ticket.unwrap_err().ends_with("was not made."));
+    assert!(asked == 1 && ticket.unwrap_err().ends_with("wasn't created."));
     let (ticket, _, _) = make(|| Reply::new(401, r#"{"err":"Token invalid","ECODE":"OAUTH_025"}"#));
-    assert!(ticket.unwrap_err().contains("does not take this token"));
+    assert!(ticket.unwrap_err().contains("doesn't accept this token"));
     // Nobody is there at all.
     let gone = Standin::new(|_| Reply::new(200, "{}"));
     let clickup = clickup(&gone);
     drop(gone);
     let ticket = block(clickup.create("3", "t", "x", None, ME)).map(|_| ());
-    assert!(ticket.unwrap_err().ends_with("the ticket was not made."));
+    assert!(ticket.unwrap_err().ends_with("the ticket wasn't created."));
 }
 
 #[test]
