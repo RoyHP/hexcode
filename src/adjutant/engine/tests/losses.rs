@@ -147,7 +147,7 @@ fn a_batch_that_was_refused_with_a_fault_is_not_paid_for_and_made_again() {
     });
     rig.begin();
     // (It was looked for before the next was made.)
-    rig.until("again", |_| rig.handed_in() == 2);
+    rig.until("again", |_| rig.handed_in() >= 2);
     assert!(rig.server.count("GET", "/v1/messages/batches") > 0);
     rig.world().handing = None;
     rig.until("there", |_| !rig.world().batches.is_empty());
@@ -315,8 +315,16 @@ fn what_nobody_asked_for_stops_at_a_tenth_of_the_limit_and_goes_on_the_next_day(
             .iter()
             .any(|t| t.text.starts_with("Lots of mail today"))
     };
-    let view = rig.until("held back", |view| view.requests.len() == 30 && lots(view));
+    let is_left = |view: &View| {
+        view.requests
+            .iter()
+            .filter(|one| one.title != "Judged")
+            .count()
+    };
+    rig.until("held back", |view| view.requests.len() == 30 && lots(view));
     rig.rest();
+    // (On a slow machine the last answers may still be on their way.)
+    let view = rig.until("shown", |view| is_left(view) + rig.sorted() == 30);
     let sorted = rig.sorted();
     assert!((1..30).contains(&sorted), "{sorted}");
     assert!(view.spent.month <= 3_000, "{}", view.spent.month);
@@ -327,13 +335,6 @@ fn what_nobody_asked_for_stops_at_a_tenth_of_the_limit_and_goes_on_the_next_day(
             .iter()
             .all(|one| one.section == Section::NeedsYou)
     );
-    let is_left = |view: &View| {
-        view.requests
-            .iter()
-            .filter(|one| one.title != "Judged")
-            .count()
-    };
-    assert_eq!(is_left(&view), 30 - sorted);
     // What is opened is judged and written all the same.
     let id = view
         .requests

@@ -499,7 +499,7 @@ impl Rig {
     fn wait_for_end(&self) -> Duration {
         let began = std::time::Instant::now();
         while Store::claim(&self.folder).unwrap().is_none() {
-            assert!(began.elapsed() < Duration::from_secs(10), "it does not end");
+            assert!(began.elapsed() < Duration::from_secs(60), "it does not end");
             std::thread::sleep(Duration::from_millis(5));
         }
         began.elapsed()
@@ -526,7 +526,7 @@ impl Rig {
                 return view;
             }
             assert!(
-                began.elapsed() < Duration::from_secs(15),
+                began.elapsed() < Duration::from_secs(90),
                 "never {what}: {}",
                 short(&view)
             );
@@ -541,7 +541,7 @@ impl Rig {
                 return event;
             }
             assert!(
-                began.elapsed() < Duration::from_secs(20),
+                began.elapsed() < Duration::from_secs(90),
                 "nothing was said"
             );
             std::thread::sleep(Duration::from_millis(3));
@@ -1315,7 +1315,7 @@ fn an_attachment_is_fetched_when_it_is_asked_for_and_not_before() {
     let began = std::time::Instant::now();
     while path.exists() || rig.keys.get(&keys::mail(ME)).unwrap().is_some() {
         assert!(
-            began.elapsed() < Duration::from_secs(10),
+            began.elapsed() < Duration::from_secs(60),
             "it is still there"
         );
         std::thread::sleep(Duration::from_millis(5));

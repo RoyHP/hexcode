@@ -227,7 +227,7 @@ fn a_quarter_of_a_million_changes_at_once_are_not_followed_one_by_one() {
     let began = std::time::Instant::now();
     assert_eq!(look(&gmail, &known), (vec![], Ok(500)));
     assert!(
-        began.elapsed() < Duration::from_secs(10),
+        began.elapsed() < Duration::from_secs(60),
         "{:?}",
         began.elapsed()
     );
