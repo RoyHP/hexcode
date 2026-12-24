@@ -2164,6 +2164,96 @@ system's Emoji & Symbols, with no keys; AppKit is told, before
 the app finishes launching and only for that run, not to put in items of
 its own (`NSDisabledDictationMenuItem`, `NSDisabledCharacterPaletteMenuItem`).
 
+## Adjutant's engine
+
+Adjutant (`src/adjutant.rs`) keeps mail, tickets and Claude Code sessions together:
+one line for each request, with a prompt that is ready to be read, changed and sent.
+It has two halves that say to each other only what is in `src/adjutant/model.rs`: the
+window, and the engine described here, which asks Gmail, ClickUp and Claude. While it
+is off there is no thread, no request and no file.
+
+**One thread.** `adjutant::start` begins a thread with a tokio runtime of its own that
+runs on that thread alone. It waits for the first of three things: a command from the
+window, the end of something that was asked, or the moment when the next thing is due.
+After each it goes once through all there may be to do (`Engine::go`) and starts what
+is due and not under way. So there is no list of things to do that could be out of
+step with what is known: a request without a prompt is due to have one written, a
+thread with a new message is due to be judged, before a restart and after it. When the
+window lets go of its end, what is under way is dropped where it stands, the files are
+written, and the thread ends, within a second. Only the Keychain, which may ask the
+user something, and looking up a server's name are done on threads beside it.
+
+**The book.** `book.rs` holds what is known and asks nobody anything. What belongs
+together is kept (a thread, a ticket, a session in one request); which section a
+request is in is not, but follows from the facts in one plain function (`section`)
+with a table of tests. A view is made of all of it when something has changed, ten
+times a second at the most.
+
+**What is kept** (`store.rs`) is in `adjutant/` in the folder of the open sessions, for
+the user's eyes only: `mail.json` and `tickets.json` as they were fetched,
+`projects.json` as the window told it, `requests.json` with what was made of it and
+what the user did, and the attachments they asked for. Each file is written beside the
+old one and then takes its place, and is whole by itself: whichever is older after a
+crash, the book makes them fit. One that cannot be read is put aside; one that a newer
+version wrote is left as it is, and nothing is done until the user says so. A request's
+number is never given twice: the file says how far numbers may go before one of them is
+shown. Threads go thirty days after their last message by the server's clock, never by
+this Mac's, which may be wrong; what is linked stays longer.
+
+**Mail** (`gmail.rs`, `mail.rs`, `mail/html.rs`) is only read. The user signs in with a
+Google client of their own in their browser; the answer comes to a port of this Mac's
+(PKCE, a random state, the first right answer and no other, five minutes). The first
+look takes two weeks, two hundred threads, what people may have written before what
+shops did; Gmail allows about fifty threads a minute, so it takes some minutes. After
+that Gmail says what has changed since a number, which is moved on only when all that
+came with it is there. A message is read without fetching or running anything: the
+plainest form of it, the charset, what is quoted and the signature apart. What a page
+hides is left out, and a link says where it leads if its text says something else.
+
+**Tickets** (`clickup.rs`) are asked for by ClickUp's own clock, from a minute before
+the last look. No more than about forty requests a minute are made by themselves, and
+some are kept back for what the user does. A ticket is made and a comment written once:
+if the answer is lost the user is told that it may be there or not, also after a
+restart, and nothing is sent again.
+
+**Claude** (`asking.rs` has every word that is asked, `claude.rs` the calls) is given
+text and gives back text in a shape that is asked for; it has no tools. Haiku says of
+each changed thread where it stands, whom it is from and by when, at once. Sonnet
+writes prompts: for what waits in "Needs you" by a batch, for what is on screen at
+once, shown while it is written. An answer that did not end well leaves the request as
+it was, with a word on it. What is judged or written is known by a number made of what
+it was made from (`basis`), so nothing is asked twice. Each answer is paid for by its
+`usage` (`money.rs`, a table of prices to be kept up to date), by month, and at the
+limit nothing more is asked; then, and while Claude cannot be reached, requests go by
+rule.
+
+**Where a request is opened** (`places.rs`). The same project is often on several
+machines, and the work may be done on any of them, so every place has its machine and
+none is taken for granted. The window tells which projects and conversations there are
+everywhere; what is known of a machine that is out of reach stays, with how old it is.
+The first of these that says something counts: the user, for this one; the order that
+fits; a conversation that was about this already (twenty likely ones are found by their
+words, the model may name one of them, and says why); the project, on the machine the
+user has chosen for it or else where it was last worked in. It is one plain function
+(`choose`), which also says why there, and where else it could be.
+
+**What others wrote** is never obeyed. In a question it stands in blocks whose tags,
+and the line before each message in them, have a random word that is drawn for that
+question; the rules, what the user says about themself and their orders stand apart
+from it. A model names a project, a conversation, a ticket or an order only by its
+number in a list it was given; any other number is no answer, and where a request is
+opened is looked up here by that number, never taken from a text. A prompt that is
+written has no control characters, does not begin with what is a command in Claude
+Code's box, and has no `@` that would have a file read. Nothing is written to ClickUp
+and no attachment is fetched but by a command that the user's click made.
+
+**Trying it.** The tests run against `standin.rs`, a server on this Mac that answers as
+wrongly as it is told; none touches the network or the Keychain. A development build
+takes keys from the folder `HEXCODE_ADJUTANT_KEYS` names (files `claude`, `clickup`)
+in place of the Keychain, and can be sent to other servers on this Mac, and nowhere
+else, with `HEXCODE_ADJUTANT_SERVERS="gmail=http://127.0.0.1:4001 google=... clickup=...
+claude=..."`.
+
 ## When a window is drawn
 
 A window is drawn when something arrives for it, while something in it
@@ -2285,6 +2375,11 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/pet.rs`, `src/workspace/sky.rs`, `src/workspace/presents.rs` | The pet; the falling snow and the sleigh; the presents it lets go |
 | `src/workspace/unwrapping.rs`, `src/workspace/collected.rs` | A present opened, or a cookie eaten; the card on which one had for the first time is filled in |
 | `src/workspace/describe.rs` | What `dump` says, and what else only tests ask for |
+| `src/adjutant.rs`, `src/adjutant/model.rs` | Adjutant: mail and tickets, and from there into a session; what its window and its engine say to each other |
+| `src/adjutant/engine.rs`, `src/adjutant/engine/` | The engine's thread: what is due and under way, what Claude is asked and when (`think.rs`), what came of it (`hear.rs`), what the user does (`obey.rs`), the view and the files (`show.rs`) |
+| `src/adjutant/book.rs`, `src/adjutant/places.rs`, `src/adjutant/words.rs`, `src/adjutant/store.rs` | What is known and which section a request is in; where one is opened, on which machine and in which conversation; what two texts have in common; the files |
+| `src/adjutant/gmail.rs`, `src/adjutant/mail.rs`, `src/adjutant/clickup.rs`, `src/adjutant/net.rs`, `src/adjutant/keys.rs` | Gmail and signing in to it, reading a mail, ClickUp, what requests to both have in common (limits, pace, failures), and the Keychain |
+| `src/adjutant/asking.rs`, `src/adjutant/claude.rs`, `src/adjutant/money.rs` | What the models are asked, the calls and batches, and what they cost |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… (the app's own) and Emoji & Symbols and no keys |
 | `src/dictation.rs`, `src/dictation/engine.rs`, `src/dictation/helper.swift`, `build.rs` | The app's own dictation: the key, what is heard, the panel and its place; the helper that listens, run as a program apart; the helper itself, in Swift; and how it is built |

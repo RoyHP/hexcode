@@ -8,12 +8,20 @@ license-file = "LICENSE"
 publish = false
 
 [dependencies]
+# Claude, for Adjutant: Anthropic's own library, with the TLS that needs no
+# library of the system's. reqwest, base64, sha2 and security-framework below
+# are what it brings in itself, at the same versions, for Gmail, ClickUp and
+# the Keychain. Its feature `log` stays off: it would write what is asked and
+# answered, which is people's mail, to our log.
+anthropic = { version = "0.5", default-features = false, features = ["reqwest", "rustls"] }
 anyhow = "1"
+base64 = "0.23"
 # Callbacks handed to the system (see objc2 below).
 block2 = "0.6"
 bytemuck = { version = "1", features = ["derive"] }
 cosmic-text = "0.19"
 glam = { version = "0.34", features = ["bytemuck"] }
+getrandom = "0.4"
 libc = "0.2"
 libghostty-vt = "0.2.2"
 log = "0.4"
@@ -28,8 +36,15 @@ png = "0.18"
 # Markdown files, taken apart (see `reading`): the reader alone, with nothing
 # that writes HTML.
 pulldown-cmark = { version = "0.13", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+security-framework = { version = "3", default-features = false }
+# What Adjutant keeps between runs is written and read by its types.
+serde = { version = "1", features = ["derive", "rc"] }
 # The order of things in the config file is the user's, and kept.
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+# Adjutant's one thread, which waits for everything it asks for at once.
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
 pollster = "1"
 portable-pty = "0.9"

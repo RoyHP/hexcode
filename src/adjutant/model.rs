@@ -6,8 +6,14 @@
 //! Whatever text is in here that came from a mail, a ticket or a model has been
 //! through [`super::plain`]: no control characters but line breaks, and no more of it
 //! than its place holds.
+//!
+//! What can be written to a file here is kept by the engine between runs (see
+//! `store`). A field may be added to it, which a file from before is then without;
+//! one that changes its name or its meaning needs a new version there.
 
 use std::{sync::Arc, time::SystemTime};
+
+use serde::{Deserialize, Serialize};
 
 /// A request's number: never given twice, and the same after a restart.
 pub type RequestId = u64;
@@ -29,6 +35,10 @@ pub struct View {
     pub troubles: Vec<Trouble>,
     /// Where a new ticket can go.
     pub lists: Vec<TicketList>,
+    /// What the user has said about themself and their work, and how they want what
+    /// comes in to be treated. The first order that fits a request is taken.
+    pub about: String,
+    pub orders: Vec<Order>,
 }
 
 /// One thing somebody wants, with all that belongs to it.
@@ -49,7 +59,12 @@ pub struct Request {
     pub tickets: Vec<Arc<Ticket>>,
     /// A ticket it may belong to.
     pub suggestion: Option<Suggestion>,
-    pub place: Option<Place>,
+    /// Where it is opened, why there, and up to three other places it could be.
+    pub target: Option<Target>,
+    pub target_why: String,
+    pub others: Vec<Target>,
+    /// The order it was treated by.
+    pub order: Option<u64>,
     pub prompt: Draft,
     pub session: Option<Linked>,
     /// Once a session is done with it: a comment for the ticket, and a reply to
@@ -97,7 +112,8 @@ impl Section {
 }
 
 /// A mail conversation.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Thread {
     pub id: String,
     /// The address of the account it is in.
@@ -111,7 +127,8 @@ pub struct Thread {
     pub link: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Message {
     pub from: String,
     pub address: String,
@@ -121,11 +138,12 @@ pub struct Message {
     pub text: String,
     /// What is quoted of earlier ones, shown when asked for.
     pub quoted: String,
-    /// The names of what is attached. (None of it is fetched.)
-    pub attached: Vec<String>,
+    /// What is attached. (None of it is fetched until it is asked for.)
+    pub attached: Vec<Attachment>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Ticket {
     pub id: String,
     /// As people write it ("CU-431"): the workspace's own number if it has them.
@@ -145,7 +163,8 @@ pub struct Ticket {
     pub link: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TicketList {
     pub id: String,
     /// With the folder and space it is in: "Shop / Web / Bugs".
@@ -159,15 +178,75 @@ pub struct Suggestion {
 }
 
 /// A project: a folder on this Mac, or on a machine by its name.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Place {
     pub machine: Option<String>,
     /// As a person would write it, with `~` for home.
     pub dir: String,
 }
 
+/// A folder somebody works in, on one machine, and what was talked about there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub place: Place,
+    /// Git's origin, where it is known: the same on every machine.
+    pub origin: Option<String>,
+    pub last: Option<SystemTime>,
+    pub conversations: Vec<Conversation>,
+    /// Since when this is all that is known, its machine being out of reach.
+    pub stale: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Conversation {
+    pub id: String,
+    /// The name it was given, or else the title Claude Code made for it.
+    pub title: String,
+    pub summary: String,
+    pub last: Option<SystemTime>,
+    pub open: bool,
+}
+
+/// How the user wants a kind of request to be treated.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Order {
+    /// 0 for one that is not saved yet.
+    pub id: u64,
+    pub when: String,
+    pub then: String,
+    pub target: Option<Target>,
+    /// How many requests it was used for that are here now.
+    #[serde(skip)]
+    pub used: usize,
+}
+
+/// Where a request is opened.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Target {
+    /// A new session in a project.
+    New(Place),
+    /// One conversation, resumed if it is not open.
+    Conversation {
+        place: Place,
+        id: String,
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub bytes: u64,
+}
+
 /// A text a model writes, and how far it is.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Draft {
     /// None is wanted, or not yet.
     #[default]
@@ -180,7 +259,8 @@ pub enum Draft {
 }
 
 /// A Claude Code session that was started from a request, or put to it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Linked {
     /// The conversation's own id, which outlasts the app; not known in the first
     /// moments of a new one.
@@ -188,9 +268,11 @@ pub struct Linked {
     pub place: Place,
     pub name: String,
     pub state: SessionState,
+    /// Its machine cannot be reached: the state is the last that was known.
+    pub unreachable: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SessionState {
     /// Its prompt has not been sent yet.
     #[default]
@@ -207,13 +289,25 @@ pub enum SessionState {
 pub struct Accounts {
     pub mail: Vec<Account>,
     pub tickets: Option<Account>,
+    /// The workspaces to choose from, if there are more than one; the account goes by
+    /// the name of the one that is looked at.
+    pub workspaces: Vec<Workspace>,
     /// A key for the Claude API is there.
     pub claude: Option<Account>,
 }
 
+/// Where a team keeps its tickets.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Account {
-    /// An address, a workspace's name, or the last four characters of a key.
+    /// An address, a workspace's name, or the last four characters of a key; empty
+    /// for mail until the user has signed in.
     pub name: String,
     pub state: AccountState,
 }
@@ -247,7 +341,7 @@ pub struct Trouble {
 #[derive(Clone, Debug)]
 pub enum Command {
     /// The request is on screen: it is no news any more, and what is not ready for
-    /// it is made ready now.
+    /// it is made ready now. With 0 nothing is on screen, as when the window is closed.
     Show(RequestId),
     CheckNow,
     /// Put a request to no action needed, or back where it belongs.
@@ -274,10 +368,29 @@ pub enum Command {
     WritePrompt(RequestId),
     /// What the user made of the prompt.
     SetPrompt(RequestId, String),
-    SetPlace(RequestId, Place),
+    SetTarget(RequestId, Target),
+    /// What the user says about themself, and their orders. One that is saved with the
+    /// number 0 is new; `MoveOrder` says where in the list it is to be.
+    SetAbout(String),
+    SaveOrder(Order),
+    RemoveOrder(u64),
+    MoveOrder(u64, usize),
+    /// What the user typed about how a request should have been treated: an order is
+    /// proposed from it, with [`Event`].
+    Tell(RequestId, String),
+    /// Treat one request by an order that is not saved.
+    UseOnce(RequestId, Order),
+    /// Fetch what is attached to a message (the so many-th of its thread as it is
+    /// shown).
+    Fetch {
+        request: RequestId,
+        thread: String,
+        message: usize,
+        attachment: String,
+    },
     ShowUnassigned(bool),
-    /// The projects there are to choose from, the likeliest first.
-    Places(Vec<Place>),
+    /// The projects and conversations of every machine, as far as they are known.
+    Projects(Vec<Project>),
     /// A session was started from a request, or how one that was is doing. `said` is
     /// the last it said, once it is done.
     Session {
@@ -290,6 +403,8 @@ pub enum Command {
         secret: Secret,
     },
     ConnectTickets(Secret),
+    /// Look at the tickets of another workspace, by its id.
+    ChooseWorkspace(String),
     ConnectClaude(Secret),
     Disconnect(Which),
     /// In millionths of a US dollar.
@@ -307,11 +422,25 @@ pub enum Which {
 
 /// What the engine says once, and only to the window that asked.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // They come one by one.
 pub enum Event {
     TicketDraft {
         request: RequestId,
         title: String,
         text: String,
+    },
+    /// What an order could be that does what the user said, and the one it would take
+    /// the place of.
+    OrderDraft {
+        request: RequestId,
+        order: Order,
+        was: Option<Order>,
+    },
+    /// Where what was fetched is now.
+    Fetched {
+        request: RequestId,
+        attachment: String,
+        path: Result<std::path::PathBuf, String>,
     },
     /// Something the user did has worked, or has not, and why.
     Did(Result<String, String>),

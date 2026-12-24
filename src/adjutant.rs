@@ -22,21 +22,43 @@ use std::sync::{
     mpsc::{Receiver, Sender, channel},
 };
 
-pub mod model;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+mod asking;
+mod book;
+mod claude;
+mod clickup;
+mod engine;
+mod gmail;
+mod keys;
+mod mail;
+pub mod model;
+mod money;
+mod net;
+mod places;
+#[cfg(test)]
+mod standin;
+mod store;
+mod when;
+mod words;
+
+#[allow(unused_imports)] // Until the window is here.
+pub use engine::{Kept, start};
 pub use model::*;
 
 /// The window's end of the engine.
 pub struct Adjutant {
     view: Arc<Mutex<Arc<View>>>,
-    commands: Sender<Command>,
+    /// (One that can be waited for with everything else that the engine waits for; it
+    /// says too when this end is gone.)
+    commands: UnboundedSender<Command>,
     events: Receiver<Event>,
 }
 
 /// The engine's end.
 pub struct Desk {
     view: Arc<Mutex<Arc<View>>>,
-    pub commands: Receiver<Command>,
+    pub commands: UnboundedReceiver<Command>,
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -44,7 +66,7 @@ pub struct Desk {
 /// Both ends. `wake` has the app look at what there is.
 pub fn pair(wake: Arc<dyn Fn() + Send + Sync>) -> (Adjutant, Desk) {
     let view = Arc::new(Mutex::new(Arc::new(View::default())));
-    let (commands, taken) = channel();
+    let (commands, taken) = unbounded_channel();
     let (events, said) = channel();
     let window = Adjutant {
         view: view.clone(),
@@ -158,7 +180,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         let woken = Arc::new(AtomicUsize::new(0));
         let count = woken.clone();
-        let (window, desk) = pair(Arc::new(move || {
+        let (window, mut desk) = pair(Arc::new(move || {
             count.fetch_add(1, Relaxed);
         }));
         window.tell(Command::CheckNow);
