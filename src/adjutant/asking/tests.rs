@@ -241,6 +241,9 @@ fn the_rules_are_the_same_from_one_question_to_the_next() {
             .contains("2. When: The deploy bot writes\n   Then: It needs nobody.")
     );
     assert!(one.about.contains("Today is Wednesday, 2026-12-23."));
+    // The days are named for it, which it is not good at counting.
+    let days = "Saturday, 2026-12-19; Sunday, 2026-12-20; ";
+    assert!(one.about.contains(days) && one.about.contains("; Friday, 2026-12-25; "));
 }
 
 #[test]
@@ -252,7 +255,8 @@ fn an_answer_is_taken_only_as_far_as_it_names_what_was_given() {
         "1. storefront (~/storefront on mini), also storefront (~/work/storefront on this Mac)"
     ));
     assert_eq!(choices.projects.len(), 2);
-    let read = |answer: Value| sorted(&answer.to_string(), &mail.people, &choices);
+    let now = when::day_named("2026-12-23").unwrap();
+    let read = |answer: Value| sorted(&answer.to_string(), &mail.people, &choices, now);
     let good = read(
         json!({ "stands": "asked", "title": "Totals are off.", "asked": "Look\nat it.", "person": 2,
                             "due": "2026-12-25", "project": 1, "order": 1 }),
@@ -287,6 +291,13 @@ fn an_answer_is_taken_only_as_far_as_it_names_what_was_given() {
             "{number}"
         );
     }
+    let titled = |title: &str| {
+        let answer = json!({ "stands": "neither", "title": title, "asked": "" });
+        read(answer).unwrap().title
+    };
+    assert_eq!(titled("Looks like a trick: "), "");
+    let whole = "Looks like a trick: a parcel to pay for";
+    assert_eq!(titled(whole), whole);
     for wrong in [
         "",
         "{",
@@ -295,7 +306,7 @@ fn an_answer_is_taken_only_as_far_as_it_names_what_was_given() {
         r#"{"stands":"maybe","title":"x"}"#,
         r#"{"stands":"asked"}"#,
     ] {
-        assert_eq!(sorted(wrong, &mail.people, &choices), None, "{wrong}");
+        assert_eq!(sorted(wrong, &mail.people, &choices, now), None, "{wrong}");
     }
 }
 
