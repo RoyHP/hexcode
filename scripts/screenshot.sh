@@ -1,7 +1,8 @@
 #!/bin/sh
 # Make the pictures in the README: docs/screenshot.png, docs/changes.png
-# (what has changed in a project), and docs/remote.png (sessions on two
-# other Macs, the connection to one of them lost).
+# (what has changed in a project), docs/remote.png (sessions on two other
+# Macs, the connection to one of them lost), and docs/adjutant.png
+# (Adjutant's window, with made-up mail and nothing real behind it).
 #
 # Nothing here is a real session. The app is run offscreen (no window) on a
 # made-up workspace, with a stand-in for Claude Code that prints a session's
@@ -18,6 +19,7 @@ bin="$PWD/target/debug/hexcode"
 out="$PWD/docs/screenshot.png"
 out_changes="$PWD/docs/changes.png"
 out_remote="$PWD/docs/remote.png"
+out_adjutant="$PWD/docs/adjutant.png"
 [ -x "$bin" ] || { echo "build first: cargo build" >&2; exit 1; }
 command -v ffmpeg >/dev/null || { echo "ffmpeg is needed" >&2; exit 1; }
 lights="$PWD/scripts/lights.py"
@@ -334,3 +336,17 @@ ffmpeg -loglevel error -y -i "$work/remote.png" \
   -f rawvideo -pixel_format rgba -video_size 160x56 -i "$work/lights.rgba" \
   -filter_complex "[0:v][1:v]overlay=0:0:format=auto" -frames:v 1 -update 1 "$out_remote"
 echo "wrote $out_remote"
+
+# Adjutant's window. (Offscreen its engine is made up as well: nobody is asked for
+# anything, and the Keychain is not touched.)
+echo '{"adjutant": true}' > "$work/adjutant.json"
+HEXCODE_ADJUTANT=usual "$bin" --headless --size 1440x900 --scale 2 --top-inset 28 \
+  --state "$work/state-adjutant" --config "$work/adjutant.json" \
+  --claude-bin "$work/bin/claude" --ssh "$work/bin/ssh" storefront \
+  --do wait:1500 --do adjutant:open:1500x900:2 --do on:adjutant \
+  --do window:adjutant:focused --do adjutant:made-up --do key:down --do wait:600 \
+  --do "shot:adjutant:$work/adjutant.png" >/dev/null
+ffmpeg -loglevel error -y -i "$work/adjutant.png" \
+  -f rawvideo -pixel_format rgba -video_size 160x56 -i "$work/lights.rgba" \
+  -filter_complex "[0:v][1:v]overlay=0:0:format=auto" -frames:v 1 -update 1 "$out_adjutant"
+echo "wrote $out_adjutant"

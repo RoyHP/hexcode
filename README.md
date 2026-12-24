@@ -127,6 +127,14 @@ that.
   their diffs, and the whole project as a tree, for every project you have
   open, on a remote Mac as well. Only for looking: it changes nothing.
   [More in the guide](docs/guide.md#a-projects-files-and-changes).
+- **Adjutant: from mail and tickets into a session.** Optional, and off until
+  you switch it on. A window of its own, for a second display, lists what
+  people ask you for in Gmail and ClickUp. Claude sorts it, suggests which
+  ticket a mail belongs to, and drafts a prompt; Cmd+Return puts that prompt
+  into a session, new or already open, on any of your Macs, for you to read
+  and send. When the session is done, its request says so, with a reply
+  drafted. It needs your own Claude API key and your own sign-ins.
+  [More below](#from-a-request-to-a-session).
 - **Drop files in, or paste them.** Drag a file or a screenshot onto a
   session and its path is typed there, which is how Claude Code is handed a
   picture; Cmd+V does the same with a picture or files on the clipboard. On
@@ -187,6 +195,30 @@ their diffs, on this Mac or another; Tab goes to the whole of it as a tree.
 ![A project's changes in a panel over the window: staged, changed and new files at the left, and beside them the diff of one, with the words that changed marked](docs/changes.png)
 
 <p align="center"><sub>The sessions in these are made up too.</sub></p>
+
+## From a request to a session
+
+Adjutant is a window for what people ask of you. It is off until you switch
+it on in the settings, and then opens with Cmd+U.
+
+![Adjutant's window: at the left a list of requests under the headings Needs you, Claude is working on it and Waiting for others; the chosen one, a mail about a wrong total, opens into the big window beside it, with the conversation, a ticket it may belong to, and a prompt for Claude Code ready to go into a session on a Mac called mini](docs/adjutant.png)
+
+<p align="center"><sub>The people, mail and tickets in this picture are made up.</sub></p>
+
+- **One line for each request**, with its mail, its ticket and its session
+  together.
+- **Nothing is sent by itself.** A prompt goes into Claude Code's box and
+  waits for you to press Return. Mail is only read, and a ticket changes only
+  when you press a button that says so.
+- **Standing orders** say how things should be handled: "when somebody asks
+  for a security questionnaire, open it in this conversation". If something
+  was not what you wanted, say so under the request, and it becomes an order.
+- **What goes where.** Your sign-ins stay in this Mac's Keychain, and your mail
+  and tickets on this Mac. What Claude is asked about them goes to Anthropic's
+  API, billed to your own key, up to a monthly limit that you set.
+
+Gmail needs a client of your own from Google, which takes a few minutes to make;
+the window lists the steps. [The guide has the rest](docs/guide.md#adjutant).
 
 ## Sessions on remote Macs
 

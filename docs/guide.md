@@ -1847,7 +1847,9 @@ are kept in this Mac's Keychain.
 - **ClickUp**, with a personal token (Settings, Apps, API Token). Tickets change only
   when you press a button that says so.
 - **Claude**, with an API key. Claude works out what's needed, which ticket a mail is
-  about, and the prompts. That's billed to the key, not to a Claude plan. The cost
+  about, and the prompts. For that, the text of the mail and tickets in question goes
+  to Anthropic's API, along with the names of your projects and conversations; what is
+  attached to a mail doesn't. That's billed to the key, not to a Claude plan. The cost
   this month is at the foot of the window. When it reaches the limit you set, Claude
   isn't used again until next month; the lists still work.
 
