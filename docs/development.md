@@ -139,6 +139,13 @@ the `CLAUDE_CODE_BRIDGE_SESSION_ID` variable Claude Code (2.1.199 and later)
 gives its hooks and status line while it is connected, and otherwise from
 the notices it writes into the conversation's transcript.
 
+A conversation put in the background from a session (`/fork`, `/bg`) is gone on
+with by another process, which Claude Code starts with the same `--settings`: it
+reports to the same session for as long as it runs. So a helper looks for whoever
+listens to it among the processes it comes from, and marks what it sends as from
+`outside` where that is none of them; and that is heard only once the session's own
+Claude Code has been silent for half a minute (`src/whose.rs`).
+
 How a session is signed in Claude Code does say, when asked: the helper
 runs `claude auth status` in its own environment (the session's), for the
 first status line of a session and every three minutes after that, and
@@ -2222,6 +2229,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/update.rs` | Finding, checking and installing newer versions of the app |
 | `packaging/`, `scripts/` | The app bundle: name and identifier, icon, Info.plist, entitlements; building, signing, notarizing and publishing it |
 | `src/hooks.rs` | Hook socket and per-session settings for local sessions |
+| `src/whose.rs` | Whether a report is from the Claude Code a session runs, or from a conversation put in the background from it |
 | `src/remote.rs`, `src/protocol.rs` | The reconnecting link to other machines and its wire format |
 | `src/remote/link.rs` | The one ssh connection to a machine that its sessions and errands share: making it, who goes over it, what becomes of it when it hangs or goes, and that nothing of it outlives the app |
 | `src/remote/retry.rs` | When a session without a connection tries again, and how much sooner word that the machine can be reached may make that |

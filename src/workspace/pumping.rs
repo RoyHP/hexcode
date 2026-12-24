@@ -82,6 +82,9 @@ fn ended_turn(was_busy: bool, tracker: &Tracker) -> bool {
 /// signed in to. Returns whether something worth remembering across
 /// restarts changed, and whether anything on screen did.
 fn take_event(slot: &mut Slot, usage: &mut Usage, event: &HookEvent, at: Instant) -> (bool, bool) {
+    if !slot.own.heeds(event.outside, at) {
+        return (false, false);
+    }
     let mut seen = false;
     if Instant::now().saturating_duration_since(at) >= REPLAYED_AFTER {
         slot.replayed = true;
@@ -512,6 +515,58 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::dictating::tests::workspace;
+
+    #[test]
+    fn a_conversation_put_in_the_background_does_not_speak_for_the_session_it_came_from() {
+        let Some(mut w) = workspace() else { return };
+        let cat = Launch::Command {
+            argv: vec!["/bin/cat".to_owned(), "-".to_owned()],
+            cwd: Some(std::env::temp_dir()),
+        };
+        let id = w.spawn(cat).unwrap();
+        w.activate(id);
+        let from = |outside: bool, rest: &str| {
+            let payload = format!(r#"{{"outside":{outside},{rest}}}"#);
+            HookEvent::from_payload(id, payload.as_bytes()).unwrap()
+        };
+        let own = r#""session_id":"own-1""#;
+        let other = r#""session_id":"other-2""#;
+        let line = r#""hook_event_name":"StatusLine","session_name""#;
+        w.apply_hook(&from(
+            false,
+            &format!(r#"{own},"hook_event_name":"UserPromptSubmit""#),
+        ));
+        w.apply_hook(&from(
+            false,
+            &format!(r#"{own},{line}:"mine","cache_left":3000"#),
+        ));
+        let said = |w: &Workspace| {
+            let slot = w.slot(id).unwrap();
+            let glow = slot.tracker.glow_expiry();
+            let status = (slot.tracker.status(), slot.status.name.clone());
+            (slot.claude_session.clone(), slot.resumable, status, glow)
+        };
+        let was = said(&w);
+        assert_eq!(was.0.as_deref(), Some("own-1"));
+        // It ends its turn, says what it is called and that it has no cache, and
+        // begins afresh: none of that is this session's, nor is it drawn again.
+        for rest in [
+            r#""hook_event_name":"Stop""#.to_owned(),
+            format!(r#"{line}:"theirs""#),
+            r#""hook_event_name":"SessionStart","source":"startup""#.to_owned(),
+        ] {
+            assert!(
+                !w.apply_hook(&from(true, &format!("{other},{rest}"))),
+                "{rest}"
+            );
+            assert_eq!(said(&w), was, "{rest}");
+        }
+        // With nothing heard from the session itself for long enough, it counts.
+        let later = Instant::now() + crate::whose::QUIET;
+        w.apply_hook_at(&from(true, &format!(r#"{other},{line}:"theirs""#)), later);
+        assert_eq!(said(&w).0.as_deref(), Some("other-2"));
+    }
 
     #[test]
     fn what_a_session_on_another_mac_copied_comes_here_while_it_is_news_and_wanted() {

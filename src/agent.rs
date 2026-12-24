@@ -367,7 +367,7 @@ fn send_to_daemon(socket: &str, event: &str) {
         return;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.write_all(event.as_bytes());
+    let _ = stream.write_all(crate::whose::told(&stream, event).as_bytes());
 }
 
 // ---- a session's pbcopy --------------------------------------------------
@@ -1567,6 +1567,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<Whose> {
     let hear_events = |hook_listener: UnixListener| {
         let hub = hub.clone();
         thread::spawn(move || {
+            let mut own = crate::whose::Own::new(Instant::now());
             for stream in hook_listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -1575,6 +1576,10 @@ fn run_session(id: &str, state: &Path) -> io::Result<Whose> {
                 };
                 // Dated on arrival, before anything that might make us wait.
                 let at = Instant::now();
+                let copied = protocol::is_clipboard_event(payload.as_bytes());
+                if !counts(&mut own, &payload, copied, at) {
+                    continue;
+                }
                 let Ok(mut s) = hub.shared.lock() else { return };
                 // A session no app started may be used for weeks through
                 // remote control alone, with no app ever connected: a
@@ -1584,7 +1589,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<Whose> {
                 }
                 s.hook_seq += 1;
                 let seq = s.hook_seq;
-                if protocol::is_clipboard_event(payload.as_bytes()) {
+                if copied {
                     s.copied = Some(SystemTime::now());
                 }
                 keep_event(&mut s.hooks, seq, at, payload);
@@ -1860,6 +1865,13 @@ impl<R: Read> Read for Within<R> {
         }
         self.from.read(into)
     }
+}
+
+/// Whether an event that came at `at` is this session's: a conversation put in the
+/// background from it reports here too (see `whose`). Word of a copy is
+/// anybody's.
+fn counts(own: &mut crate::whose::Own, event: &str, copied: bool, at: Instant) -> bool {
+    copied || own.heeds(crate::whose::is_outside(event), at)
 }
 
 /// Put an event in the backlog kept for an app that connects later.
@@ -2739,6 +2751,21 @@ mod tests {
             assert!(copy_and_tell(&none, Some(&socket), args, input, Stdio::null(), most).is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_conversation_in_the_background_reports_is_not_the_sessions_but_a_copy_is() {
+        use crate::whose::{Own, QUIET};
+        let start = Instant::now();
+        let mut own = Own::new(start);
+        let stop = r#"{"hook_event_name":"Stop"}"#;
+        let outside = r#"{"outside":true,"hook_event_name":"Stop"}"#;
+        assert!(counts(&mut own, stop, false, start));
+        assert!(!counts(&mut own, outside, false, start));
+        // (A copy says nothing of whether the session is still heard from.)
+        let copy = protocol::clipboard_event("copied").unwrap();
+        assert!(counts(&mut own, &copy, true, start + QUIET));
+        assert!(counts(&mut own, outside, false, start + QUIET));
     }
 
     #[test]

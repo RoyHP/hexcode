@@ -27,6 +27,7 @@ use crate::{
     protocol,
     pty::Waker,
     session::SessionId,
+    whose,
     window::{self, Word},
 };
 
@@ -38,6 +39,9 @@ const MAX_MESSAGE: u64 = 64 * 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HookEvent {
     pub session: SessionId,
+    /// It is from a Claude Code that has the session's settings and is not the one
+    /// the session runs (see `whose`).
+    pub outside: bool,
     /// The hook event name, e.g. `Stop`.
     pub name: String,
     pub notification_type: Option<String>,
@@ -254,6 +258,7 @@ impl HookEvent {
         let short = |name: &str| field(name).map(|text| protocol::clip_agent_id(&text));
         Some(Self {
             session,
+            outside: payload.get(whose::OUTSIDE).and_then(Value::as_bool) == Some(true),
             claude_session: field("session_id"),
             status,
             name,
@@ -377,7 +382,7 @@ pub fn run_helper(socket: &Path, session: &str) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let _ = stream.write_all(session.as_bytes());
     let _ = stream.write_all(b"\n");
-    let _ = stream.write_all(body.as_bytes());
+    let _ = stream.write_all(whose::told(&stream, &body).as_bytes());
 }
 
 /// Entry point for `hexcode statusline <socket> <session> [<passed>]`:
@@ -391,7 +396,7 @@ pub fn run_status_helper(socket: &Path, session: &str, passed: Option<&str>) {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
         let _ = stream.write_all(session.as_bytes());
         let _ = stream.write_all(b"\n");
-        let _ = stream.write_all(slim.as_bytes());
+        let _ = stream.write_all(whose::told(&stream, slim).as_bytes());
     });
 }
 
