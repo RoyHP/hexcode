@@ -1235,8 +1235,15 @@ fn an_attachment_is_fetched_when_it_is_asked_for_and_not_before() {
     rig.until("gone", |view| {
         view.requests.is_empty() && view.accounts.mail.is_empty()
     });
-    assert!(!path.exists());
-    assert_eq!(rig.keys.get(&keys::mail(ME)).unwrap(), None);
+    // (Both are done aside from the engine's thread, a moment after it is said.)
+    let began = std::time::Instant::now();
+    while path.exists() || rig.keys.get(&keys::mail(ME)).unwrap().is_some() {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "it is still there"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

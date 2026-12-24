@@ -12,6 +12,7 @@
 use super::*;
 use crate::{
     adjutant::{Conversation, Place, Project, window::MachineAt},
+    dirs,
     history::Worked,
 };
 
@@ -121,6 +122,43 @@ fn taken(name: Option<&str>, worked: Vec<Worked>, before: &[Project]) -> Vec<Pro
         .collect()
 }
 
+/// And the folders in those that are offered for new sessions (the settings'
+/// repository folders), where nothing was talked about yet.
+fn with_folders(mut worked: Vec<Worked>, roots: &[String]) -> Vec<Worked> {
+    for root in roots {
+        let path = dirs::expand_path(root);
+        for name in dirs::list_root(root) {
+            let dir = dirs::display_path(&path.join(name));
+            if !worked
+                .iter()
+                .any(|w| dirs::same_but_for_capitals(&w.dir, &dir))
+            {
+                worked.push(Worked {
+                    dir,
+                    ..Worked::default()
+                });
+            }
+        }
+    }
+    worked
+}
+
+/// And other places the user is known to work in, which no machine has told of.
+fn with_places(projects: &mut Vec<Project>, others: impl Iterator<Item = Place>) {
+    for place in others {
+        let is_it = |p: &Project| {
+            p.place.machine == place.machine
+                && dirs::same_but_for_capitals(&p.place.dir, &place.dir)
+        };
+        if !place.dir.is_empty() && !projects.iter().any(is_it) {
+            projects.push(Project {
+                place,
+                ..Project::default()
+            });
+        }
+    }
+}
+
 impl Workspace {
     /// Ask every machine what there is on it. `now`: also one that was asked a moment
     /// ago.
@@ -162,6 +200,7 @@ impl Workspace {
         macs.list
             .sort_by_key(|mac| wanted.iter().position(|machine| *machine == mac.machine));
         let ssh = self.options.ssh.clone();
+        let roots = self.options.config.repo_roots.clone();
         for mac in &mut macs.list {
             let lately = mac.asked.is_some_and(|at| at.elapsed() < BETWEEN);
             if mac.asking {
@@ -177,12 +216,14 @@ impl Workspace {
             mac.asked = Some(Instant::now());
             let (machine, since) = (mac.machine.clone(), mac.since);
             let (ssh, reply, waker) = (ssh.clone(), macs.replies.0.clone(), self.waker.clone());
+            let roots = roots.clone();
             thread::spawn(move || {
                 let said = match &machine {
                     None => {
                         let now = panels::now_seconds();
                         let open = crate::agent::open_here();
-                        Ok(Some((now, crate::history::worked(since, &open))))
+                        let worked = crate::history::worked(since, &open);
+                        Ok(Some((now, with_folders(worked, &roots))))
                     }
                     Some(machine) => {
                         remote::worked(&ssh, &machine.host, since).map_err(|e| format!("{e:#}"))
@@ -275,15 +316,28 @@ impl Workspace {
 
     /// Tell the window and the engine what is known.
     fn tell_macs(&mut self) {
+        let favorites = self.options.config.favorites.iter().map(|favorite| Place {
+            machine: favorite.machine.clone(),
+            dir: favorite.dir.clone(),
+        });
+        let open = self.slots.iter().map(|slot| {
+            let project = self.project_of(slot);
+            Place {
+                machine: project.machine.map(|machine| machine.name),
+                dir: project.dir,
+            }
+        });
+        let others: Vec<Place> = favorites.chain(open).collect();
         let Some(adjutant) = &mut self.adjutant else {
             return;
         };
         let macs = &mut adjutant.macs;
-        let projects: Vec<Project> = macs
+        let mut projects: Vec<Project> = macs
             .list
             .iter()
             .flat_map(|mac| mac.projects.iter().cloned())
             .collect();
+        with_places(&mut projects, others.into_iter());
         let machines = macs
             .list
             .iter()
@@ -417,6 +471,47 @@ mod tests {
         // The same folder on another machine is another place.
         let other = taken(Some("studio"), project(vec![talk("a", "")]), &first);
         assert!(other[0].conversations.is_empty());
+    }
+
+    #[test]
+    fn a_folder_nothing_was_talked_about_in_can_be_chosen_too() {
+        let root = std::env::temp_dir().join(format!("hexcode-macs-{}", std::process::id()));
+        for name in ["storefront", "billing-api", ".hidden"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let shop = dirs::display_path(&root.join("Storefront"));
+        let known = vec![Worked {
+            dir: shop,
+            modified: 9,
+            ..Worked::default()
+        }];
+        let worked = with_folders(known, &[root.to_string_lossy().into_owned()]);
+        std::fs::remove_dir_all(&root).unwrap();
+        // The one that is known already, if by other capitals, is not there twice.
+        let names: Vec<&str> = worked
+            .iter()
+            .filter_map(|w| w.dir.rsplit('/').next())
+            .collect();
+        assert_eq!(names, ["Storefront", "billing-api"]);
+
+        let place = |machine: Option<&str>, dir: &str| Place {
+            machine: machine.map(str::to_owned),
+            dir: dir.to_owned(),
+        };
+        let mut projects = taken(None, worked[1..].to_vec(), &[]);
+        projects[0].place = place(None, "~/shop");
+        let others = [
+            place(None, "~/Shop"),
+            place(Some("mini"), "~/shop"),
+            place(Some("mini"), "~/shop"),
+            place(None, ""),
+        ];
+        with_places(&mut projects, others.into_iter());
+        let places: Vec<&Place> = projects.iter().map(|p| &p.place).collect();
+        assert_eq!(
+            places,
+            [&place(None, "~/shop"), &place(Some("mini"), "~/shop")]
+        );
     }
 
     #[test]
