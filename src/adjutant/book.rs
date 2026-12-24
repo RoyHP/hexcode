@@ -1112,10 +1112,17 @@ impl Book {
             let last = its.comments.last();
             facts.waits |= its.own && last.is_some_and(|last| last.own && last.text.contains('?'));
         }
+        // (A session that was closed once it was done has left something to deal with.)
+        let state = |session: &Linked| match session.state {
+            SessionState::Closed if !entry.said.is_empty() && !session.moved_on => {
+                SessionState::Done
+            }
+            state => state,
+        };
         Facts {
             dismissed: entry.dismissed,
             raised: entry.raised,
-            session: entry.session.as_ref().map(|session| session.state),
+            session: entry.session.as_ref().map(state),
             settled: entry.settled,
             mail,
             ticket,

@@ -761,6 +761,25 @@ fn a_session_moves_its_request_and_tells_when_it_is_done() {
 }
 
 #[test]
+fn a_session_that_is_closed_once_it_is_done_leaves_its_request_with_the_user() {
+    let mut book = book();
+    book.thread_found(ME, letters("a", &["For your information"], 5), false);
+    judge(&mut book, "a", Stands::Neither);
+    let id = book.view(moment(true), &HashMap::new())[0].id;
+    let section = |book: &Book| book.view(moment(true), &HashMap::new())[0].section;
+    // One that is closed before it said anything has left nothing.
+    book.session(id, linked("c1", SessionState::Working), None);
+    book.session(id, linked("c1", SessionState::Closed), None);
+    assert_eq!(section(&book), Section::Nothing);
+    book.session(id, linked("c1", SessionState::Working), None);
+    book.session(id, linked("c1", SessionState::Done), Some("Fixed.".into()));
+    book.session(id, linked("c1", SessionState::Closed), None);
+    assert_eq!(section(&book), Section::NeedsYou);
+    book.dismiss(id);
+    assert_eq!(section(&book), Section::Nothing);
+}
+
+#[test]
 fn of_several_requests_one_session_was_given_each_is_only_told_of_itself() {
     let mut book = book();
     for id in ["a", "b"] {
