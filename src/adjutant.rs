@@ -1,0 +1,181 @@
+//! Adjutant: mail and tickets in a window of their own, and from there into a
+//! session.
+//!
+//! What somebody asks for by mail and what stands in the ticket system are often the
+//! same thing, and end up as work for Claude Code. Adjutant keeps the three together:
+//! one line for each request, with its mail, its ticket and its session, and a prompt
+//! that is ready to be read, changed and sent.
+//!
+//! It is off until it is switched on. Then there is nothing of it: no thread, no
+//! request to anybody, no file read or written.
+//!
+//! Two halves, which say to each other only what is in [`model`]: the engine, which
+//! talks to Gmail, ClickUp and Claude on a thread of its own and keeps what it
+//! learns; and the window (`workspace::adjutant`), which draws a [`View`] and sends
+//! [`Command`]s. What is read in mail and tickets was written by strangers: it is
+//! shown and asked about, never obeyed, and nothing that comes of it is sent or run
+//! without the user.
+#![allow(dead_code)] // Until both halves are here.
+
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    mpsc::{Receiver, Sender, channel},
+};
+
+pub mod model;
+
+pub use model::*;
+
+/// The window's end of the engine.
+pub struct Adjutant {
+    view: Arc<Mutex<Arc<View>>>,
+    commands: Sender<Command>,
+    events: Receiver<Event>,
+}
+
+/// The engine's end.
+pub struct Desk {
+    view: Arc<Mutex<Arc<View>>>,
+    pub commands: Receiver<Command>,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Both ends. `wake` has the app look at what there is.
+pub fn pair(wake: Arc<dyn Fn() + Send + Sync>) -> (Adjutant, Desk) {
+    let view = Arc::new(Mutex::new(Arc::new(View::default())));
+    let (commands, taken) = channel();
+    let (events, said) = channel();
+    let window = Adjutant {
+        view: view.clone(),
+        commands,
+        events: said,
+    };
+    let desk = Desk {
+        view,
+        commands: taken,
+        events,
+        wake,
+    };
+    (window, desk)
+}
+
+impl Adjutant {
+    pub fn view(&self) -> Arc<View> {
+        let view = self.view.lock().unwrap_or_else(PoisonError::into_inner);
+        view.clone()
+    }
+
+    /// (An engine that has ended takes no more, and has said why in its last view.)
+    pub fn tell(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    pub fn heard(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+}
+
+impl Desk {
+    pub fn show(&self, view: View) {
+        *self.view.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
+        (self.wake)();
+    }
+
+    pub fn say(&self, event: Event) {
+        let _ = self.events.send(event);
+        (self.wake)();
+    }
+}
+
+/// Text from outside as it may be shown and typed: line breaks are the only control
+/// characters, nothing in it is invisible or turns the direction of what follows,
+/// and there are at most `most` characters.
+pub fn plain(text: &str, most: usize) -> String {
+    let mut out = String::new();
+    let mut before = None;
+    let kept = text.chars().filter_map(|c| {
+        let now = match c {
+            // (A line break of two characters is one.)
+            '\n' if before == Some('\r') => None,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some('\n'),
+            '\t' => Some(' '),
+            c if c.is_control() || is_unseen(c) => None,
+            c => Some(c),
+        };
+        before = Some(c);
+        now
+    });
+    out.extend(kept.take(most));
+    out
+}
+
+/// Characters that show nothing themselves, and can hide something from a reader
+/// that a model or a program would still read. (Not those that join an emoji.)
+fn is_unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_from_outside_has_line_breaks_and_no_other_control_characters() {
+        assert_eq!(plain("a\r\nb\rc\nd\u{2028}e", 99), "a\nb\nc\nd\ne");
+        assert_eq!(plain("one\ttwo", 99), "one two");
+        // The end of a bracketed paste, a colour, a bell, and one written in one
+        // character: what is left is harmless.
+        assert_eq!(plain("x\u{1b}[201~\ry\u{7}\u{9b}201~", 99), "x[201~\ny201~");
+        assert_eq!(plain("a\u{202e}b\u{e0041}c\u{200b}d\u{feff}", 99), "abcd");
+        // A family is one emoji still.
+        let family = "\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(plain(family, 99), family);
+        assert_eq!(plain("\u{0}\u{0}abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn a_secret_is_not_said_by_printing_what_it_is_in() {
+        let command = Command::ConnectClaude(Secret::new("open sesame"));
+        assert!(!format!("{command:?}").contains("sesame"));
+    }
+
+    #[test]
+    fn what_one_end_says_the_other_hears() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let woken = Arc::new(AtomicUsize::new(0));
+        let count = woken.clone();
+        let (window, desk) = pair(Arc::new(move || {
+            count.fetch_add(1, Relaxed);
+        }));
+        window.tell(Command::CheckNow);
+        assert!(matches!(desk.commands.try_recv(), Ok(Command::CheckNow)));
+        desk.show(View {
+            unassigned: true,
+            ..View::default()
+        });
+        desk.say(Event::Did(Ok("linked".into())));
+        assert!(window.view().unassigned && window.heard().is_some());
+        assert!(window.heard().is_none() && woken.load(Relaxed) == 2);
+    }
+
+    #[test]
+    fn the_sections_are_in_their_order_and_the_last_three_are_folded() {
+        assert!(Section::ALL.is_sorted());
+        let folded = Section::ALL.map(Section::folded);
+        assert_eq!(folded, [false, false, false, true, true, true]);
+    }
+}

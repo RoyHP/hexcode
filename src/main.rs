@@ -1,5 +1,6 @@
 //! hexcode: a stage for many Claude Code sessions.
 
+mod adjutant;
 mod agent;
 mod app;
 mod billing;
