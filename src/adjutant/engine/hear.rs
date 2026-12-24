@@ -430,8 +430,9 @@ impl Engine {
             Subject::Mail(id) => self.book.letters(id).map(|letters| letters.people.clone()),
             Subject::Ticket(_) => None,
         };
+        let now = self.now();
         let sorted = text.and_then(|text| {
-            asking::sorted(&text, &people.unwrap_or_default(), choices).ok_or(Ended::Shapeless)
+            asking::sorted(&text, &people.unwrap_or_default(), choices, now).ok_or(Ended::Shapeless)
         });
         match sorted {
             Ok(mut sorted) => {

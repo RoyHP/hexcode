@@ -96,6 +96,24 @@ pub fn day_named(text: &str) -> Option<SystemTime> {
     from_millis(u64::try_from(secs).ok()?.checked_mul(1000)?)
 }
 
+/// The day that was meant where a model named one: said in December, "January 8" is one
+/// to come, whatever year it was written down with. (One that is long past, and would be
+/// far off a year later, is left as it is: something was due then.)
+pub fn day_meant(text: &str, now: SystemTime) -> Option<SystemTime> {
+    const LONG_PAST: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+    const SOON: Duration = Duration::from_secs(183 * 24 * 60 * 60);
+    let named = day_named(text)?;
+    if since(named, now) < LONG_PAST {
+        return Some(named);
+    }
+    let (year, month, day) = day(named)?;
+    let next = day_named(&format!("{}-{month}-{day}", year + 1));
+    Some(match next {
+        Some(next) if next > now && next < now + SOON => next,
+        _ => named,
+    })
+}
+
 /// A server's clock: `Wed, 23 Dec 2026 21:22:52 GMT`.
 pub fn http_date(text: &str) -> Option<SystemTime> {
     const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
@@ -124,6 +142,20 @@ pub fn http_date(text: &str) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_named_without_its_year_is_the_one_to_come() {
+        let now = day_named("2026-12-23").unwrap();
+        let meant = |text: &str| day_meant(text, now).map(|day| day_in_words(day)[5..].to_owned());
+        let on = |text: &str| Some(day_in_words(day_named(text).unwrap())[5..].to_owned());
+        assert_eq!(meant("2026-01-08"), on("2027-01-08"));
+        // As it was said: a day to come, one just past, one that has long been due.
+        for as_said in ["2027-01-08", "2026-12-25", "2026-12-01", "2026-09-01"] {
+            assert_eq!(meant(as_said), on(as_said), "{as_said}");
+        }
+        assert_eq!(meant("2025-01-08"), on("2025-01-08"));
+        assert_eq!(meant("soon"), None);
+    }
 
     #[test]
     fn a_servers_clock_is_read() {
