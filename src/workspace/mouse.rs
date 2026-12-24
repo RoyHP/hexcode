@@ -629,6 +629,7 @@ impl Workspace {
             Hover::Tag(SETTINGS_TAG) => self.open_settings(),
             Hover::Tag(OPTIONS_TAG) => self.open_session_options(),
             Hover::Tag(CHANGES_TAG) => self.open_changes(),
+            Hover::Tag(ADJUTANT_TAG) => self.show_adjutant(),
             Hover::Tag(DICTATE_TAG) => {
                 self.dictation_pressed(crate::popout::Win::Main);
             }

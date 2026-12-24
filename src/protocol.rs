@@ -59,6 +59,12 @@ pub const HOOK_FIELDS: &[&str] = &[
     "session_id",
 ];
 
+/// The field of a `Stop` hook with the last that was said in the turn, and how much
+/// of it is passed on, in characters: only of a session that this is wanted of (see
+/// [`Frame::Last`]).
+pub const LAST_SAID: &str = "last_assistant_message";
+pub const LAST_SAID_MAX: usize = 4_000;
+
 /// The longest id of a subagent that is kept, in characters, and the most
 /// running subagents taken from one list of background tasks. What a hook
 /// says is cut to these wherever it is read: a session on another machine
@@ -169,6 +175,11 @@ pub enum Frame {
     /// for the session's daemon; one from before it was said passes it on
     /// to the daemon, which skips it.
     Go(Go),
+    /// Whether the last that is said in each turn is wanted with word that the turn
+    /// has ended (app to agent): said once connected, where it is, and again when that
+    /// changes. A daemon from before it was said skips it, and nothing of the kind is
+    /// ever sent.
+    Last(bool),
     /// A kind of frame this build does not know: one from a newer build of
     /// the other side. It is skipped, so that a session started under one
     /// version can still be joined by another.
@@ -428,6 +439,7 @@ impl Frame {
                 (b'X', json(json!({ "code": code, "seen_out": seen_out })))
             }
             Frame::Kill => (b'K', Vec::new()),
+            Frame::Last(wanted) => (b'L', vec![u8::from(*wanted)]),
             Frame::Ask => (b'Q', Vec::new()),
             Frame::About(said) => (b'A', said.clone().into_bytes()),
             Frame::Can(can) => (
@@ -573,6 +585,7 @@ impl Frame {
                 }
             }
             b'K' => Frame::Kill,
+            b'L' => Frame::Last(payload.first() == Some(&1)),
             b'Q' => Frame::Ask,
             b'A' => Frame::About(String::from_utf8_lossy(&payload).into_owned()),
             b'C' => {
@@ -1987,6 +2000,12 @@ pub fn sh_quote(s: &str) -> String {
 /// Reduce a hook's JSON payload to the fields in [`HOOK_FIELDS`]. Returns
 /// `None` if the payload is not a JSON object.
 pub fn slim_hook_payload(payload: &[u8]) -> Option<String> {
+    slim_hook(payload, false)
+}
+
+/// The same; `last`: with the last that was said in a turn that has ended, as much of
+/// it as is passed on.
+pub fn slim_hook(payload: &[u8], last: bool) -> Option<String> {
     let Ok(Value::Object(full)) = serde_json::from_slice::<Value>(payload) else {
         return None;
     };
@@ -2005,7 +2024,28 @@ pub fn slim_hook_payload(payload: &[u8]) -> Option<String> {
             .collect();
         slim.insert(BACKGROUND_TASKS.into(), Value::Array(tasks));
     }
+    let ended = full.get("hook_event_name").and_then(Value::as_str) == Some("Stop");
+    if last
+        && ended
+        && let Some(said) = full.get(LAST_SAID).and_then(Value::as_str)
+    {
+        slim.insert(LAST_SAID.into(), Value::String(clip_said(said)));
+    }
     Some(Value::Object(slim).to_string())
+}
+
+/// The end of what was said, where it is longer than is passed on: what it came to is
+/// said last.
+pub fn clip_said(said: &str) -> String {
+    let said = said.trim();
+    let count = said.chars().count();
+    match count.checked_sub(LAST_SAID_MAX) {
+        None | Some(0) => said.to_owned(),
+        Some(over) => {
+            let end: String = said.chars().skip(over + 1).collect();
+            format!("…{end}")
+        }
+    }
 }
 
 /// Whether text is something a session may put on the clipboard: there is
@@ -2980,6 +3020,33 @@ mod tests {
         assert_eq!(Frame::read(&mut reader).unwrap(), Some(Frame::Kill));
 
         assert!(!skip_preamble(&mut b"just a greeting, no agent\n".as_slice()).unwrap());
+    }
+
+    #[test]
+    fn the_last_words_of_a_turn_are_sent_only_where_they_are_wanted() {
+        let stop = br#"{"hook_event_name":"Stop","last_assistant_message":"It was the rounding."}"#;
+        assert!(!slim_hook_payload(stop).unwrap().contains("rounding"));
+        assert!(!slim_hook(stop, false).unwrap().contains("rounding"));
+        assert!(
+            slim_hook(stop, true)
+                .unwrap()
+                .contains("It was the rounding.")
+        );
+        // Nor of anything but the end of a turn, wanted or not.
+        let other = br#"{"hook_event_name":"SubagentStop","last_assistant_message":"rounding"}"#;
+        assert!(!slim_hook(other, true).unwrap().contains("rounding"));
+        assert_eq!(clip_said("  short \n"), "short");
+        assert_eq!(clip_said(&"a".repeat(LAST_SAID_MAX)).len(), LAST_SAID_MAX);
+        let long = clip_said(&format!("{}\u{1f600}end", "a".repeat(LAST_SAID_MAX)));
+        assert_eq!(long.chars().count(), LAST_SAID_MAX);
+        assert!(long.starts_with('\u{2026}') && long.ends_with("\u{1f600}end"));
+        // A daemon from before it was asked for skips the asking.
+        for wanted in [true, false] {
+            round_trip(Frame::Last(wanted));
+            let mut wire = Vec::new();
+            Frame::Last(wanted).write(&mut wire).unwrap();
+            assert!(!b"HWOIREXKQA!".contains(&wire[0]) && wire.len() < 64);
+        }
     }
 
     #[test]

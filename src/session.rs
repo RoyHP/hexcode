@@ -644,6 +644,33 @@ fn shown_in(rows: &[String]) -> Shown {
     if list { Shown::Choices } else { Shown::Prompt }
 }
 
+/// The box that a prompt is typed in, in rows of a screen that show one (see
+/// `shown_in`): what is in it, a line to a row. It has a line across right over the
+/// pointer and another under it, and none is found where either is missing: what else
+/// may have a pointer (a shell's prompt, a list with no numbers) takes what is typed
+/// for something else.
+fn box_in(rows: &[String]) -> Option<String> {
+    let edge = |c: char| c.is_whitespace() || c == '\u{2502}';
+    let plain: Vec<&str> = rows.iter().map(|row| row.trim_matches(edge)).collect();
+    let line_across = |row: &&str| row.starts_with(['\u{2500}', '\u{256d}', '\u{2570}']);
+    let pointer = |row: &&str| row.starts_with(['\u{276f}', '>']);
+    // (The last that is so: something else may be ruled off under it. And the pointer
+    // is the box's own: what is typed in it may have others in it.)
+    let lines: Vec<usize> = (0..plain.len())
+        .filter(|at| line_across(&plain[*at]))
+        .collect();
+    let (over, under) = lines
+        .windows(2)
+        .rev()
+        .map(|pair| (pair[0], pair[1]))
+        .find(|(over, under)| over + 1 < *under && pointer(&plain[over + 1]))?;
+    let first = plain[over + 1];
+    let first = first.trim_start_matches(['\u{276f}', '>']).trim();
+    let rest = plain[over + 2..under].iter().copied();
+    let rows: Vec<&str> = std::iter::once(first).chain(rest).collect();
+    Some(rows.join("\n").trim().to_owned())
+}
+
 /// Whether what is typed after this key would be run together with what
 /// it typed. A key that types nothing (an arrow, a shortcut, Backspace)
 /// has nothing it could be run together with: where the cursor is then,
@@ -1100,6 +1127,24 @@ impl Session {
     /// The cell the system's windows for typing go by: see `ime_cell`.
     pub fn ime_cell(&self) -> Option<(u16, u16)> {
         self.ime_cell
+    }
+
+    /// Whether the last that is said in each turn is wanted, of a session on another
+    /// machine. (One on this Mac is asked by its hooks: see `HookServer::want_last`.)
+    pub fn want_last(&self, wanted: bool) {
+        if let Backend::Remote(link) = &self.backend {
+            link.want_last(wanted);
+        }
+    }
+
+    /// Where a prompt is typed in Claude Code, if that is what the end of the screen
+    /// shows: what is in it already. (In an empty one there may be a suggestion, which
+    /// looks the same from here.)
+    pub fn prompt_box(&self) -> Option<String> {
+        if self.shown() != Shown::Prompt {
+            return None;
+        }
+        box_in(&self.end_rows())
     }
 
     /// Kitty keyboard flags the running program has enabled (0 = legacy).
@@ -2104,10 +2149,19 @@ impl Session {
         if self.mode(Mode::SYNC_OUTPUT) {
             return Shown::Drawing;
         }
-        let (end, shown) = (bar.total as usize, bar.len as usize);
+        shown_in(&self.rows_at_end(bar.total as usize, bar.len as usize))
+    }
+
+    fn end_rows(&self) -> Vec<String> {
+        let bar = self.term.scrollbar();
+        bar.map_or(Vec::new(), |bar| {
+            self.rows_at_end(bar.total as usize, bar.len as usize)
+        })
+    }
+
+    fn rows_at_end(&self, end: usize, shown: usize) -> Vec<String> {
         let rows = (end.saturating_sub(shown)..end).filter_map(|row| self.kept_row_text(row));
-        let rows: Vec<String> = rows.map(|row| row.cells.iter().collect()).collect();
-        shown_in(&rows)
+        rows.map(|row| row.cells.iter().collect()).collect()
     }
 
     /// The cell some text begins at, where it is written on screen: its
@@ -3096,6 +3150,39 @@ mod tests {
             (Key::NumpadEnter, None),
         ] {
             assert!(!key_types_up_to(&key(blank, text)));
+        }
+    }
+
+    #[test]
+    fn a_prompt_is_typed_only_into_a_box_with_lines_over_and_under_it() {
+        let of = |rows: &str| {
+            let rows: Vec<String> = rows.split('|').map(str::to_owned).collect();
+            box_in(&rows).map(|text| !text.is_empty())
+        };
+        const LINE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+        let boxed = |text: &str| format!("Hello|{LINE}|\u{276f} {text}|{LINE}|  ? for shortcuts");
+        assert_eq!(of(&boxed("")), Some(false));
+        assert_eq!(of(&boxed("fix it")), Some(true));
+        assert_eq!(of(&boxed("|  second line")), Some(true));
+        assert_eq!(of(&boxed("a|  > quoted|  b")), Some(true));
+        let rows: Vec<String> = boxed("a|  b").split('|').map(str::to_owned).collect();
+        assert_eq!(box_in(&rows).as_deref(), Some("a\nb"));
+        // As it was drawn before, with sides.
+        let sides = "\u{256d}\u{2500}\u{2500}\u{256e}|\u{2502} >    \u{2502}|\u{2570}\u{2500}\u{2500}\u{256f}";
+        assert_eq!(of(sides), Some(false));
+        // Another line under it, as a panel there has.
+        assert_eq!(of(&format!("{}|{LINE}|  usage", boxed("x"))), Some(true));
+        for not in [
+            String::new(),
+            "\u{276f} ".to_owned(),
+            format!("{LINE}|\u{276f} "),
+            format!("\u{276f} |{LINE}"),
+            format!("{LINE}|Choose a theme|\u{276f} Dark|  Light"),
+            format!("{LINE}|Choose a theme|\u{276f} Dark|  Light|{LINE}"),
+            format!("{LINE}|{LINE}"),
+            format!("{LINE}|  \u{2026} thinking|{LINE}"),
+        ] {
+            assert_eq!(of(&not), None, "{not}");
         }
     }
 

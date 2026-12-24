@@ -478,11 +478,24 @@ pub fn described_most(project: &str, most: usize) -> Vec<Described> {
 }
 
 fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
+    described_since(folders, project, most, 0, None).0
+}
+
+/// The same, but of those not written to since `since` only which they are and when
+/// that was: no such transcript is opened, and whoever asks knows them from before.
+fn described_since(
+    folders: &Path,
+    project: &str,
+    most: usize,
+    since: u64,
+    only: Option<&str>,
+) -> (Vec<Described>, Vec<(String, u64)>) {
+    let nothing = || (Vec::new(), Vec::new());
     // (Where Claude Code finds itself when it is started there, which is
     // what it keeps the conversations under.)
     let project = dirs::really(&expand_path(project));
     let Some(project) = project.to_str() else {
-        return Vec::new();
+        return nothing();
     };
     let own = folder_name(project);
     let worktrees = folder_name(&format!("{project}{WORKTREES}"));
@@ -495,7 +508,7 @@ fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
                 && dirs::really(Path::new(dir)) == Path::new(project))
     };
     let Ok(entries) = fs::read_dir(folders) else {
-        return Vec::new();
+        return nothing();
     };
     // Everything that could be listed, newest first, before any is opened:
     // only as many as will be shown are read.
@@ -512,15 +525,21 @@ fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
         files.extend(
             transcripts(&entry.path())
                 .into_iter()
+                .filter(|(id, ..)| only.is_none_or(|only| only == id))
                 .map(|(id, path, at)| (id, path, at, folder.clone(), in_worktree)),
         );
     }
     files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut list = Vec::new();
+    let mut before = Vec::new();
     for (id, path, modified, folder, in_worktree) in files {
-        if list.len() >= most {
+        if list.len() + before.len() >= most {
             break;
+        }
+        if modified < since {
+            before.push((id, modified));
+            continue;
         }
         let Some(found) = scan(&path) else { continue };
         // A worktree's conversation resumes in the worktree, if that is
@@ -570,7 +589,338 @@ fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
             last,
         });
     }
-    list
+    (list, before)
+}
+
+// ---- all that was worked on --------------------------------------------------
+
+/// A project with what was talked about in it lately, as one machine tells another
+/// (or this one itself) for somebody to choose from: see `workspace::adjutant`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worked {
+    pub dir: String,
+    pub modified: u64,
+    /// Where git has it from, by no more than says which it is.
+    pub origin: Option<String>,
+    /// The most recent first.
+    pub talks: Vec<Talked>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Talked {
+    pub id: String,
+    /// What it is called; empty for one that was not written to since the last time
+    /// it was asked about, and is as it was told then.
+    pub title: String,
+    pub summary: String,
+    pub modified: u64,
+    /// Where to resume it, if that is not the project itself.
+    pub dir: Option<String>,
+    /// Some Claude Code on its machine has it open now.
+    pub open: bool,
+}
+
+/// How much of all that is told: so many projects, and of each so many
+/// conversations.
+pub const WORKED: (usize, usize) = (40, 100);
+
+/// The projects of this machine that were worked in last, with what was talked about
+/// in each. `since`: transcripts not written to since then are not opened. `open` are
+/// the conversations known to be open, besides those that Claude Code notes itself.
+pub fn worked(since: u64, open: &[String]) -> Vec<Worked> {
+    let Some((_, folders)) = dirs::claude_paths() else {
+        return Vec::new();
+    };
+    worked_in(&folders, projects(), since, open)
+}
+
+fn worked_in(folders: &Path, projects: Vec<Project>, since: u64, open: &[String]) -> Vec<Worked> {
+    let mut running = running_in(folders);
+    running.extend_from_slice(open);
+    projects
+        .into_iter()
+        .take(WORKED.0)
+        .map(|project| {
+            let (told, before) = described_since(folders, &project.dir, WORKED.1, since, None);
+            let is_open = |id: &str| running.iter().any(|open| open == id);
+            let told = told.into_iter().map(|d| Talked {
+                open: is_open(&d.conversation.id),
+                dir: (d.conversation.dir != project.dir).then_some(d.conversation.dir),
+                // (Whatever else it can be known by: its title, where it has a name,
+                // and what was asked in it.)
+                summary: [d.summary, d.first, d.last]
+                    .into_iter()
+                    .flatten()
+                    .filter(|said| *said != d.conversation.title)
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                id: d.conversation.id,
+                title: d.conversation.title,
+                modified: d.conversation.modified,
+            });
+            let before = before.into_iter().map(|(id, modified)| Talked {
+                open: is_open(&id),
+                id,
+                modified,
+                ..Talked::default()
+            });
+            let mut talks: Vec<Talked> = told.chain(before).collect();
+            talks.sort_by_key(|talk| std::cmp::Reverse(talk.modified));
+            Worked {
+                origin: origin_of(&expand_path(&project.dir)),
+                dir: project.dir,
+                modified: project.modified,
+                talks,
+            }
+        })
+        .collect()
+}
+
+/// One conversation of a project, however long ago it was: what is told of it, and
+/// none if it is not there.
+pub fn talked(project: &str, id: &str, open: &[String]) -> Option<Talked> {
+    let (_, folders) = dirs::claude_paths()?;
+    talked_in(&folders, project, id, open)
+}
+
+fn talked_in(folders: &Path, project: &str, id: &str, open: &[String]) -> Option<Talked> {
+    let (list, _) = described_since(folders, project, 1, 0, Some(id));
+    let found = list.into_iter().next()?;
+    let mut running = running_in(folders);
+    running.extend_from_slice(open);
+    Some(Talked {
+        open: running.iter().any(|open| open == id),
+        id: found.conversation.id,
+        title: found.conversation.title,
+        summary: String::new(),
+        modified: found.conversation.modified,
+        dir: Some(found.conversation.dir),
+    })
+}
+
+/// The conversations that some Claude Code on this machine has open, by the notes it
+/// keeps of itself: a small file for each that runs, in `sessions` beside the
+/// transcripts, which goes when it ends. What is in one is not written down
+/// anywhere, so it is read for no more than an id and the number of a process, and
+/// one that says neither says nothing.
+fn running_in(folders: &Path) -> Vec<String> {
+    const FILES: usize = 500;
+    const LONG: u64 = 64 << 10;
+    let Some(dir) = folders.parent().map(|dir| dir.join("sessions")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut open = Vec::new();
+    for entry in entries.flatten().take(FILES) {
+        let path = entry.path();
+        if path.extension().is_none_or(|ending| ending != "json")
+            || entry.metadata().map_or(true, |meta| meta.len() > LONG)
+        {
+            continue;
+        }
+        let Some(note) = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            continue;
+        };
+        let id = ["sessionId", "session_id"]
+            .into_iter()
+            .find_map(|name| note.get(name).and_then(Value::as_str))
+            .filter(|id| valid_id(id));
+        let named = path
+            .file_stem()
+            .and_then(|stem| stem.to_str()?.parse().ok());
+        let pid = note.get("pid").and_then(Value::as_i64).or(named);
+        let Some(id) = id else { continue };
+        // (One that ended without clearing up after itself is not open: there is no such
+        // process, or another one that has its number by now, and began after this was
+        // written.)
+        let written = entry.metadata().and_then(|meta| meta.modified()).ok();
+        let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        let runs = pid.is_none_or(|pid| {
+            let began = libc::pid_t::try_from(pid)
+                .ok()
+                .and_then(crate::whose::began);
+            began.is_some_and(|began| written.is_none_or(|at| began <= at.as_secs() + 2))
+        });
+        if runs {
+            open.push(id.to_owned());
+        }
+    }
+    open
+}
+
+/// Where git has a folder from, as `host/path`: the same however it is written, and
+/// with no name or password that may be in it. Read from the folder's own settings;
+/// git is not run.
+fn origin_of(dir: &Path) -> Option<String> {
+    let git = dir.join(".git");
+    let git = if git.is_dir() {
+        git
+    } else {
+        // (A worktree says where its own is, and that where all of it is.)
+        let said = fs::read_to_string(&git).ok()?;
+        let own = dir.join(said.lines().next()?.strip_prefix("gitdir:")?.trim());
+        let common = fs::read_to_string(own.join("commondir")).ok()?;
+        own.join(common.trim())
+    };
+    let file = fs::File::open(git.join("config")).ok()?;
+    let mut settings = String::new();
+    file.take(256 << 10).read_to_string(&mut settings).ok()?;
+    let mut in_origin = false;
+    for line in settings.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+        } else if in_origin
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim() == "url"
+        {
+            return plain_origin(value.trim());
+        }
+    }
+    None
+}
+
+/// `git@host:team/app.git` and `https://name:key@host/team/app` as `host/team/app`.
+fn plain_origin(url: &str) -> Option<String> {
+    let url = url.trim_matches('"');
+    let (rest, address) = match url.split_once("://") {
+        Some((_, rest)) => (rest, true),
+        None => (url, false),
+    };
+    let first = rest.find('/').unwrap_or(rest.len());
+    let rest = match rest[..first].rfind('@') {
+        Some(at) => &rest[at + 1..],
+        None => rest,
+    };
+    let (host, path) = if address {
+        rest.split_once('/')?
+    } else {
+        // (A folder on this machine says nothing on another.)
+        rest.split_once(':')?
+    };
+    let host = host.split(':').next()?.to_ascii_lowercase();
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let odd = |c: char| c.is_control() || c.is_whitespace();
+    let whole = format!("{host}/{path}");
+    (!host.is_empty() && !path.is_empty() && whole.len() <= 200 && !whole.contains(odd))
+        .then_some(whole)
+}
+
+/// All of it as one line of text, with the time by this machine's clock.
+pub fn worked_to_json(now: u64, list: &[Worked]) -> String {
+    let talk = |t: &Talked| {
+        let mut said = json!({ "id": t.id, "modified": t.modified });
+        for (name, text) in [("title", &t.title), ("summary", &t.summary)] {
+            if !text.is_empty() {
+                said[name] = json!(text);
+            }
+        }
+        if let Some(dir) = &t.dir {
+            said["dir"] = json!(dir);
+        }
+        if t.open {
+            said["open"] = json!(true);
+        }
+        said
+    };
+    let list: Vec<Value> = list
+        .iter()
+        .map(|p| {
+            json!({
+                "dir": p.dir,
+                "modified": p.modified,
+                "origin": p.origin,
+                "talks": p.talks.iter().map(talk).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({ "now": now, "worked": list }).to_string()
+}
+
+fn talked_from(v: &Value) -> Option<Talked> {
+    let text = |name: &str| v.get(name).and_then(Value::as_str);
+    Some(Talked {
+        id: text("id").filter(|id| valid_id(id))?.to_owned(),
+        title: text("title").and_then(one_line).unwrap_or_default(),
+        summary: text("summary").and_then(one_line).unwrap_or_default(),
+        modified: v.get("modified")?.as_u64()?,
+        dir: text("dir").map(str::to_owned),
+        open: v.get("open").and_then(Value::as_bool) == Some(true),
+    })
+}
+
+/// Read what a machine said of all it was worked on. Nothing in it is trusted: what
+/// could not be so is left out, and there is no more of it than was asked for.
+pub fn worked_from_json(text: &[u8]) -> Option<(u64, Vec<Worked>)> {
+    let v: Value = serde_json::from_slice(text).ok()?;
+    let list = v.get("worked")?.as_array()?.iter().take(WORKED.0);
+    let list = list.filter_map(|p| {
+        let origin = p.get("origin").and_then(Value::as_str).and_then(one_line);
+        Some(Worked {
+            dir: p
+                .get("dir")
+                .and_then(Value::as_str)
+                .filter(|dir| dir.len() <= 1024 && !dir.contains(char::is_control))?
+                .to_owned(),
+            modified: p.get("modified")?.as_u64()?,
+            origin,
+            talks: (p.get("talks")?.as_array()?.iter())
+                .take(WORKED.1)
+                .filter_map(talked_from)
+                .collect(),
+        })
+    });
+    Some((v.get("now")?.as_u64()?, list.collect()))
+}
+
+/// What a machine says when it is asked about one conversation before it is opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LookedUp {
+    /// The folder is there.
+    pub dir: bool,
+    /// The conversation, if it was asked about and is there.
+    pub talk: Option<Talked>,
+    /// It is open in a session that HexCode's agent keeps on that machine.
+    pub kept: bool,
+}
+
+impl LookedUp {
+    pub fn to_json(&self) -> String {
+        let talk = self.talk.as_ref().map(|t| {
+            json!({
+                "id": t.id,
+                "title": t.title,
+                "modified": t.modified,
+                "dir": t.dir,
+                "open": t.open,
+            })
+        });
+        json!({ "dir": self.dir, "talk": talk, "kept": self.kept }).to_string()
+    }
+
+    pub fn from_json(text: &[u8]) -> Option<Self> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        Some(Self {
+            dir: v.get("dir")?.as_bool()?,
+            talk: v.get("talk").and_then(talked_from),
+            kept: v.get("kept").and_then(Value::as_bool) == Some(true),
+        })
+    }
+}
+
+/// Look a folder up, and a conversation in it if one is named.
+pub fn look_up(dir: &str, id: Option<&str>, open: &[String]) -> LookedUp {
+    let id = id.filter(|id| valid_id(id));
+    LookedUp {
+        dir: expand_path(dir).is_dir(),
+        talk: id.and_then(|id| talked(dir, id, open)),
+        kept: id.is_some_and(|id| open.iter().any(|open| open == id)),
+    }
 }
 
 pub fn projects_to_json(list: &[Project]) -> String {
@@ -1260,5 +1610,190 @@ mod tests {
         );
         // A clock that disagrees is not a reason to fail.
         assert_eq!(ago(5, 10), "now");
+    }
+
+    const ONE: &str = "10000000-0000-4000-8000-000000000001";
+    const TWO: &str = "20000000-0000-4000-8000-000000000002";
+    const THREE: &str = "30000000-0000-4000-8000-000000000003";
+
+    #[test]
+    fn what_was_worked_on_is_told_with_what_is_open_and_read_again_only_where_it_changed() {
+        let scratch = Scratch::new("worked");
+        let folders = scratch.folders();
+        let dir = scratch.0.join("shop");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        let config = "[core]\n\tbare = false\n[remote \"other\"]\n\turl = https://no.example.com/x/y\n\
+                      [remote \"origin\"]\n\turl = https://dana:s3cret@Git.example.com/acme/shop.git\n";
+        fs::write(dir.join(".git/config"), config).unwrap();
+        let shop = dir.to_str().unwrap();
+        for (id, said, at) in [
+            (ONE, "Fix the rounding", 100),
+            (TWO, "Tidy the cart", 200),
+            (THREE, "Read the logs", 300),
+        ] {
+            let path = scratch.transcript(shop, id, &[user(shop, said)]);
+            set_modified(&path, at);
+        }
+        // One is running, by the note Claude Code keeps of itself; one has a note of a
+        // process that is gone; and one is open by what the agent says.
+        let notes = scratch.0.join("sessions");
+        fs::create_dir_all(&notes).unwrap();
+        let me = std::process::id();
+        let note = json!({ "pid": me, "sessionId": ONE, "cwd": shop });
+        fs::write(notes.join(format!("{me}.json")), note.to_string()).unwrap();
+        let gone = json!({ "pid": i32::MAX, "sessionId": TWO });
+        fs::write(notes.join("1.json"), gone.to_string()).unwrap();
+        fs::write(notes.join("2.json"), "{ not json").unwrap();
+        fs::write(notes.join("3.json"), r#"{"sessionId":"--resume"}"#).unwrap();
+        // (And one whose number another process has by now.)
+        let path = notes.join("4.json");
+        let old = json!({ "pid": me, "sessionId": TWO });
+        fs::write(&path, old.to_string()).unwrap();
+        set_modified(&path, 1_000);
+        let project = || {
+            vec![Project {
+                dir: shop.to_owned(),
+                modified: 300,
+            }]
+        };
+        let all = worked_in(&folders, project(), 0, &[THREE.to_owned()]);
+        assert_eq!(all.len(), 1);
+        // (With no name nor password in it.)
+        assert_eq!(all[0].origin.as_deref(), Some("git.example.com/acme/shop"));
+        let told = |all: &[Worked]| -> Vec<(String, bool, u64)> {
+            let talks = all[0].talks.iter();
+            talks
+                .map(|t| (t.title.clone(), t.open, t.modified))
+                .collect()
+        };
+        assert_eq!(
+            told(&all),
+            [
+                ("Read the logs".to_owned(), true, 300),
+                ("Tidy the cart".to_owned(), false, 200),
+                ("Fix the rounding".to_owned(), true, 100),
+            ]
+        );
+        // Asked again, those not written to since are told by their ids alone.
+        let later = worked_in(&folders, project(), 200, &[]);
+        assert_eq!(
+            told(&later),
+            [
+                ("Read the logs".to_owned(), false, 300),
+                ("Tidy the cart".to_owned(), false, 200),
+                (String::new(), true, 100),
+            ]
+        );
+        assert_eq!(later[0].talks[2].id, ONE);
+        // It is the same when it was told and read.
+        let (now, back) = worked_from_json(worked_to_json(9, &all).as_bytes()).unwrap();
+        assert_eq!((now, back), (9, all));
+        // One is looked up however old it is, and one that is not there is not made up.
+        let one = talked_in(&folders, shop, ONE, &[]).unwrap();
+        assert_eq!((one.title.as_str(), one.open), ("Fix the rounding", true));
+        assert_eq!(talked_in(&folders, shop, "4-not-there", &[]), None);
+        assert_eq!(talked_in(&folders, shop, "../../etc/passwd", &[]), None);
+    }
+
+    #[test]
+    fn where_git_has_a_project_from_is_told_the_same_however_it_is_written() {
+        for (url, plain) in [
+            (
+                "git@git.example.com:acme/shop.git",
+                Some("git.example.com/acme/shop"),
+            ),
+            (
+                "https://git.example.com/acme/shop",
+                Some("git.example.com/acme/shop"),
+            ),
+            (
+                "https://dana:key@Git.Example.com/acme/shop.git/",
+                Some("git.example.com/acme/shop"),
+            ),
+            (
+                "ssh://git@git.example.com:2222/acme/shop.git",
+                Some("git.example.com/acme/shop"),
+            ),
+            (
+                "https://git.example.com/acme/a@b",
+                Some("git.example.com/acme/a@b"),
+            ),
+            ("/srv/git/shop.git", None),
+            ("../shop", None),
+            ("https://git.example.com", None),
+            ("", None),
+            ("git@git.example.com:acme/two words", None),
+        ] {
+            assert_eq!(plain_origin(url).as_deref(), plain, "{url}");
+        }
+        assert_eq!(
+            plain_origin(&format!("https://e.com/{}", "a".repeat(300))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_worktree_is_from_where_its_repository_is() {
+        let scratch = Scratch::new("origin");
+        let own = scratch.0.join("shop/.git/worktrees/two");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("commondir"), "../..\n").unwrap();
+        let config = "[remote \"origin\"]\n  url = git@git.example.com:acme/shop.git\n";
+        fs::write(scratch.0.join("shop/.git/config"), config).unwrap();
+        let two = scratch.0.join("two");
+        fs::create_dir_all(&two).unwrap();
+        fs::write(two.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        assert_eq!(
+            origin_of(&two).as_deref(),
+            Some("git.example.com/acme/shop")
+        );
+        assert_eq!(origin_of(&scratch.0), None);
+        fs::write(two.join(".git"), "something else").unwrap();
+        assert_eq!(origin_of(&two), None);
+    }
+
+    #[test]
+    fn what_a_machine_says_was_worked_on_is_not_trusted() {
+        let read = |v: Value| worked_from_json(v.to_string().as_bytes());
+        for odd in [
+            json!(null),
+            json!({}),
+            json!({ "now": 1 }),
+            json!({ "worked": [] }),
+        ] {
+            assert_eq!(read(odd), None);
+        }
+        assert_eq!(worked_from_json(b"\xff{"), None);
+        let talk = |id: &str| json!({ "id": id, "modified": 1, "title": "a\u{1b}[2J\nb" });
+        let talks: Vec<Value> = [talk("--resume"), talk(""), talk("a/b"), json!(7)]
+            .into_iter()
+            .chain((0..500).map(|n| talk(&format!("id-{n}"))))
+            .collect();
+        let project = |dir: &str| json!({ "dir": dir, "modified": 1, "talks": talks });
+        let mut list = vec![project("/a\nb"), project(&"a".repeat(2000)), json!("x")];
+        list.extend((0..60).map(|n| project(&format!("/w/{n}"))));
+        let (_, read) = read(json!({ "now": 1, "worked": list })).unwrap();
+        assert!(read.len() <= WORKED.0 && read.len() > 30);
+        for project in &read {
+            assert!(project.dir.starts_with("/w/") && project.talks.len() <= WORKED.1);
+            for talk in &project.talks {
+                assert!(talk.id.starts_with("id-") && !talk.title.contains(char::is_control));
+            }
+        }
+        let odd = LookedUp::from_json(br#"{"dir":true,"talk":{"id":"-x","modified":1}}"#).unwrap();
+        assert_eq!((odd.dir, odd.talk, odd.kept), (true, None, false));
+        assert_eq!(LookedUp::from_json(b"{}"), None);
+        let found = LookedUp {
+            dir: true,
+            talk: Some(Talked {
+                id: ONE.to_owned(),
+                title: "Fix it".to_owned(),
+                modified: 5,
+                open: true,
+                ..Talked::default()
+            }),
+            kept: true,
+        };
+        assert_eq!(LookedUp::from_json(found.to_json().as_bytes()), Some(found));
     }
 }

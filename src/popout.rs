@@ -26,12 +26,13 @@ use crate::{
     stage::{Glow, LABEL_SCALE},
 };
 
-/// One of the app's windows: the main one, or the one a session was
-/// popped out into.
+/// One of the app's windows: the main one, the one a session was popped
+/// out into, or Adjutant's (see `adjutant`), which shows no session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Win {
     Main,
     Pop(SessionId),
+    Adjutant,
 }
 
 /// What the workspace asks of whoever keeps the windows.
@@ -46,11 +47,20 @@ pub enum Order {
     Close(SessionId),
     /// Bring a window to the front and give it the keyboard.
     Raise(Win),
+    /// Adjutant's window is wanted: `quiet`, with the keyboard left where it is, as
+    /// the app opens it again where it was open before. And it is no longer.
+    OpenAdjutant {
+        quiet: bool,
+    },
+    CloseAdjutant,
 }
 
 /// A window as it first opens, in points, and the least it can be made.
 pub const FIRST_SIZE: (f64, f64) = (720.0, 860.0);
 pub const LEAST_SIZE: (f64, f64) = (380.0, 260.0);
+/// The same of Adjutant's.
+pub const ADJUTANT_FIRST: (f64, f64) = (1500.0, 940.0);
+pub const ADJUTANT_LEAST: (f64, f64) = (460.0, 360.0);
 
 /// The bar across the top, in points: how high it is, and how far its
 /// glow reaches under it.
@@ -283,7 +293,7 @@ pub fn key_route(input: &KeyInput) -> KeyRoute {
         // the one the main window happens to show.
         Key::N if shift => KeyRoute::Beside { shell: false },
         Key::T => KeyRoute::Beside { shell: true },
-        Key::N | Key::M | Key::R | Key::Comma | Key::D => KeyRoute::Main,
+        Key::N | Key::M | Key::R | Key::Comma | Key::D | Key::U => KeyRoute::Main,
         Key::B => KeyRoute::Changes,
         Key::J => KeyRoute::Jump,
         Key::Digit1 => KeyRoute::Show(0),
@@ -1078,12 +1088,15 @@ pub enum Closing {
     Quit,
     /// A session's own: the session goes back to the main window.
     Back(SessionId),
+    /// Adjutant's: only the window goes.
+    Adjutant,
 }
 
 pub fn closing(win: Win) -> Closing {
     match win {
         Win::Main => Closing::Quit,
         Win::Pop(session) => Closing::Back(session),
+        Win::Adjutant => Closing::Adjutant,
     }
 }
 
@@ -1557,7 +1570,7 @@ mod tests {
         assert_eq!(cmd(Key::Enter), KeyRoute::Accept);
         assert_eq!(cmd(Key::O), KeyRoute::Around);
         assert_eq!(cmd(Key::Q), KeyRoute::Quit);
-        for key in [Key::N, Key::M, Key::R, Key::Comma, Key::D] {
+        for key in [Key::N, Key::M, Key::R, Key::Comma, Key::D, Key::U] {
             assert_eq!(cmd(key), KeyRoute::Main, "{key:?}");
         }
         assert_eq!(cmd(Key::T), KeyRoute::Beside { shell: true });
@@ -1668,6 +1681,7 @@ mod tests {
     fn closing_a_pop_out_brings_its_session_back_and_closing_the_main_window_quits() {
         assert_eq!(closing(Win::Pop(7)), Closing::Back(7));
         assert_eq!(closing(Win::Main), Closing::Quit);
+        assert_eq!(closing(Win::Adjutant), Closing::Adjutant);
     }
 
     #[test]

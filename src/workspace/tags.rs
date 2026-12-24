@@ -86,7 +86,16 @@ pub(super) const VERSION_TAG: usize = 5;
 /// The tags above the window in the order they are laid out, leftwards
 /// from the corner: the version outermost (unless it is in the title bar),
 /// an update beside it, then the everyday ones.
-const TAG_ORDER: [usize; 7] = [VERSION_TAG, UPDATE_TAG, 1, 2, 3, SETTINGS_TAG, OPTIONS_TAG];
+const TAG_ORDER: [usize; 8] = [
+    VERSION_TAG,
+    UPDATE_TAG,
+    1,
+    2,
+    ADJUTANT_TAG,
+    3,
+    SETTINGS_TAG,
+    OPTIONS_TAG,
+];
 /// The tag that opens the settings: the innermost of the everyday ones.
 pub(super) const SETTINGS_TAG: usize = 6;
 /// The tag that opens the focused session's options. It is there only
@@ -99,6 +108,9 @@ pub(super) const DICTATE_TAG: usize = 8;
 /// and opens the panel about that (see `changes`): under the focused window,
 /// at its other end.
 pub(super) const CHANGES_TAG: usize = 9;
+/// The tag that opens Adjutant's window, beside the one for the machines. It is
+/// there only while Adjutant is switched on.
+pub(super) const ADJUTANT_TAG: usize = 10;
 pub(super) const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
 pub(super) const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
@@ -215,6 +227,8 @@ impl Workspace {
         // What the tag for a session's options adds to the row, in full
         // and cut short, where the focused session has options.
         const OPTIONS: (usize, usize) = (13, 5);
+        // And the one for Adjutant, where that is on.
+        const ADJUTANT: (usize, usize) = (14, 5);
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
         let room = (self.layout.tile.0 / cell.max(1.0)) as usize;
         let room = room.saturating_sub(self.update_words().chars().count());
@@ -223,6 +237,10 @@ impl Workspace {
         let (full, short) = match self.options_offered() {
             Some(_) => (FULL + OPTIONS.0, SHORT + OPTIONS.1),
             None => (FULL, SHORT),
+        };
+        let (full, short) = match self.has_adjutant() {
+            true => (full + ADJUTANT.0, short + ADJUTANT.1),
+            false => (full, short),
         };
         let usual = if room >= LABEL + full {
             Form::Full
@@ -309,6 +327,8 @@ impl Workspace {
             // A session's options are offered only where it has some.
             OPTIONS_TAG if self.options_offered().is_none() => return String::new(),
             OPTIONS_TAG => (" options ⌘I ", " ⌘I "),
+            ADJUTANT_TAG if !self.has_adjutant() => return String::new(),
+            ADJUTANT_TAG => (" adjutant ⌘U ", " ⌘U "),
             1 if self.split => (" one window ⌘D ", " ⌘D "),
             1 => (" two windows ⌘D ", " ⌘D "),
             2 => (" machines ⌘M ", " ⌘M "),

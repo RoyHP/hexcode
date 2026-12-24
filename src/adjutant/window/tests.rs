@@ -1,0 +1,706 @@
+//! What comes of keys, clicks and words from the engine, with the window laid out as
+//! it would be and a made-up engine behind it.
+
+use super::*;
+use crate::adjutant::{layout::tests::Whole, made_up::Scene, page::Choosing};
+
+const NONE: Mods = Mods::empty();
+
+fn wide() -> Whole {
+    Whole::new(Scene::Usual, (1500.0, 940.0), 1.0).with_macs()
+}
+
+fn chosen(whole: &Whole) -> &str {
+    whole.win.chosen().map_or("", |r| r.title.as_str())
+}
+
+/// The commands and the rest that something came to.
+fn told(acts: &[Act]) -> Vec<String> {
+    acts.iter().map(|act| format!("{act:?}")).collect()
+}
+
+#[test]
+fn the_arrows_go_through_the_list_as_it_is_shown() {
+    let mut whole = wide();
+    // Something is shown from the start.
+    assert_eq!(chosen(&whole), "Security questionnaire for Northwind");
+    for title in [
+        "Checkout",
+        "Login test",
+        "Export",
+        "Rate limit",
+        "Move invoices",
+        "Which",
+    ] {
+        whole.key(Key::ArrowDown, NONE);
+        assert!(chosen(&whole).starts_with(title), "{title}");
+    }
+    // What is folded is not gone into, until it is opened.
+    whole.key(Key::End, NONE);
+    assert_eq!(chosen(&whole), "New logo files");
+    whole.click(|on| *on == On::Head(Section::Tickets));
+    whole.key(Key::ArrowDown, NONE);
+    assert_eq!(chosen(&whole), "Search finds nothing with an accent in it");
+    whole.key(Key::Home, NONE);
+    whole.key(Key::ArrowUp, NONE);
+    assert_eq!(chosen(&whole), "Security questionnaire for Northwind");
+}
+
+#[test]
+fn letters_do_something_only_while_nothing_is_typed_into() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    whole.key(Key::Enter, NONE);
+    assert_eq!(whole.win.typed_into(), Some(Field::Prompt));
+    let before = whole.win.prompt.editor.text().to_owned();
+    for (key, text) in [
+        (Key::E, "e"),
+        (Key::L, "l"),
+        (Key::T, "t"),
+        (Key::Space, " "),
+    ] {
+        assert!(whole.typed(key, NONE, Some(text)).is_empty());
+    }
+    assert_eq!(whole.win.prompt.editor.text(), format!("{before}elt "));
+    assert!(chosen(&whole).starts_with("Checkout") && whole.win.form.is_none());
+    // Escape leaves the field, and then they do.
+    whole.key(Key::Escape, NONE);
+    assert_eq!(whole.win.typed_into(), None);
+    whole.key(Key::L, NONE);
+    let tickets = &whole.win.chosen().unwrap().tickets;
+    assert_eq!(tickets[0].name, "CU-431");
+    whole.key(Key::E, NONE);
+    assert!(chosen(&whole).starts_with("Login test"));
+    let put_away = whole
+        .win
+        .view
+        .requests
+        .iter()
+        .find(|r| r.title.starts_with("Checkout"));
+    assert_eq!(put_away.unwrap().section, Section::Nothing);
+}
+
+#[test]
+fn text_goes_into_the_field_with_the_keyboard_and_nowhere_without_one() {
+    let mut whole = wide();
+    assert!(!whole.win.text("nowhere") && !whole.win.paste("nowhere"));
+    assert!(!whole.win.compose("n", None));
+    whole.click(|on| *on == On::Field(Field::Tell));
+    assert!(whole.win.text("say ") && whole.win.paste("which client"));
+    assert_eq!(whole.win.tell.text(), "say which client");
+    // Nothing of it is anywhere else.
+    assert!(!whole.win.prompt.editor.text().contains("say which"));
+    // Another request, and nothing is typed into what is no longer shown.
+    whole.key(Key::Escape, NONE);
+    whole.key(Key::ArrowDown, NONE);
+    assert_eq!((whole.win.tell.text(), whole.win.typed_into()), ("", None));
+}
+
+#[test]
+fn a_changed_prompt_is_told_before_anything_else_is_turned_to() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    let id = whole.win.chosen.unwrap();
+    whole.key(Key::Enter, NONE);
+    whole.types(" And be quick.");
+    // (Not at every letter.)
+    let prompt = |whole: &Whole| {
+        let all = whole.win.view.requests.iter();
+        match &all.into_iter().find(|r| r.id == id).unwrap().prompt {
+            Draft::Ready(text) => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!prompt(&whole).ends_with("quick."));
+    whole.choose("Login test");
+    assert!(prompt(&whole).ends_with("And be quick."));
+    whole.choose("Checkout");
+    assert!(whole.win.prompt.editor.text().ends_with("And be quick."));
+    // And by itself a moment after the last key.
+    whole.key(Key::Enter, NONE);
+    whole.types(" Really.");
+    let later = Instant::now() + TOLD_AFTER * 2;
+    let (acts, ..) = whole.win.tend(later);
+    whole.tell(acts);
+    assert!(prompt(&whole).ends_with("Really."));
+}
+
+#[test]
+fn what_the_user_typed_is_not_written_over_by_what_is_written_for_them() {
+    let mut whole = wide();
+    whole.choose("Rate limit");
+    let id = whole.win.chosen.unwrap();
+    whole.key(Key::Enter, NONE);
+    whole.types("Mine");
+    let send = |whole: &mut Whole, draft: Draft| {
+        let mut view = (*whole.win.view).clone();
+        let at = view.requests.iter().position(|r| r.id == id).unwrap();
+        Arc::make_mut(&mut view.requests[at]).prompt = draft;
+        whole.win.take_view(Arc::new(view));
+        whole.lay();
+    };
+    send(&mut whole, Draft::Writing("Theirs, as".to_owned()));
+    send(&mut whole, Draft::Ready("Theirs, as it came".to_owned()));
+    assert_eq!(whole.win.prompt.editor.text(), "Mine");
+    // Asked to be written again it is, and there is a way back.
+    whole.press(Do::WritePrompt);
+    send(&mut whole, Draft::Writing("Theirs".to_owned()));
+    send(&mut whole, Draft::Ready("Theirs again".to_owned()));
+    assert_eq!(whole.win.prompt.editor.text(), "Theirs again");
+    whole.click(|on| *on == On::Field(Field::Prompt));
+    whole.key(Key::Z, Mods::SUPER);
+    assert_eq!(whole.win.prompt.editor.text(), "Mine");
+}
+
+#[test]
+fn handing_over_says_what_and_where_and_only_once() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    let acts = whole.key(Key::Enter, Mods::SUPER);
+    let [Act::HandOver { target, prompt, .. }] = &acts[..] else {
+        panic!("{acts:?}");
+    };
+    assert!(matches!(target, Target::Conversation { place, .. }
+        if place.machine.as_deref() == Some("mini")));
+    assert!(prompt.starts_with("Customers with a gift card"));
+    // Under way it is not handed over again, by the key or the button.
+    assert!(whole.key(Key::Enter, Mods::SUPER).is_empty());
+    assert!(whole.place_of(|on| *on == On::Do(Do::HandOver)).is_none());
+    // It could not be: the prompt is there, and so is the button.
+    let id = whole.win.chosen.unwrap();
+    let (why, target) = (Why::Unreachable("no route".to_owned()), target.clone());
+    whole.win.is_stopped(Stopped {
+        request: id,
+        target,
+        why,
+    });
+    whole.lay();
+    let said = whole.says();
+    assert!(said.contains("mini cannot be reached.") && said.contains("try again"));
+    assert!(said.contains("Customers with a gift card"));
+    assert_eq!(whole.press(Do::HandOver).len(), 1);
+}
+
+#[test]
+fn cmd_return_goes_to_the_session_that_is_there_and_does_nothing_in_the_middle_of_writing() {
+    let mut whole = wide();
+    whole.choose("Login test");
+    assert!(matches!(
+        whole.key(Key::Enter, Mods::SUPER)[..],
+        [Act::GoTo(_)]
+    ));
+    // A comment, a ticket, an update, what is told and a list to choose from are not
+    // left for it.
+    whole.press(Do::Comment("cu-405".to_owned()));
+    whole.types("Looks fine");
+    assert!(whole.key(Key::Enter, Mods::SUPER).is_empty());
+    whole.press(Do::LeaveComment);
+    whole.click(|on| *on == On::Field(Field::Update));
+    assert!(whole.key(Key::Enter, Mods::SUPER).is_empty());
+    whole.choose("Checkout");
+    whole.key(Key::T, NONE);
+    assert!(whole.key(Key::Enter, Mods::SUPER).is_empty());
+    whole.press(Do::LeaveForm);
+    whole.click(|on| *on == On::Field(Field::Tell));
+    assert!(whole.key(Key::Enter, Mods::SUPER).is_empty());
+    whole.key(Key::Escape, NONE);
+    whole.press(Do::Choose(Choosing::Request));
+    assert!(whole.key(Key::Enter, Mods::SUPER).is_empty());
+}
+
+#[test]
+fn a_ticket_is_made_once_however_often_the_button_is_pressed() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    whole.press(Do::NewTicket);
+    // Its words are written; it is said which list, and who has it.
+    assert!(
+        whole
+            .win
+            .form
+            .as_ref()
+            .unwrap()
+            .title
+            .text()
+            .starts_with("Checkout is a cent")
+    );
+    whole.press(Do::Choose(Choosing::List));
+    whole.types("bill");
+    whole.key(Key::Enter, NONE);
+    assert_eq!(whole.win.form.as_ref().unwrap().list_id, "list-2");
+    whole.press(Do::AssignToMe);
+    assert!(whole.says().contains("make the ticket in Billing"));
+    // (Without the engine's answer in between.)
+    let at = whole
+        .place_of(|on| *on == On::Do(Do::CreateTicket))
+        .unwrap();
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        whole.win.moved(at.0, at.1);
+        whole.win.press(false);
+        made.extend(whole.win.release());
+        whole.lay();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert!(
+        matches!(&made[0], Act::Tell(Command::CreateTicket { list, assign_to_me: false, .. })
+        if list == "list-2")
+    );
+    assert!(whole.says().contains("making the ticket"));
+    whole.tell(made);
+    // It is there, and the form has gone.
+    assert!(whole.win.form.is_none());
+    let request = whole.win.chosen().unwrap();
+    assert!(request.tickets[0].name.starts_with("CU-5"));
+}
+
+#[test]
+fn a_comment_that_fails_is_still_there_to_be_sent_again() {
+    let mut whole = wide();
+    whole.choose("Login test");
+    whole.press(Do::Comment("cu-405".to_owned()));
+    whole.types("Done, see the branch.");
+    let at = whole
+        .place_of(|on| *on == On::Do(Do::SendComment("cu-405".to_owned())))
+        .unwrap();
+    whole.win.moved(at.0, at.1);
+    whole.win.press(false);
+    assert_eq!(whole.win.release().len(), 1);
+    assert!(whole.win.is_under_way());
+    whole
+        .win
+        .heard(Event::Did(Err("ClickUp cannot be reached.".to_owned())));
+    whole.lay();
+    assert!(!whole.win.is_under_way());
+    assert_eq!(
+        whole.win.comment.as_ref().unwrap().1.text(),
+        "Done, see the branch."
+    );
+    // No answer at all is not waited for without end.
+    std::thread::sleep(TWICE);
+    whole.win.press(false);
+    assert_eq!(whole.win.release().len(), 1);
+    whole.win.tend(Instant::now() + ANSWER_MOST);
+    assert!(!whole.win.is_under_way() && whole.win.comment.is_some());
+}
+
+#[test]
+fn a_double_click_is_not_two_clicks_on_two_things() {
+    let mut whole = wide();
+    // (Of tickets that look alike, one after another.)
+    whole.click(|on| *on == On::Head(Section::Tickets));
+    whole.choose("Search finds");
+    let at = whole.place_of(|on| *on == On::Do(Do::Dismiss)).unwrap();
+    whole.click_at(at);
+    // The next request is up, and its button is at the same place.
+    assert!(chosen(&whole).starts_with("Let the cart"));
+    whole.click_at(at);
+    assert!(chosen(&whole).starts_with("Let the cart"));
+    // A moment later it is meant.
+    std::thread::sleep(TWICE);
+    whole.click_at(at);
+    assert!(chosen(&whole).starts_with("Tidy the settings"));
+    // A press that is dragged off a button is none.
+    let at = whole.place_of(|on| *on == On::Do(Do::Dismiss)).unwrap();
+    whole.win.moved(at.0, at.1);
+    whole.win.press(false);
+    whole.win.moved(at.0, at.1 + 200.0);
+    assert!(whole.win.release().is_empty());
+}
+
+#[test]
+fn a_request_that_goes_takes_nothing_with_it_and_puts_no_other_in_its_place() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    whole.key(Key::T, NONE);
+    let mut view = (*whole.win.view).clone();
+    let id = whole.win.chosen.unwrap();
+    view.requests.retain(|r| r.id != id);
+    whole.win.take_view(Arc::new(view));
+    whole.lay();
+    assert_eq!((whole.win.chosen, whole.win.typed_into()), (None, None));
+    assert!(whole.key(Key::E, NONE).is_empty() && whole.key(Key::Enter, Mods::SUPER).is_empty());
+    assert!(whole.says().contains("Choose a request in the list."));
+}
+
+#[test]
+fn what_is_looked_for_is_found_wherever_it_is() {
+    let mut whole = wide();
+    whole.key(Key::F, Mods::SUPER);
+    whole.types("order 10482");
+    let shown = |whole: &Whole| -> Vec<String> {
+        whole.win.shown().iter().map(|r| r.title.clone()).collect()
+    };
+    assert_eq!(shown(&whole), ["Checkout is a cent off with gift cards"]);
+    // Return goes to it, and Escape puts all of them back.
+    whole.key(Key::Enter, NONE);
+    assert!(chosen(&whole).starts_with("Checkout"));
+    whole.key(Key::F, Mods::SUPER);
+    whole.key(Key::Backspace, NONE);
+    whole.types("webinar");
+    assert_eq!(shown(&whole).len(), 6);
+    assert!(whole.says().contains("a webinar on webinars"));
+    whole.key(Key::Escape, NONE);
+    assert!(whole.win.find.is_none() && shown(&whole).len() > 50);
+}
+
+#[test]
+fn choosing_looks_through_every_machine_and_takes_a_conversation_by_its_id() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    whole.press(Do::Choose(Choosing::Request));
+    // The one that is chosen now is where Return would leave it.
+    let at = whole.win.chooser.as_ref().unwrap().at;
+    assert!(matches!(&whole.win.entries()[at], Entry::Talk { title, .. }
+        if title == "Fix cart total rounding"));
+    // By its title, or by more than that: most of fifty have no name.
+    whole.types("security-docs");
+    let entries = whole.win.entries();
+    assert_eq!(entries.len(), 54);
+    assert!(matches!(entries.last(), Some(Entry::New { name, .. }) if name == "security-docs"));
+    whole.types(" part 17");
+    let entries = whole.win.entries();
+    assert_eq!(entries.len(), 1);
+    let acts = whole.typed(Key::Enter, NONE, None);
+    assert!(acts.is_empty() && whole.win.chooser.is_none());
+    let Some(Target::Conversation { id, .. }) = whole.win.chosen().unwrap().target.clone() else {
+        panic!("not taken");
+    };
+    assert_eq!(id, "5ec00000-0000-4000-9000-000000000016");
+    // Chosen by hand, it can be always so.
+    assert!(whole.says().contains("always for requests like this"));
+}
+
+#[test]
+fn a_project_that_several_machines_have_is_one_and_the_machine_is_chosen_with_it() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    whole.press(Do::Choose(Choosing::Request));
+    whole.types("storefront");
+    let entries = whole.win.entries();
+    let new: Vec<_> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::New { places, .. } => Some(places.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(new.len(), 1);
+    let machines: Vec<_> = new[0].iter().map(|p| p.machine.as_deref()).collect();
+    // The last worked on first.
+    assert_eq!(machines, [Some("mini"), None, Some("studio")]);
+    for _ in 1..entries.len() {
+        whole.key(Key::ArrowDown, NONE);
+    }
+    whole.key(Key::Tab, NONE);
+    whole.key(Key::Enter, NONE);
+    let target = whole.win.target_of(whole.win.chosen().unwrap());
+    assert!(matches!(&target, Some(Target::New(place)) if place.machine.is_none()));
+    // The next time that is the first one.
+    whole.press(Do::Choose(Choosing::Request));
+    whole.types("storefront");
+    let entries = whole.win.entries();
+    assert!(matches!(entries.last(), Some(Entry::New { places, .. })
+        if places[0].machine.is_none()));
+    // Told apart by where git has them from, two are not one.
+    let mut projects = whole.win.projects.clone();
+    for project in &mut projects {
+        project.origin = Some(format!("example.com/{:?}", project.place.machine));
+    }
+    whole.win.set_projects(projects, Vec::new());
+    let new = whole.win.entries().into_iter();
+    assert_eq!(new.filter(|e| matches!(e, Entry::New { .. })).count(), 3);
+}
+
+#[test]
+fn a_conversation_is_called_what_it_is_called_now() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    let mut projects = whole.win.projects.clone();
+    let talks = projects.iter_mut().flat_map(|p| &mut p.conversations);
+    for talk in talks.filter(|t| t.id == crate::adjutant::made_up::CART) {
+        talk.title = "Rounding in the cart".to_owned();
+    }
+    whole.win.set_projects(projects, Vec::new());
+    whole.lay();
+    assert!(whole.says().contains("Rounding in the cart ▾"));
+    // And handed over by its id, under the name it has now.
+    let acts = whole.key(Key::Enter, Mods::SUPER);
+    assert!(
+        matches!(&acts[..], [Act::HandOver { target: Target::Conversation { id, name, .. }, .. }]
+        if id == crate::adjutant::made_up::CART && name == "Rounding in the cart")
+    );
+}
+
+#[test]
+fn one_that_is_gone_is_not_taken_for_another_that_is_called_the_same() {
+    let mut whole = wide();
+    whole.choose("Security");
+    let request = whole.win.chosen().unwrap().clone();
+    let target = whole.win.target_of(&request).unwrap();
+    let same = Conversation {
+        id: "another".to_owned(),
+        title: "complete vendor security questionnaire".to_owned(),
+        ..Conversation::default()
+    };
+    whole.win.is_stopped(Stopped {
+        request: request.id,
+        target: target.clone(),
+        why: Why::Gone(Some(same)),
+    });
+    whole.lay();
+    assert_eq!(whole.win.target_of(&request), Some(target));
+    assert!(whole.says().contains("the other one called that"));
+    // Only a click takes it, and then it is still to be handed over.
+    let acts = whole.click(
+        |on| matches!(on, On::Do(Do::Pick(Target::Conversation { id, .. })) if id == "another"),
+    );
+    assert!(acts.is_empty());
+    let target = whole.win.target_of(whole.win.chosen().unwrap());
+    assert!(matches!(target, Some(Target::Conversation { id, .. }) if id == "another"));
+    assert!(whole.win.stopped_of(request.id).is_none());
+}
+
+#[test]
+fn an_attachment_is_fetched_by_a_click_and_goes_with_the_prompt() {
+    let mut whole = wide();
+    assert!(whole.win.with.is_empty());
+    assert!(whole.says().contains("vendor-security-2027.xlsx"));
+    // One that is too large is said to be, and is no button.
+    assert!(whole.says().contains("too large"));
+    let film = |on: &On| matches!(on, On::Do(Do::Attach(_, _, id)) if id == "att-2");
+    assert!(whole.place_of(film).is_none());
+    let attach = Do::Attach("t-1".to_owned(), 0, "att-1".to_owned());
+    // (Before the engine has answered it is not handed over.)
+    let at = whole.place_of(|on| *on == On::Do(attach.clone())).unwrap();
+    whole.win.moved(at.0, at.1);
+    whole.win.press(false);
+    let acts = whole.win.release();
+    assert!(
+        matches!(&acts[..], [Act::Tell(Command::Fetch { attachment, .. })] if attachment == "att-1")
+    );
+    let request = whole.win.chosen().unwrap().clone();
+    assert!(!whole.win.can_hand_over(&request));
+    whole.tell(acts);
+    let acts = whole.key(Key::Enter, Mods::SUPER);
+    let [Act::HandOver { files, .. }] = &acts[..] else {
+        panic!("{acts:?}");
+    };
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("vendor-security-2027.xlsx"));
+    let _ = std::fs::remove_dir_all(files[0].parent().unwrap());
+}
+
+#[test]
+fn what_is_told_becomes_an_order_only_when_it_is_saved() {
+    let mut whole = wide();
+    whole.click(|on| *on == On::Field(Field::Tell));
+    whole.types("always say which client it is for");
+    let orders = whole.win.view.orders.clone();
+    whole.key(Key::Enter, NONE);
+    let proposal = whole.win.proposal.clone().unwrap();
+    assert_eq!(proposal.was.as_ref().map(|o| o.id), Some(1));
+    assert!(proposal.order.then.ends_with("which client it is for"));
+    assert_eq!(whole.win.view.orders, orders);
+    // Changed first, and then saved.
+    whole.press(Do::ChangeProposal);
+    assert_eq!(whole.win.typed_into(), Some(Field::When));
+    whole.types(" or an audit");
+    whole.press(Do::SaveOrder);
+    assert!(whole.win.view.orders[0].when.ends_with("or an audit"));
+    assert_eq!(whole.win.view.orders.len(), 3);
+    // Only this time: nothing is kept.
+    whole.choose("Rate limit");
+    whole.click(|on| *on == On::Field(Field::Tell));
+    whole.types("open it on the other one");
+    whole.press(Do::Tell);
+    assert!(whole.win.proposal.as_ref().unwrap().was.is_none());
+    std::thread::sleep(TWICE);
+    whole.press(Do::OnlyOnce);
+    assert!(whole.win.proposal.is_none() && whole.win.view.orders.len() == 3);
+}
+
+#[test]
+fn orders_are_changed_put_in_order_and_removed_on_their_page() {
+    let mut whole = wide();
+    whole.press(Do::Orders);
+    whole.press(Do::MoveOrder(3, 1));
+    let ids = |whole: &Whole| -> Vec<u64> { whole.win.view.orders.iter().map(|o| o.id).collect() };
+    assert_eq!(ids(&whole), [1, 3, 2]);
+    // Asked once more before one goes.
+    whole.press(Do::RemoveOrder(3));
+    assert_eq!(ids(&whole).len(), 3);
+    whole.press(Do::RemoveSurely(3));
+    assert_eq!(ids(&whole), [1, 2]);
+    // A new one, opened in a conversation on another machine.
+    whole.press(Do::NewOrder);
+    whole.types("The cart is wrong");
+    whole.press(Do::Choose(Choosing::Order));
+    whole.types("fix cart");
+    whole.key(Key::Enter, NONE);
+    whole.press(Do::SaveOrder);
+    let order = whole.win.view.orders.last().unwrap();
+    assert_eq!(order.when, "The cart is wrong");
+    assert!(
+        matches!(&order.target, Some(Target::Conversation { place, .. })
+        if place.machine.as_deref() == Some("mini"))
+    );
+    // What the user says of themself is told when they turn to something else.
+    whole.click(|on| *on == On::Field(Field::About));
+    whole.types(" I am away in May.");
+    assert!(!whole.win.view.about.contains("May"));
+    whole.key(Key::Escape, NONE);
+    assert!(whole.win.view.about.ends_with("I am away in May."));
+    // From a request to the order it was treated by.
+    whole.choose("Security");
+    whole.press(Do::SeeOrder(1));
+    assert_eq!(whole.win.front, Front::Orders);
+}
+
+#[test]
+fn there_is_an_end_to_what_orders_say() {
+    let mut whole = wide();
+    whole.press(Do::Orders);
+    whole.press(Do::NewOrder);
+    whole.win.paste(&"x".repeat(ORDERS_MOST));
+    whole.click(|on| *on == On::Field(Field::Then));
+    whole.types("too much");
+    whole.lay();
+    let form = whole.win.order.as_ref().unwrap();
+    assert_eq!(form.when.text().len(), ORDERS_MOST);
+    let acts = whole.win.save_order();
+    assert!(acts.is_empty() && whole.win.order.is_some());
+    assert!(
+        whole
+            .win
+            .said()
+            .unwrap()
+            .0
+            .contains("there is room for 8000")
+    );
+}
+
+#[test]
+fn a_secret_is_dots_goes_to_the_engine_and_is_left_nowhere() {
+    let mut whole = Whole::new(Scene::Unconnected, (1500.0, 940.0), 1.0);
+    // With nothing connected the window is where it is.
+    assert_eq!(whole.win.page(), Front::Connections);
+    whole.click(|on| *on == On::Field(Field::TicketsToken));
+    whole.win.paste("pk_made_up_token");
+    whole.lay();
+    assert!(!whole.says().contains("made_up") && whole.says().contains("••••"));
+    whole.key(Key::A, Mods::SUPER);
+    assert!(whole.key(Key::C, Mods::SUPER).is_empty());
+    let acts = whole.win.key(&KeyInput {
+        key: Key::Enter,
+        mods: NONE,
+        action: KeyAction::Press,
+        text: None,
+        unshifted: None,
+        consumed_mods: NONE,
+    });
+    let [Act::Tell(Command::ConnectTickets(secret))] = &acts[..] else {
+        panic!("{acts:?}");
+    };
+    assert_eq!(secret.reveal(), "pk_made_up_token");
+    assert!(!format!("{:?}", told(&acts)).contains("made_up"));
+    assert!(whole.win.editor(Field::TicketsToken).unwrap().is_empty());
+    whole.tell(acts);
+    // It stays on that page: there is more to connect.
+    assert_eq!(whole.win.page(), Front::Connections);
+    // One that was typed and not sent goes with the page.
+    whole.click(|on| *on == On::Field(Field::ClaudeKey));
+    whole.win.paste("sk-made-up");
+    whole.press(Do::Connections);
+    assert!(whole.win.editor(Field::ClaudeKey).unwrap().is_empty());
+}
+
+#[test]
+fn everything_is_deleted_only_when_that_is_said_twice() {
+    let mut whole = wide();
+    whole.press(Do::Connections);
+    whole.win.moved(900.0, 500.0);
+    whole.win.scrolled(1e6);
+    whole.lay();
+    whole.press(Do::Forget);
+    assert!(!whole.win.view.requests.is_empty());
+    std::thread::sleep(TWICE);
+    whole.press(Do::ForgetSurely);
+    assert!(whole.win.view.requests.is_empty() && !whole.win.is_connected());
+    assert!(whole.win.chosen.is_none());
+}
+
+#[test]
+fn a_request_is_on_screen_only_in_a_window_that_is_used() {
+    let mut whole = wide();
+    whole.win.focused = false;
+    whole.win.shown = None;
+    assert!(whole.win.looked().is_empty());
+    whole.win.focused = true;
+    assert!(matches!(
+        whole.win.looked()[..],
+        [Act::Tell(Command::Show(_))]
+    ));
+    // Once, until it changes.
+    assert!(whole.win.looked().is_empty());
+}
+
+#[test]
+fn shortcuts_of_the_app_are_its_main_windows() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    whole.key(Key::Enter, NONE);
+    let before = whole.win.prompt.editor.text().to_owned();
+    for key in [
+        Key::U,
+        Key::N,
+        Key::M,
+        Key::R,
+        Key::Comma,
+        Key::J,
+        Key::O,
+        Key::Digit3,
+    ] {
+        assert!(
+            matches!(whole.key(key, Mods::SUPER)[..], [Act::Main]),
+            "{key:?}"
+        );
+    }
+    assert!(matches!(whole.key(Key::W, Mods::SUPER)[..], [Act::Close]));
+    assert!(matches!(whole.key(Key::Q, Mods::SUPER)[..], [Act::Quit]));
+    // Held down, or with Control, they are nobody's; and nothing was typed.
+    let held = KeyInput {
+        key: Key::W,
+        mods: Mods::SUPER,
+        action: KeyAction::Repeat,
+        text: Some("w".to_owned()),
+        unshifted: None,
+        consumed_mods: NONE,
+    };
+    assert!(whole.win.key(&held).is_empty());
+    assert_eq!(whole.win.prompt.editor.text(), before);
+}
+
+#[test]
+fn no_key_is_for_a_request_that_is_not_to_be_seen() {
+    let mut whole = Whole::new(Scene::Usual, (820.0, 900.0), 1.0);
+    whole.key(Key::ArrowDown, Mods::empty());
+    let away = |r: &&std::sync::Arc<Request>| r.section == Section::Nothing;
+    let before = whole.win.view.requests.iter().filter(away).count();
+    assert!(whole.win.chosen.is_some());
+    whole.key(Key::F, Mods::SUPER);
+    whole.types("nothing is called this");
+    // (The field is left by its Return, and what is looked for is still that.)
+    whole.key(Key::Enter, Mods::empty());
+    assert!(whole.win.typed_into().is_none());
+    for (key, mods) in [(Key::E, Mods::empty()), (Key::Enter, Mods::SUPER)] {
+        assert!(whole.key(key, mods).is_empty(), "{key:?}");
+    }
+    whole.key(Key::Escape, Mods::empty());
+    let after = whole.win.view.requests.iter().filter(away).count();
+    assert_eq!(after, before);
+    whole.key(Key::E, Mods::empty());
+    let after = whole.win.view.requests.iter().filter(away).count();
+    assert_eq!(after, before + 1);
+}

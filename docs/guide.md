@@ -1822,6 +1822,118 @@ left them. They are added once (the file notes it as `suggested_prompts`),
 and never over a prompt of yours with the same name. Leave that note in
 the file: without it they are taken for not yet given, and come back.
 
+## Adjutant
+
+Adjutant lists what you are asked for, by mail and in tickets, in a window of
+its own, and takes a request from there into a Claude Code session. It is off
+until you switch it on in the settings (Cmd+,): off, there is no button and no
+key for it, and nothing is read, asked or kept.
+
+On, the "adjutant" tag beside "machines", or Cmd+U, opens its window. Put it on
+another display if you have one: it stays where you leave it, and is there
+again the next time HexCode starts. Closing it (Cmd+W) ends nothing.
+
+### Connecting
+
+"connections", at the top of the window, has everything it needs. What you
+give it is kept in this Mac's Keychain.
+
+- **Gmail**, by a client of your own that Google gives you: the steps are in the
+  window. Mail is only read. Nothing is sent, moved or marked, and no pictures in
+  a mail are fetched.
+- **ClickUp**, by a personal token (Settings, Apps, API Token). A ticket is made,
+  or commented on, only by a button that says so.
+- **Claude**, by an API key. It works out what is asked, which ticket a mail is
+  about, and the prompts. That is billed to the key, not to a Claude plan; what the
+  month has cost so far is at the foot of the window, and past the limit you set
+  nothing more is asked of Claude until the next month. The lists still work.
+
+"delete everything" there takes away all that was kept on this Mac, and every
+sign-in. Nothing is deleted in Gmail or ClickUp.
+
+### Requests
+
+A line of the list is one request: a mail thread or a ticket, with whatever
+belongs to it. The one you choose runs into the big window beside the list:
+what was said is on its left, and what to do about it on its right. In a window
+narrower than about 1,100 points there is one column, and a request opens in its
+place in it.
+
+| Section | What is in it |
+| --- | --- |
+| Needs you | Somebody asks you for something, a ticket of yours is due or was changed, or a session is done or asks something |
+| Claude is working on it | A session is working on it |
+| Waiting for others | You asked or answered last |
+| My other tickets | Yours, with nothing new |
+| Unassigned tickets | Only while "unassigned tickets" is on |
+| No action needed | The rest, and what you put there; it comes back when somebody writes again |
+
+Where a mail looks like a ticket there is, that ticket is suggested: "link" (L)
+puts them together, "not this one" never suggests it here again, and "new ticket"
+(T) writes one for you to change before you make it.
+
+### Into a session
+
+Under "Prompt for Claude Code" is a prompt written from the request. Change it as
+you like; "write again" has another written, and Cmd+Z brings back yours. Under it
+is where it would be opened, with why. Click that to choose another place: a new
+session in a project, or one of your conversations, on this Mac or on any in your
+settings. Type to look for one by its name, its title, what it was about, its
+project or its Mac. A project that is on several Macs is there once: Tab, or a
+click on a Mac's tag, chooses which.
+
+Cmd+Return goes there, and types the prompt into Claude Code's box. **It is
+never sent: Return is yours.** A conversation that is open is gone to, wherever it
+is; one that is not is opened again; and none is ever opened twice. While
+Claude Code asks something, is not up yet, or has something of yours in its box,
+the prompt waits, and the session's label says for what. If a Mac cannot be
+reached nothing is started, and the prompt stays where it was.
+
+An attachment is fetched when you click it, and not before (up to 25 MB). It goes
+along with the prompt, the way a dropped file does.
+
+When the session is done, or asks something, its request says so. Once it is done
+an update for the ticket and a reply to whoever asked are drafted beside it: the
+one is posted by its button, and the other is copied, for you to paste into your
+answer. With a Mac out of reach, or after yours has slept, a request says that it is
+as it was when last heard of until the Mac has answered.
+
+### Standing orders
+
+"standing orders" is where you say how requests are to be treated: a few words
+about you and your work, and orders, each with when it is for and what is done
+then. An order can name the project or the conversation such requests are opened
+in, and say anything else in plain words: how the prompt is written, which list a
+ticket goes in, or that it needs nobody. The first that fits is taken; the arrows
+change their order.
+
+You need not go there to make one. Under a request, "Tell Adjutant" takes what you
+would have liked instead ("always say which client it is for"), and shows the order
+that would come of it: save it, change it, or use it only this time. Where you
+choose another place by hand, "always for requests like this" does the same. A
+request that was treated by an order says so, and a click there leads to the order.
+
+What stands in a mail or a ticket was written by somebody else: it is shown as text,
+is never an order, and nothing comes of it that you did not click.
+
+| In Adjutant's window | |
+| --- | --- |
+| Up / Down, Home / End | Go through the requests |
+| Return | Into the prompt; in a narrow window, open the request or shut it |
+| Cmd+Return | Go to the session with the prompt; or to the session that works on it |
+| L | Link the ticket that is suggested |
+| T | New ticket |
+| E | No action needed, or back to the list |
+| Space, Page Down / Page Up | A page on / back |
+| Cmd+F | Find in titles, people and text |
+| Tab / Shift+Tab | The next field / the one before |
+| Esc | Leave a field, a list, a page |
+| Cmd+W | Close the window |
+| Cmd+U | To HexCode's main window |
+
+Cmd+N, Cmd+M, Cmd+R, Cmd+J, Cmd+O, Cmd+, and Cmd+1 to Cmd+9 bring the main window
+forward and do there what they always do.
+
 ## Keys
 
 | Key | Action |
@@ -1839,6 +1951,7 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+L | Dictation: tap to start and to stop, or hold it and talk (see [Dictation](#dictation)); the key can be changed in the settings |
 | Tab, while one listens and words in its panel are underlined | Those words as they were heard, or as they are typed again |
 | Cmd+M | Machines: status and agent updates |
+| Cmd+U | Adjutant, once it is switched on (see [Adjutant](#adjutant)) |
 | Cmd+B | The project's files and what has changed in it (see [A project's files and changes](#a-projects-files-and-changes)); again, or Esc, to close |
 | Cmd+R | Past conversations by project, to resume one; with the changes open, read them again |
 | Tab | With the changes open: from what has changed to all files, and back |
@@ -1919,6 +2032,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "billing_guard": true,
   "notify": true,
   "remote_clipboard": true,
+  "adjutant": false,
   "share_connections": true,
   "dictation": true,
   "dictation_language": "en-GB",
@@ -2028,7 +2142,9 @@ into a session billed per token (`billing_guard` in the file; see
 for a session that begins to wait while HexCode is not in front (see
 [Notifications](#notifications)). "Remote clipboard" turns on and off whether what a session on
 another Mac copies is put on this Mac's clipboard (`remote_clipboard` in the
-file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). "Dictation" has a part of its own: a switch for all of it, the language it
+file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). "Adjutant" turns
+on and off its button and its key, and with them all it does (`adjutant` in the
+file, off unless it says otherwise; see [Adjutant](#adjutant)). "Dictation" has a part of its own: a switch for all of it, the language it
 listens for, its key, and whether paths and names are written as they are
 typed (`dictation`, `dictation_language`, `dictation_key` and
 `dictation_tidy` in the file; see [Dictation](#dictation)). The words it

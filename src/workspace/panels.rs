@@ -172,7 +172,9 @@ impl Workspace {
                 dir,
                 id,
                 title,
-            } => self.resume_conversation(machine, dir, id, title, args()),
+            } => self
+                .resume_conversation(machine, dir, id, title, args())
+                .map(drop),
             // The conversation's options first: to resume it with, or if
             // a session has it open, to start that session again with.
             browser::Action::Options {
@@ -847,7 +849,7 @@ impl Workspace {
 
     /// The session that has a conversation open now, if one has: a live
     /// one, on the same machine.
-    fn having_open(&self, machine: Option<&Machine>, id: &str) -> Option<SessionId> {
+    pub(super) fn having_open(&self, machine: Option<&Machine>, id: &str) -> Option<SessionId> {
         self.slots
             .iter()
             .find(|slot| {

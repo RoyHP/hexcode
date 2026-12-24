@@ -80,21 +80,29 @@ fn ended_turn(was_busy: bool, tracker: &Tracker) -> bool {
 /// Take in an event from a session, which happened at `at`: what it says
 /// of the session, and of the usage of the account the session's machine is
 /// signed in to. Returns whether something worth remembering across
-/// restarts changed, and whether anything on screen did.
-fn take_event(slot: &mut Slot, usage: &mut Usage, event: &HookEvent, at: Instant) -> (bool, bool) {
+/// restarts changed, and whether anything on screen did; or None if the
+/// event is not about the session at all.
+fn take_event(
+    slot: &mut Slot,
+    usage: &mut Usage,
+    event: &HookEvent,
+    at: Instant,
+) -> Option<(bool, bool)> {
     let said = crate::whose::Said {
         outside: event.outside,
         conversation: event.claude_session.as_deref(),
         begins: event.name == "UserPromptSubmit",
     };
     if !slot.own.heeds(said, slot.tracker.asking(), at) {
-        return (false, false);
+        return None;
     }
     let mut seen = false;
     if Instant::now().saturating_duration_since(at) >= REPLAYED_AFTER {
         slot.replayed = true;
     } else {
         slot.live = true;
+        // (Not by one from before: something may have been typed since.)
+        slot.drafting &= event.name != "UserPromptSubmit";
     }
     if let Some(status) = &event.status
         && !slot.exited
@@ -113,7 +121,7 @@ fn take_event(slot: &mut Slot, usage: &mut Usage, event: &HookEvent, at: Instant
         );
     }
     let (dirty, shown) = slot.apply_seen(event, at);
-    (dirty, seen || shown)
+    Some((dirty, seen || shown))
 }
 
 impl Workspace {
@@ -152,9 +160,12 @@ impl Workspace {
             return false;
         };
         let was = slot.tracker.busy();
-        let (dirty, seen) = take_event(slot, &mut self.usage, event, at);
+        let Some((dirty, seen)) = take_event(slot, &mut self.usage, event, at) else {
+            return false;
+        };
         let ended = ended_turn(was, &slot.tracker);
         self.state_dirty |= dirty;
+        self.adjutant_hears(event, at);
         if ended {
             self.changes_turn_ended(session);
         }
@@ -174,6 +185,8 @@ impl Workspace {
         let mut retry = Vec::new();
         let mut ended = false;
         let mut turns = Vec::new();
+        let mut heard = Vec::new();
+        let hears = self.has_adjutant();
         let mut pointed_out = Vec::new();
         // What the dictation helper has said, if a dictation is on.
         changed |= self.pump_dictation();
@@ -233,13 +246,17 @@ impl Workspace {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.busy();
-                    let (dirty, seen) = take_event(slot, &mut self.usage, &event, at);
+                    let taken = take_event(slot, &mut self.usage, &event, at);
+                    let (dirty, seen) = taken.unwrap_or_default();
                     if ended_turn(was, &slot.tracker) {
                         ended = true;
                         turns.push(slot.session.id);
                     }
                     self.state_dirty |= dirty;
                     changed |= seen;
+                    if hears && taken.is_some() {
+                        heard.push((event, at));
+                    }
                     // Events come in the order they happened, so after one
                     // this old there is no subagent heard of since. (The
                     // clock may not go back far enough to date it.)
@@ -306,6 +323,9 @@ impl Workspace {
         if ended && let Some(view) = &mut self.pet {
             view.life.finished();
             changed = true;
+        }
+        for (event, at) in heard {
+            self.adjutant_hears(&event, at);
         }
         for id in turns {
             self.changes_turn_ended(id);
@@ -401,6 +421,7 @@ impl Workspace {
             changed = true;
         }
         changed |= self.tend_adopting();
+        self.pump_adjutant();
         while let Ok(reply) = self.fleet_replies.1.try_recv() {
             let mut again = None;
             match reply {

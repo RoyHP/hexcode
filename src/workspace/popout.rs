@@ -424,6 +424,18 @@ impl Pops {
         self.orders.push(Order::Raise(win));
     }
 
+    /// Ask something of whoever keeps the windows, once.
+    pub(super) fn ask(&mut self, order: Order) {
+        if !self.orders.contains(&order) {
+            self.orders.push(order);
+        }
+    }
+
+    /// The main window is to be drawn again.
+    pub(super) fn main_is_stale(&mut self) {
+        self.main_stale = true;
+    }
+
     /// Something happened that the windows may have to say: a session
     /// reported something, or something was done in a window.
     pub(super) fn news(&mut self) {
@@ -459,7 +471,8 @@ impl Pops {
                 .find_map(|order| match order {
                     Order::Raise(win) => Some(*win),
                     Order::Open(id) => Some(Win::Pop(*id)),
-                    Order::Close(_) => None,
+                    Order::OpenAdjutant { .. } => Some(Win::Adjutant),
+                    Order::Close(_) | Order::CloseAdjutant => None,
                 });
             self.held.moved(input.key, to, Instant::now());
         }
@@ -2261,7 +2274,7 @@ impl Workspace {
     /// Whether the app is in front: one of its windows has the keyboard.
     pub(super) fn in_front(&self) -> bool {
         popout::in_front(
-            self.window_focused,
+            self.window_focused || self.adjutant_focused(),
             self.pops.list.iter().map(|pop| pop.focused),
         )
     }
@@ -2421,7 +2434,7 @@ impl Workspace {
             (Some(_), true) => 2,
         };
         let here = match from {
-            Win::Main => Stop::Column(usize::from(two && self.focus_right)),
+            Win::Main | Win::Adjutant => Stop::Column(usize::from(two && self.focus_right)),
             Win::Pop(id) => Stop::Pop(id),
         };
         match popout::around(columns, &self.popouts(), here) {
@@ -2510,6 +2523,9 @@ impl Workspace {
             if std::mem::take(&mut pop.redraw) || changed {
                 due.push(Win::Pop(id));
             }
+        }
+        if self.adjutant_stale() {
+            due.push(Win::Adjutant);
         }
         due
     }
@@ -3012,6 +3028,12 @@ impl Workspace {
             }
             return;
         }
+        if self.key_meets_prompt(id, input) {
+            return;
+        }
+        let Some(slot) = self.slot_mut(id) else {
+            return;
+        };
         let held = Mods::SHIFT | Mods::CTRL | Mods::ALT | Mods::SUPER;
         let held = input.mods & held;
         let interrupts = (input.key == Key::Escape && held.is_empty())
@@ -3375,11 +3397,21 @@ impl Workspace {
             Win::Pop(id) => {
                 self.pops.news();
                 // (The rest of a shortcut that moved the keyboard here.)
-                if self.pops.held_drops(input) {
+                if self.pops.held_drops(input) || self.return_held(input) {
                     return KeyOutcome::Handled;
                 }
                 let asked = self.pops.asked();
                 let outcome = self.pop_key(id, input);
+                self.pops.key_done(input, asked);
+                outcome
+            }
+            Win::Adjutant => {
+                self.pops.news();
+                if self.pops.held_drops(input) {
+                    return KeyOutcome::Handled;
+                }
+                let asked = self.pops.asked();
+                let outcome = self.adjutant_key(input);
                 self.pops.key_done(input, asked);
                 outcome
             }
@@ -3405,6 +3437,7 @@ impl Workspace {
                     self.pop_text(id, &text, false);
                 }
             }
+            Win::Adjutant => self.adjutant_text(text, false),
         }
     }
 
@@ -3420,6 +3453,7 @@ impl Workspace {
         match win {
             Win::Main => self.paste(text),
             Win::Pop(id) => self.pop_text(id, text, true),
+            Win::Adjutant => self.adjutant_text(text, true),
         }
     }
 
@@ -3432,6 +3466,10 @@ impl Workspace {
                     pop.mods = mods;
                 }
             }
+            Win::Adjutant => {
+                self.pops.cmd(win, mods);
+                self.adjutant_mods(mods);
+            }
         }
     }
 
@@ -3440,6 +3478,7 @@ impl Workspace {
         match win {
             Win::Main => self.mouse_move(x, y),
             Win::Pop(id) => self.pop_mouse_move(id, x, y),
+            Win::Adjutant => self.adjutant_mouse_move(x, y),
         }
     }
 
@@ -3462,6 +3501,7 @@ impl Workspace {
                     pop.redraw = true;
                 }
             }
+            Win::Adjutant => self.adjutant_mouse_left(),
         }
     }
 
@@ -3475,6 +3515,7 @@ impl Workspace {
         match win {
             Win::Main => self.mouse_button(button, pressed),
             Win::Pop(id) => self.pop_mouse_button(id, button, pressed),
+            Win::Adjutant => self.adjutant_mouse_button(button, pressed),
         }
     }
 
@@ -3490,6 +3531,7 @@ impl Workspace {
                     .map_or(0.0, |pop| pop.surface.grid().cell_h as f32);
                 self.pop_scroll(id, notches * 3.0 * line);
             }
+            Win::Adjutant => self.adjutant_scroll(notches * 3.0 * self.adjutant_line()),
         }
     }
 
@@ -3499,6 +3541,7 @@ impl Workspace {
         match win {
             Win::Main => self.scroll(pixels),
             Win::Pop(id) => self.pop_scroll(id, pixels),
+            Win::Adjutant => self.adjutant_scroll(pixels),
         }
     }
 
@@ -3522,6 +3565,8 @@ impl Workspace {
                     }
                 }
             }
+            // (Nothing there takes a file, and no session gets it instead.)
+            Win::Adjutant => {}
         }
     }
 
@@ -3571,6 +3616,7 @@ impl Workspace {
                     self.dictation_unseen();
                 }
             }
+            Win::Adjutant => self.adjutant_set_focused(focused),
         }
     }
 
@@ -3589,6 +3635,7 @@ impl Workspace {
                     self.dictation_unseen();
                 }
             }
+            Win::Adjutant => self.adjutant_set_visible(visible),
         }
     }
 
@@ -3602,6 +3649,7 @@ impl Workspace {
         match win {
             Win::Main => self.set_viewport(viewport, scale, top_inset),
             Win::Pop(id) => self.set_popout_viewport(id, viewport, scale, top_inset),
+            Win::Adjutant => self.set_adjutant_viewport(viewport, scale, top_inset),
         }
     }
 
@@ -3610,6 +3658,7 @@ impl Workspace {
         match win {
             Win::Main => self.render(target),
             Win::Pop(id) => self.render_popout(id, target),
+            Win::Adjutant => self.render_adjutant(target),
         }
     }
 
@@ -3622,6 +3671,7 @@ impl Workspace {
                 .pops
                 .get_mut(id)
                 .is_some_and(|pop| std::mem::take(&mut pop.title_double_click)),
+            Win::Adjutant => self.adjutant_title_double_click(),
         }
     }
 
@@ -3635,6 +3685,7 @@ impl Workspace {
                 self.pops.has(id)
                     && (self.viewer.points_at_link(win) || self.slot(id).is_some_and(on_link))
             }
+            Win::Adjutant => self.adjutant_points(),
         }
     }
 

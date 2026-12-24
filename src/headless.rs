@@ -198,6 +198,10 @@ struct Windows {
     /// What stands in for the main window, and its size in pixels.
     main: (wgpu::Texture, wgpu::TextureView, (u32, u32)),
     pops: Vec<PopTarget>,
+    /// And for Adjutant's, with the scale of its display; and as how large it opens,
+    /// in points.
+    adjutant: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32), f32)>,
+    adjutant_first: ((f32, f32), f32),
     /// Which window the steps that type, point and drop are for.
     aim: Win,
     /// A window opened from the app (the button, the key) is this large,
@@ -235,6 +239,7 @@ impl Windows {
     fn scale(&self, win: Win, main: f32) -> f32 {
         match win {
             Win::Main => main,
+            Win::Adjutant => self.adjutant.as_ref().map_or(main, |a| a.3),
             Win::Pop(id) => self
                 .pops
                 .iter()
@@ -248,6 +253,7 @@ impl Windows {
     fn focus(&mut self, workspace: &mut Workspace, win: Win) {
         let all: Vec<Win> = std::iter::once(Win::Main)
             .chain(self.pops.iter().map(|p| Win::Pop(p.session)))
+            .chain(self.adjutant.is_some().then_some(Win::Adjutant))
             .collect();
         for other in all {
             if other == win {
@@ -289,6 +295,33 @@ impl Windows {
         Ok(true)
     }
 
+    /// Open Adjutant's window, or give it another size.
+    fn adjutant(
+        &mut self,
+        workspace: &mut Workspace,
+        size: (f32, f32),
+        scale: f32,
+        quiet: bool,
+    ) -> Result<()> {
+        let viewport = (
+            (size.0 * scale).round() as u32,
+            (size.1 * scale).round() as u32,
+        );
+        let inset = (self.top_inset * scale).round();
+        let there = self.adjutant.is_some();
+        if there {
+            workspace.set_viewport_in(Win::Adjutant, viewport, scale, inset)?;
+        } else if !workspace.open_adjutant(viewport, scale, inset)? {
+            return Ok(());
+        }
+        let (target, view) = offscreen_target(workspace.gpu(), viewport);
+        self.adjutant = Some((target, view, viewport, scale));
+        if !there && !quiet {
+            self.focus(workspace, Win::Adjutant);
+        }
+        Ok(())
+    }
+
     /// Do with the windows what the workspace asks, as the app does
     /// after whatever happens.
     fn serve(&mut self, workspace: &mut Workspace) -> Result<()> {
@@ -305,6 +338,19 @@ impl Windows {
                             self.log.push(format!("window opened: session {session}"));
                         }
                     }
+                    Order::OpenAdjutant { quiet } => {
+                        let (size, scale) = self.adjutant_first;
+                        self.adjutant(workspace, size, scale, quiet)?;
+                        self.log.push("window opened: adjutant".to_owned());
+                    }
+                    Order::CloseAdjutant => {
+                        self.adjutant = None;
+                        self.mods.retain(|(of, _)| *of != Win::Adjutant);
+                        if self.aim == Win::Adjutant {
+                            self.aim = Win::Main;
+                        }
+                        self.log.push("window closed: adjutant".to_owned());
+                    }
                     Order::Close(session) => {
                         self.pops.retain(|pop| pop.session != session);
                         self.mods.retain(|(of, _)| *of != Win::Pop(session));
@@ -317,12 +363,14 @@ impl Windows {
                         let known = match win {
                             Win::Main => true,
                             Win::Pop(id) => self.pops.iter().any(|pop| pop.session == id),
+                            Win::Adjutant => self.adjutant.is_some(),
                         };
                         if known {
                             self.focus(workspace, win);
                             self.log.push(match win {
                                 Win::Main => "window raised: main".to_owned(),
                                 Win::Pop(id) => format!("window raised: session {id}"),
+                                Win::Adjutant => "window raised: adjutant".to_owned(),
                             });
                         }
                     }
@@ -335,6 +383,9 @@ impl Windows {
     fn render(&self, workspace: &mut Workspace) -> Result<()> {
         for pop in &self.pops {
             workspace.render_popout(pop.session, &pop.view)?;
+        }
+        if let Some((_, view, ..)) = &self.adjutant {
+            workspace.render_in(Win::Adjutant, view)?;
         }
         Ok(())
     }
@@ -374,6 +425,14 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
     let mut windows = Windows {
         main: (target, view, viewport),
         pops: Vec::new(),
+        adjutant: None,
+        adjutant_first: (
+            (
+                popout::ADJUTANT_FIRST.0 as f32,
+                popout::ADJUTANT_FIRST.1 as f32,
+            ),
+            scale,
+        ),
         aim: Win::Main,
         first: (
             (popout::FIRST_SIZE.0 as f32, popout::FIRST_SIZE.1 as f32),
@@ -567,6 +626,12 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             "on" => {
                 windows.aim = match arg.split_once(':') {
                     None if arg == "main" => Win::Main,
+                    None if arg == "adjutant" => {
+                        if windows.adjutant.is_none() {
+                            bail!("on: Adjutant's window is not open");
+                        }
+                        Win::Adjutant
+                    }
                     Some(("pop", session)) => {
                         let session = parse_session(session)?;
                         if !workspace.popouts().contains(&session) {
@@ -574,7 +639,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                         }
                         Win::Pop(session)
                     }
-                    _ => bail!("on:main|pop:<session>"),
+                    _ => bail!("on:main|adjutant|pop:<session>"),
                 };
             }
             "hook" => {
@@ -703,6 +768,42 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 workspace.apply_hook(&event);
             }
             "activate" => workspace.activate(arg.parse()?),
+            // adjutant:open[:WxH[:SCALE]] opens Adjutant's window, that many points
+            // large on a display of that scale, or gives it that size if it is open;
+            // adjutant:close closes it as its close button does; adjutant:show is
+            // its key; adjutant:made-up has made-up machines to choose from, and
+            // adjutant:press:BUTTON presses the button that `dump` calls so. (It must
+            // be on: "adjutant": true in the config, and what it has to show is made
+            // up: HEXCODE_ADJUTANT=usual, nothing, unconnected or crowded.) on:adjutant
+            // has the steps that type and point be for its window.
+            "adjutant" => match arg.split_once(':').unwrap_or((arg, "")) {
+                ("open", rest) => {
+                    let (size, on) = windows.adjutant_first;
+                    let mut parts = rest.splitn(2, ':');
+                    let size = match parts.next().filter(|size| !size.is_empty()) {
+                        Some(size) => {
+                            let (w, h) = size
+                                .split_once('x')
+                                .ok_or_else(|| anyhow!("adjutant:open[:<w>x<h>[:<scale>]]"))?;
+                            (w.parse()?, h.parse()?)
+                        }
+                        None => size,
+                    };
+                    let on = parts.next().map(str::parse).transpose()?.unwrap_or(on);
+                    workspace.pump();
+                    windows.adjutant(&mut workspace, size, on, false)?;
+                    if windows.adjutant.is_none() {
+                        bail!("adjutant:open: it is not switched on");
+                    }
+                    run_for(&mut workspace, &mut windows, Duration::from_millis(60))?;
+                }
+                ("close", _) => workspace.close_adjutant(),
+                _ => {
+                    run_for(&mut workspace, &mut windows, Duration::ZERO)?;
+                    workspace.adjutant_step(arg)?;
+                    run_for(&mut workspace, &mut windows, Duration::from_millis(40))?;
+                }
+            },
             // drop:X,Y:PATH[|PATH...] drops files on the window at a point
             // (drop::PATH with no point: wherever the pointer is not
             // known to be).
@@ -725,7 +826,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 let (win, what) = match arg.strip_prefix("pop:").map(|rest| rest.split_once(':')) {
                     Some(Some((session, what))) => (Win::Pop(parse_session(session)?), what),
                     Some(None) => bail!("window:pop:<session>:unfocused|focused|hidden|shown"),
-                    None => (Win::Main, arg),
+                    None => match arg.strip_prefix("adjutant:") {
+                        Some(what) => (Win::Adjutant, what),
+                        None => (Win::Main, arg),
+                    },
                 };
                 // (window:pop:ID:WxH[:SCALE] is its being dragged to that
                 // size, in points, or to a display of that scale; and
@@ -1133,6 +1237,14 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // (shot:pop:FILE of the first there is).
             "shot" => {
                 run_for(&mut workspace, &mut windows, Duration::ZERO)?;
+                if let Some(file) = arg.strip_prefix("adjutant:") {
+                    let Some((target, _, viewport, _)) = &windows.adjutant else {
+                        bail!("shot:adjutant: its window is not open");
+                    };
+                    let rgba = gpu::read_texture(workspace.gpu(), target)?;
+                    save_png(Path::new(file), viewport.0, viewport.1, &rgba)?;
+                    continue;
+                }
                 match arg.strip_prefix("pop:") {
                     None => {
                         let (target, _, viewport) = &windows.main;
@@ -1232,6 +1344,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 // were not drawn again.)
                 let mut same = 0u32;
                 let mut due = Some(Instant::now());
+                let mut adjutant = (0u32, due.filter(|_| windows.adjutant.is_some()));
                 // (One that cannot be seen is not drawn to begin with
                 // either: nothing asks for it.)
                 let mut pops: Vec<(SessionId, u32, Option<Instant>)> = windows
@@ -1257,6 +1370,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                             info.deadline
                         };
                     }
+                    if let Some((_, view, ..)) = &windows.adjutant
+                        && (stale.contains(&Win::Adjutant)
+                            || adjutant.1.is_some_and(|at| at <= now))
+                    {
+                        let info = workspace.render_in(Win::Adjutant, view)?;
+                        adjutant = (adjutant.0 + 1, info.deadline);
+                    }
                     for (session, drawn, due) in &mut pops {
                         let Some(pop) = windows.pops.iter().find(|pop| pop.session == *session)
                         else {
@@ -1277,6 +1397,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 println!("frames: {frames} in {arg} ms");
                 if same > 0 {
                     println!("frames the same as the one before, not drawn again: {same}");
+                }
+                if windows.adjutant.is_some() {
+                    println!("frames: {} in {arg} ms (Adjutant's window)", adjutant.0);
                 }
                 for (session, drawn, _) in pops {
                     println!("frames: {drawn} in {arg} ms (session {session}'s own window)");
@@ -1336,13 +1459,20 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 for line in windows.log.drain(..) {
                     println!("{line}");
                 }
+                for line in workspace.describe_adjutant_window() {
+                    println!("{line}");
+                }
                 for session in workspace.popouts() {
                     if workspace.take_title_double_click_in(Win::Pop(session)) {
                         println!("title bar: double-clicked (session {session}'s own window)");
                     }
                 }
-                if let Win::Pop(session) = windows.aim {
-                    println!("steps are for: session {session}'s own window");
+                match windows.aim {
+                    Win::Pop(session) => {
+                        println!("steps are for: session {session}'s own window");
+                    }
+                    Win::Adjutant => println!("steps are for: Adjutant's window"),
+                    Win::Main => {}
                 }
                 // Links that were clicked. Tests never open one: nothing
                 // here starts a browser.

@@ -29,6 +29,10 @@ pub struct View {
     pub troubles: Vec<Trouble>,
     /// Where a new ticket can go.
     pub lists: Vec<TicketList>,
+    /// What the user says of themself and their work, and how they want requests to
+    /// be treated: the first order that fits is taken.
+    pub about: String,
+    pub orders: Vec<Order>,
 }
 
 /// One thing somebody wants, with all that belongs to it.
@@ -49,7 +53,13 @@ pub struct Request {
     pub tickets: Vec<Arc<Ticket>>,
     /// A ticket it may belong to.
     pub suggestion: Option<Suggestion>,
-    pub place: Option<Place>,
+    pub target: Option<Target>,
+    /// Why it is opened there, in words for the user; and where else it might be,
+    /// three at most.
+    pub target_why: String,
+    pub others: Vec<Target>,
+    /// The order it was treated by.
+    pub order: Option<u64>,
     pub prompt: Draft,
     pub session: Option<Linked>,
     /// Once a session is done with it: a comment for the ticket, and a reply to
@@ -121,8 +131,8 @@ pub struct Message {
     pub text: String,
     /// What is quoted of earlier ones, shown when asked for.
     pub quoted: String,
-    /// The names of what is attached. (None of it is fetched.)
-    pub attached: Vec<String>,
+    /// What is attached. (None of it is fetched until it is asked for.)
+    pub attached: Vec<Attachment>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -166,6 +176,60 @@ pub struct Place {
     pub dir: String,
 }
 
+/// A folder somebody works in, on one machine, and what was talked about there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Project {
+    pub place: Place,
+    /// Git's origin, where it is known: the same on every machine.
+    pub origin: Option<String>,
+    pub last: Option<SystemTime>,
+    pub conversations: Vec<Conversation>,
+    /// Since when this is all that is known, its machine being out of reach.
+    pub stale: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversation {
+    pub id: String,
+    /// The name it was given, or else the title Claude Code made for it.
+    pub title: String,
+    pub summary: String,
+    pub last: Option<SystemTime>,
+    pub open: bool,
+}
+
+/// How the user wants a kind of request to be treated.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    /// 0 for one that is not saved yet.
+    pub id: u64,
+    pub when: String,
+    pub then: String,
+    pub target: Option<Target>,
+    /// How many requests it was used for that are here now.
+    pub used: usize,
+}
+
+/// Where a request is opened.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// A new session in a project.
+    New(Place),
+    /// One conversation, resumed if it is not open.
+    Conversation {
+        place: Place,
+        id: String,
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub bytes: u64,
+}
+
 /// A text a model writes, and how far it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Draft {
@@ -188,6 +252,8 @@ pub struct Linked {
     pub place: Place,
     pub name: String,
     pub state: SessionState,
+    /// Its machine cannot be reached: how it does is what was last heard.
+    pub unreachable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -274,10 +340,30 @@ pub enum Command {
     WritePrompt(RequestId),
     /// What the user made of the prompt.
     SetPrompt(RequestId, String),
-    SetPlace(RequestId, Place),
+    SetTarget(RequestId, Target),
+    /// What the user says of themself and their work.
+    SetAbout(String),
+    /// A new order, or one that was changed.
+    SaveOrder(Order),
+    RemoveOrder(u64),
+    /// Put an order at this place in the list.
+    MoveOrder(u64, usize),
+    /// What the user says of how a request was treated: it comes back as an
+    /// [`Event::OrderDraft`].
+    Tell(RequestId, String),
+    /// Treat this one request by an order that is not kept.
+    UseOnce(RequestId, Order),
+    /// Fetch what is attached to a message, by its place in its thread.
+    Fetch {
+        request: RequestId,
+        thread: String,
+        message: usize,
+        attachment: String,
+    },
     ShowUnassigned(bool),
-    /// The projects there are to choose from, the likeliest first.
-    Places(Vec<Place>),
+    /// The projects of every machine and what was talked about in them, this
+    /// machine's first.
+    Projects(Vec<Project>),
     /// A session was started from a request, or how one that was is doing. `said` is
     /// the last it said, once it is done.
     Session {
@@ -307,11 +393,25 @@ pub enum Which {
 
 /// What the engine says once, and only to the window that asked.
 #[derive(Clone, Debug)]
+// (There is never more than a handful of them at a time.)
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     TicketDraft {
         request: RequestId,
         title: String,
         text: String,
+    },
+    /// What became of what the user told Adjutant: a new order, or `was` changed.
+    OrderDraft {
+        request: RequestId,
+        order: Order,
+        was: Option<Order>,
+    },
+    /// An attachment is here, or could not be fetched, and why.
+    Fetched {
+        request: RequestId,
+        attachment: String,
+        path: Result<std::path::PathBuf, String>,
     },
     /// Something the user did has worked, or has not, and why.
     Did(Result<String, String>),

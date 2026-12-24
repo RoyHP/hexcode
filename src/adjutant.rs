@@ -22,7 +22,14 @@ use std::sync::{
     mpsc::{Receiver, Sender, channel},
 };
 
+pub mod colours;
+pub mod edit;
+pub mod layout;
+pub mod made_up;
 pub mod model;
+pub mod page;
+pub mod text;
+pub mod window;
 
 pub use model::*;
 
@@ -58,6 +65,13 @@ pub fn pair(wake: Arc<dyn Fn() + Send + Sync>) -> (Adjutant, Desk) {
         wake,
     };
     (window, desk)
+}
+
+/// The one place an engine is started from: `made_up` is one with nothing behind it,
+/// for tests and pictures. (The real one goes here. Until then there is one that has
+/// nothing to show and nothing connected.)
+pub fn start(made_up: Option<made_up::Scene>, wake: Arc<dyn Fn() + Send + Sync>) -> Adjutant {
+    made_up::start(made_up.unwrap_or(made_up::Scene::Unconnected), wake)
 }
 
 impl Adjutant {

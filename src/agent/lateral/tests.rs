@@ -1085,7 +1085,7 @@ fn first_said(hub: &Arc<Hub>, first: Frame, then_over: bool) -> Vec<Frame> {
     let (input, _queued) = mpsc::sync_channel::<Vec<u8>>(4);
     let mut said = Vec::new();
     thread::scope(|scope| {
-        let served = scope.spawn(|| client(far, hub, &input, &master));
+        let served = scope.spawn(|| client(far, hub, &input, &master, Path::new("/dev/null/last")));
         // (Before it is asked: it may have hung up a moment after.)
         near.set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();

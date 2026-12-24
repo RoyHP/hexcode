@@ -53,12 +53,17 @@ impl Workspace {
                 }
                 id
             }
+            // (What is typed there goes to no session.)
+            Win::Adjutant => return None,
         };
         self.slot(id).filter(|slot| !slot.exited).map(|_| id)
     }
 
     /// Whether something is being composed, and shown, in a window.
     pub fn composing_in(&self, win: Win) -> bool {
+        if win == Win::Adjutant {
+            return self.adjutant_composing();
+        }
         self.composition
             .as_ref()
             .is_some_and(|c| c.win == win && c.shown.is_some())
@@ -67,6 +72,9 @@ impl Workspace {
     /// What an input method is composing in a window: `text`, with its
     /// caret `caret` bytes in. Empty, nothing is being composed there.
     pub fn compose_in(&mut self, win: Win, text: &str, caret: Option<usize>) {
+        if win == Win::Adjutant {
+            return self.adjutant_compose(text, caret);
+        }
         // (Under an open picture nothing is composed at all, not even to
         // be shown nowhere.)
         if text.is_empty() || self.viewer_over(win) {
@@ -131,6 +139,9 @@ impl Workspace {
     /// is composed begins, as its left, top, width and height in the
     /// window's pixels. None where no session has the keyboard there.
     pub fn ime_spot_in(&self, win: Win) -> Option<[f32; 4]> {
+        if win == Win::Adjutant {
+            return self.adjutant_caret();
+        }
         let id = self.typing_target(win)?;
         let slot = self.slot(id)?;
         let (x, y) = slot.session.ime_cell()?;
@@ -143,6 +154,7 @@ impl Workspace {
                 Vec2::new(cx, cy) - size / 2.0
             }
             Win::Pop(_) => self.pops.term_corner(id)?,
+            Win::Adjutant => return None,
         };
         let grid = slot.session.grid();
         let (w, h) = (grid.cell_w as f32, grid.cell_h as f32);
@@ -172,11 +184,13 @@ impl Workspace {
             let scale = match win {
                 Win::Main => self.scale,
                 Win::Pop(id) => self.pops.scale_of(id).unwrap_or(self.scale),
+                Win::Adjutant => self.scale,
             };
             let at = |v: f32| (v / scale).round();
             let place = match win {
                 Win::Main => "the main window".to_owned(),
                 Win::Pop(id) => format!("session {id}'s own window"),
+                Win::Adjutant => "Adjutant's window".to_owned(),
             };
             lines.push(format!(
                 "typing spot: {},{} {}x{} in {place}",

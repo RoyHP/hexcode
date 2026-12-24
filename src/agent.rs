@@ -80,7 +80,7 @@ const NO_DESKTOP: &str = "HEXCODE_AGENT_NO_DESKTOP";
 /// Every file a session keeps in the state directory under its id. (Its
 /// links, and the folder its `pbcopy` is in, are named otherwise: see
 /// `remove_session_files`.)
-const SESSION_FILES: [&str; 8] = [
+const SESSION_FILES: [&str; 9] = [
     "sock",
     "hook.sock",
     "spec",
@@ -91,6 +91,9 @@ const SESSION_FILES: [&str; 8] = [
     // Which copy of the app has taken a session that none started (see
     // `lateral`).
     "owner",
+    // There while the last words of each of its turns are wanted (see
+    // `Frame::Last`).
+    "last",
 ];
 
 /// What the copy of the agent that sessions run under is called, beside
@@ -262,6 +265,36 @@ pub fn main() {
             );
             0
         }
+        // Every project here with what was talked about in it lately, for somebody
+        // to choose from; and one conversation, before it is opened (see
+        // `history::worked` and `history::look_up`).
+        Some("list-work") => {
+            let since = args
+                .get(1)
+                .and_then(|since| since.parse().ok())
+                .unwrap_or(0);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let worked = history::worked(since, &open_here());
+            println!("{}", history::worked_to_json(now, &worked));
+            0
+        }
+        Some("look-up") => {
+            let text = |at: usize| {
+                let bytes = protocol::from_hex(args.get(at)?)?;
+                String::from_utf8(bytes)
+                    .ok()
+                    .filter(|text| !text.is_empty())
+            };
+            let found = history::look_up(
+                &text(1).unwrap_or_default(),
+                text(2).as_deref(),
+                &open_here(),
+            );
+            println!("{}", found.to_json());
+            0
+        }
         // A project's files, and what has changed in it: what the app
         // answers for itself about one on its own Mac (see `changes`).
         Some("changes") => {
@@ -335,6 +368,12 @@ pub fn list_dirs(args: &[String]) -> String {
     }
 }
 
+/// The conversations that are open in sessions of the agent on this machine, as far
+/// as their daemons say.
+pub fn open_here() -> Vec<String> {
+    lateral::open_here().unwrap_or_default()
+}
+
 // ---- hook helper ---------------------------------------------------------
 
 /// Whether an event from a session is a status-line update.
@@ -356,7 +395,11 @@ fn hook(socket: &str) {
     {
         return;
     }
-    if let Some(slim) = protocol::slim_hook_payload(&payload) {
+    // (The file is beside the socket: see `Frame::Last`.)
+    let last = socket
+        .strip_suffix(".hook.sock")
+        .is_some_and(|id| Path::new(&format!("{id}.last")).exists());
+    if let Some(slim) = protocol::slim_hook(&payload, last) {
         send_to_daemon(socket, &slim);
     }
 }
@@ -1603,13 +1646,15 @@ fn run_session(id: &str, state: &Path) -> io::Result<Whose> {
     // Connections from the app.
     let hear_apps = |listener: UnixListener| {
         let (hub, input, master) = (hub.clone(), input.clone(), master.clone());
+        let last = path("last");
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let hub = hub.clone();
                 let input = input.clone();
                 let master = master.clone();
-                thread::spawn(move || client(stream, &hub, &input, &master));
+                let last = last.clone();
+                thread::spawn(move || client(stream, &hub, &input, &master, &last));
             }
         });
     };
@@ -2095,6 +2140,7 @@ fn client(
     hub: &Arc<Hub>,
     input: &mpsc::SyncSender<Vec<u8>>,
     master: &Mutex<Box<dyn MasterPty + Send>>,
+    last: &Path,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reading = match stream.try_clone() {
@@ -2204,6 +2250,13 @@ fn client(
                 let _ = input.try_send(data);
             }
             Ok(Some(Frame::Resize(size))) => resize(size),
+            // (The hooks' helper looks for the file: see `hook`.)
+            Ok(Some(Frame::Last(true))) => {
+                let _ = fs::write(last, b"");
+            }
+            Ok(Some(Frame::Last(false))) => {
+                let _ = fs::remove_file(last);
+            }
             // The session is ended (see `end_program`). The connection
             // stays: word that the program has gone comes over it.
             Ok(Some(Frame::Kill)) => {
@@ -2374,7 +2427,7 @@ mod tests {
             let master: Mutex<Box<dyn MasterPty + Send>> = Mutex::new(pair.master);
             let (input, _queued) = mpsc::sync_channel::<Vec<u8>>(4);
             thread::scope(|scope| {
-                scope.spawn(|| client(agent, &hub, &input, &master));
+                scope.spawn(|| client(agent, &hub, &input, &master, Path::new("/dev/null/last")));
                 let hello = protocol::Hello {
                     offset,
                     ..Default::default()
@@ -2423,7 +2476,8 @@ mod tests {
         let master: Mutex<Box<dyn MasterPty + Send>> = Mutex::new(pair.master);
         let (input, _queued) = mpsc::sync_channel::<Vec<u8>>(4);
         thread::scope(|scope| {
-            let served = scope.spawn(|| client(agent, &hub, &input, &master));
+            let served =
+                scope.spawn(|| client(agent, &hub, &input, &master, Path::new("/dev/null/last")));
             Frame::Hello(protocol::Hello::default())
                 .write(&mut app)
                 .unwrap();
