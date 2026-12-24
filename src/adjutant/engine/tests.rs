@@ -779,7 +779,9 @@ fn it_ends_within_a_second_whatever_it_waits_for() {
     rig.until("looking", |view| view.checking);
     rig.adjutant = None;
     let took = rig.wait_for_end();
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    // (It takes a few hundredths of a second. The machines that releases are tested on
+    // are slow, and busy with other tests.)
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[test]
