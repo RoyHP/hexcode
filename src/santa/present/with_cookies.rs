@@ -264,6 +264,23 @@ fn what_is_out_of_sight_gives_way_to_what_comes_of_either_kind() {
         assert_eq!(present.each().count(), MOST.min(nth + 2));
     }
     assert_eq!(looks(&present, &hidden, now, at).len(), MOST);
+    // Of two out of sight the one that has lain there longer goes, though it is a
+    // cookie and the other a present.
+    let mut present = Present::default();
+    let later = now + secs(1800.0);
+    present.rest(now, WALL, of_cookie(4), Home::Window(99), 0.2);
+    present.rest(later, clock(now, later), 1, Home::Window(99), 0.7);
+    let mut at = later + secs(30.0);
+    for design in [2, of_cookie(6)] {
+        assert!((0..30).any(|_| {
+            let one = thrown(&mut dice, design, VIEW, at);
+            present.let_go(one, clock(now, at), &hidden, PIXEL, None)
+        }));
+        at += secs(10.0);
+        tend(&mut present, &hidden, now, at);
+    }
+    let left: Vec<usize> = present.gifts.iter().map(|gift| gift.design).collect();
+    assert_eq!(left, [1, 2, of_cookie(6)]);
 }
 
 #[test]

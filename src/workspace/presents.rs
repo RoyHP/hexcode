@@ -1007,7 +1007,11 @@ impl Workspace {
     fn over_santa(&self) -> bool {
         let busy = self.selecting || self.mouse_captured || self.drag.is_some();
         let free = self.mouse_inside && !busy;
-        free && self.santa.gives() && self.on_santa(Instant::now())
+        // (With as many there as there may be he keeps what he has, and a click goes
+        // to what is under him.)
+        let winters = |look: &&santa::present::Look| look.kind() != Kind::Parcel;
+        let room = self.gift.look.iter().filter(winters).count() < santa::present::MOST;
+        free && room && self.santa.gives() && self.on_santa(Instant::now())
     }
 
     /// Whether the pointer is on the sleigh as it flies.
@@ -1170,7 +1174,8 @@ impl Workspace {
     /// The steps for a cookie (`kind`) are the same, with the cookie's number or
     /// its name for the design (chance picks the one a flight lets go, if none
     /// is given), but for `eat`, which is what `open` is to a present; there is
-    /// no `gift` and no `send`. Each kind's steps leave the other where it is.
+    /// no `gift` and no `send`. Each kind's steps leave the other where it is, but
+    /// that one more than there may be of the two together takes the place of one.
     pub fn present_command(&mut self, kind: Kind, command: &str) -> Result<()> {
         use crate::valentine::{parcels::Parcel, sweets};
         use santa::present::{Aim, DESIGNS, Drop, Home, Leaving, of_cookie, of_parcel};
@@ -2981,6 +2986,8 @@ pub(super) mod tests {
         if count(&t) == santa::present::MOST {
             assert!(!t.w.press_on_santa(MouseButton::Left, Instant::now()));
             assert!(t.w.santa.gives());
+            // Nor is there a hand over it, as it would take no click.
+            assert!(!t.w.over_santa());
         }
     }
 

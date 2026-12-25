@@ -1350,6 +1350,20 @@ impl Present {
         self.gifts.iter().filter(shares).count()
     }
 
+    /// Of those counted with a kind, the one that has lain there the longest
+    /// out of sight, `seen` being whether each is to be seen: a present or a
+    /// cookie, whichever came first.
+    fn oldest(&self, kind: Kind, seen: &[bool]) -> Option<usize> {
+        let hidden = self.gifts.iter().zip(seen).enumerate();
+        let since = hidden.filter_map(|(at, (gift, seen))| match gift.stage {
+            Stage::Resting { wall, .. } if !seen && gift.kind().shares(kind) => Some((at, wall)),
+            _ => None,
+        });
+        since
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(at, _)| at)
+    }
+
     /// Keep one more: a present after the presents there are and before the
     /// cookies, a cookie last. Returns where it is among them.
     /// (`wall` is what its wiggles are worked out from, with which it is.)
@@ -1427,8 +1441,7 @@ impl Present {
         // as that one of them is out of sight.)
         let (mut seen, mut stood) = (in_the_way, places);
         while self.among(kind) >= kind.most()
-            && let Some(oldest) = (self.gifts.iter().zip(&seen))
-                .position(|(gift, seen)| gift.kind().shares(kind) && !seen)
+            && let Some(oldest) = self.oldest(kind, &seen)
         {
             self.gifts.remove(oldest);
             seen.remove(oldest);
@@ -3349,7 +3362,7 @@ mod tests {
             }
         }
         // That was every case there is: no room for any, room for one or
-        // a few, and room for all five.
+        // a few, and room for as many as there may be.
         assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
     }
 

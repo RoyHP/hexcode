@@ -13,9 +13,9 @@
 //! ended and the pause after it is over, ahead of all else that waits.
 //!
 //! Each flight has one thing to give, a present (see `present`) or a Christmas
-//! cookie (see `cookie`), and on some it lets that go on its way by itself. On the three days before Christmas Eve it comes more often
-//! each day, and on the Eve and Christmas Day every five minutes, with
-//! something each time: see `eve`.
+//! cookie (see `cookie`), and on some it lets that go on its way by itself. On
+//! the three days before Christmas Eve it comes more often each day, and on the
+//! Eve and Christmas Day every five minutes, with something each time: see `eve`.
 
 mod art;
 pub mod cookie;

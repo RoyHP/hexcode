@@ -2778,7 +2778,7 @@ over (`Present::make_way`). The steps are `cookie:fly`, `cookie:fall`,
 number (1 to 24) or name (`gingerbread-man`) where that has its design;
 `cookie:eat` eats the first at rest as a click does, and `cookie:eat:MS` keeps
 it that far eaten (`src/santa/cookie/eating.rs`). Each kind's steps leave the
-other alone. `dump` has a `cookie:` line in the words of the `present:` one,
+other alone, but that `add` puts one in the place of another where there are three. `dump` has a `cookie:` line in the words of the `present:` one,
 and tells of one being eaten in the `opened:` line. With
 `HEXCODE_COOKIE_PICTURES` set to a folder, `cargo test
 the_cookies_can_be_looked_at` writes sheets of them there.

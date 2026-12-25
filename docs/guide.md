@@ -2185,8 +2185,8 @@ within a minute, and there is none until the next storm (and where a tag or a bu
 is none at all). Ordinary snow builds none. Where the snowball has rolled through a storm's bank, the snow fills its track again in a
 few minutes. Once an hour or twice (about every forty-five minutes) in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
-can be seen just then and is large enough for it. A click on it is its own while it still has something to leave, and
-otherwise goes to what is under it. About one time in
+can be seen just then and is large enough for it. A click on it is its own while it still has something to leave and there
+is room for that, and otherwise goes to what is under it. About one time in
 two it lets something go, which grows as it comes. It is one thing each time, a present or a Christmas cookie: with forty-three
 gifts and twenty-four cookies to be had, about two in three are presents. Two times in three a present drifts down slowly, swaying a little, and
 stops in mid-air, where it hovers, up and down by a few points, with a small shadow under it; the third time it falls

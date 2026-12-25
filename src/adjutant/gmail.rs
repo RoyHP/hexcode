@@ -160,7 +160,7 @@ pub fn said(failure: &Failure) -> (String, bool) {
     };
     match why {
         "invalid_grant" => (
-            "Google ended this sign-in. Sign in again. (Google does this every seven days while your project is in testing. Publish it to stop that.)"
+            "Google ended this sign-in. Sign in again. (If you made the client as External and it is still in testing, Google does this every seven days.)"
                 .to_owned(),
             true,
         ),

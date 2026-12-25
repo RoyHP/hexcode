@@ -2592,7 +2592,7 @@ impl<'a> Frame<'a> {
             flow.gap(4.0);
             flow.text(
                 "You can add another account. A client from Google's setup page works for one \
-                 account only, so make another there.",
+                 account only, so make another there, signed in to the one you add.",
                 soft,
                 false,
             );
