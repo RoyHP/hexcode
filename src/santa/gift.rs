@@ -136,9 +136,8 @@ pub const NOT_AGAIN: usize = 8;
 /// How many times as likely a dog toy is as another gift with the
 /// shepherd for a pet.
 const DOGGED: f64 = 3.0;
-/// How many times as likely a gift not had yet is as one had: presents and
-/// cookies alike.
-pub(super) const NOT_HAD: f64 = 3.0;
+/// How many times as likely a gift not had yet is as one had.
+const NOT_HAD: f64 = 2.0;
 
 impl Gift {
     /// Its name as the pet says it: "A bicycle", "Socks".
@@ -575,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gift_not_had_yet_is_three_times_as_likely_as_once_it_was() {
+    fn a_gift_not_had_yet_is_twice_as_likely_as_once_it_was() {
         let draws = 60_000u64;
         for dog in [false, true] {
             let shares = |had: &dyn Fn(usize) -> bool| {
@@ -597,7 +596,7 @@ mod tests {
             let new = sum(&even, 1) * sum(&odd, 0);
             let old = sum(&even, 0) * sum(&odd, 1);
             let ratio = (new / old).sqrt();
-            assert!((2.8..=3.2).contains(&ratio), "{dog}: {ratio}");
+            assert!((1.88..=2.12).contains(&ratio), "{dog}: {ratio}");
             // With all of them had it is as with none.
             let (all, none) = (shares(&|_| true), shares(&|_| false));
             assert_eq!(all, none, "{dog}");

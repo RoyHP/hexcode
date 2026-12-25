@@ -2591,11 +2591,17 @@ impl<'a> Frame<'a> {
         } else {
             flow.gap(4.0);
             flow.text(
-                "You can add another account, with the same client or a different one.",
+                "You can add another account. A client from Google's setup page works for one \
+                 account only, so make another there.",
                 soft,
                 false,
             );
         }
+        flow.gap(8.0);
+        flow.buttons(&[Button::new(
+            "open Google's setup page",
+            Do::Browse(GMAIL_SETUP.to_owned()),
+        )]);
         flow.gap(10.0);
         self.to_connect(
             flow,
@@ -2945,15 +2951,17 @@ fn has_drafts(request: &Request) -> bool {
 
 const HAND_OVER: &str = "open in Claude Code ⌘↩";
 
-/// Where a client id and its secret come from.
-const GMAIL_STEPS: [&str; 5] = [
-    "At console.cloud.google.com, create a project and turn on the Gmail API in it.",
-    "Under Google Auth Platform, name the app and choose External (or Internal, if it's in \
-     your own company).",
-    "Under Audience, press Publish app. While it's in testing, Google signs you out every week.",
-    "Under Clients, create one of type Desktop app, and copy its ID and secret here.",
-    "When you sign in, Google says it hasn't verified the app. It's your own, so go on: press \
-     Advanced.",
+/// Where a client id and its secret come from: Google's page for a client that works for
+/// the account that makes it and no other. It makes the project, turns the Gmail API on,
+/// and needs nothing published or verified, and its sign-ins don't end after a week.
+const GMAIL_SETUP: &str =
+    "https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop";
+const GMAIL_STEPS: [&str; 3] = [
+    "Open Google's setup page, signed in to the account whose mail you want.",
+    "The type is Desktop app. Leave the box about an AI-powered agent empty, agree to Google's \
+     policy, and press Continue.",
+    "Copy the client's ID and secret here. Then sign in with that same account. (If it's a \
+     company's, the company may have to allow it first.)",
 ];
 
 /// What a request is called.

@@ -2473,13 +2473,13 @@ pub(super) mod tests {
         let even = 10.0 / all as f64;
         assert!((new(&t) - even).abs() < 0.02, "{}", new(&t));
         // All the others had, as the settings file has it: each of the ten is
-        // three times as likely as one of those.
+        // twice as likely as one of those.
         for gift in &santa::gift::GIFTS[10..] {
             let number = u64::from(gift.number);
             let now = crate::config::achievements::now();
             t.w.options.config.achievements.had(Gifts, number, now);
         }
-        let more = 30.0 / (30.0 + (all - 10) as f64);
+        let more = 20.0 / (20.0 + (all - 10) as f64);
         assert!((new(&t) - more).abs() < 0.02, "{} {more}", new(&t));
         // Of the ten, had but for one: that one, and not the one beside it.
         for gift in santa::gift::GIFTS[..10]

@@ -1846,8 +1846,11 @@ drafts and sign-ins on this Mac) or delete it.
 "connections", at the top of the window, has everything it needs. Passwords and keys
 are kept in this Mac's Keychain.
 
-- **Gmail**, with a client of your own that Google gives you: the window lists the
-  steps. Mail is only read. Nothing is sent, moved or marked, and pictures in a mail
+- **Gmail**, with a client of your own that Google gives you on one page, which the
+  window opens: choose nothing but a name, agree to Google's policy, and copy the ID and
+  the secret it shows. It works only for the account that made it, so each account you
+  add has one of its own. (A client made another way, of type "Desktop app", will do as
+  well.) Mail is only read. Nothing is sent, moved or marked, and pictures in a mail
   are never fetched.
 - **ClickUp**, with a personal token (Settings, Apps, API Token). Tickets change only
   when you press a button that says so.
@@ -2214,7 +2217,7 @@ there at once, each clear of the others; one on the window of a session that is 
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, in mid-air too, one of forty-three: toys,
 things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). One you have not
-had yet is three times as likely as it is once you have. Each is as large
+had yet is twice as likely as it is once you have. Each is as large
 as it needs to be, up to 64 points across and 60 high, and so often larger than its box. Its name comes
 up under it, "NEW" beside the name the first time that gift comes out that winter, and the pet says what it is; Cosmo, given
 a toy for a dog, is beside himself with it for as long as it is there. The gift stays for seven seconds from when
