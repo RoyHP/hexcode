@@ -513,6 +513,9 @@ impl Workspace {
         if more {
             (self.waker)();
         }
+        // Another Mac is found to be nearer or further than its line says. (Once
+        // for the line, whichever of its sessions knows it first.)
+        changed |= self.window_visible && self.delays_changed();
         // What was asked of a project's files has been answered.
         changed |= self.pump_changes();
         // A path the pointer is on is a picture's after all: as if it had

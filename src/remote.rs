@@ -2586,7 +2586,8 @@ impl Worker {
         });
         // How long the way is: as all others on the link have it, or this
         // connection's own.
-        let delay = lease.as_ref().map(link::Lease::delay).unwrap_or_default();
+        let way = lease.as_ref().map(link::Lease::delay).unwrap_or_default();
+        let mut delay = delay::Asker::on(way);
         let ping = |word: u64| {
             Frame::Go(protocol::Go {
                 ping: Some(word),
@@ -2618,7 +2619,8 @@ impl Worker {
                 break;
             }
             if welcomed.is_some() {
-                if let Some(word) = delay.ask() {
+                let held_back = self.shared.pending.load(Ordering::SeqCst) > HIGH_WATER;
+                if let Some(word) = delay.ask(!held_back) {
                     let _ = outgoing.send(ping(word));
                 }
                 self.set_delay(delay.shown());
@@ -2864,6 +2866,7 @@ impl Worker {
         }
 
         // (The next connection may go another way.)
+        drop(delay);
         self.set_delay(None);
         // Whatever picture was on its way over this connection is not
         // coming: whoever asked is told now.

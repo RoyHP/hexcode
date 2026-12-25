@@ -29,8 +29,9 @@ too narrow for the words on one of them) and a **+** that opens the
 new-session panel with that machine already chosen. The delay is how long a
 key you type there takes to reach that Mac and be answered, before Claude Code has
 done anything with it. It is measured every five seconds while the window can
-be seen, once for each machine however many sessions it has, and is amber from 50 ms
-on, where typing begins to feel slow. While the connection is down there is none. The chip is blue, and
+be seen, once for each machine: its sessions share a connection (of any that have one
+of their own, the longest is said). It is amber from 50 ms on, where typing begins to
+feel slow. While the connection is down there is none. The chip is blue, and
 amber while a connection to the machine is down: while one of its previews
 carries the sign for no connection, that is, and not while a new session
 there is only being connected to. Where the stack is narrower still, or

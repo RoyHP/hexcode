@@ -305,6 +305,41 @@ fn an_agent_is_asked_for_a_path_that_was_cut_off_if_it_said_it_can_find_it() {
 }
 
 #[test]
+fn how_far_another_mac_is_is_drawn_when_it_is_known_and_when_it_changes() {
+    use crate::workspace::headings::HeadingText;
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("delay");
+    let id = w.session_on(&far, true);
+    let says = |w: &Workspace| {
+        w.headings.iter().find_map(|heading| match heading.text {
+            HeadingText::Machine { delay, .. } => Some(delay),
+            HeadingText::Project(_) => None,
+        })
+    };
+    assert_eq!(says(&w), Some(None));
+    // It is found with nobody doing anything, and that alone has the window draw:
+    // a session in which nothing stirs is no other reason to.
+    w.until("a delay", |w| {
+        // (Other tests hide their windows meanwhile.)
+        w.set_window_visible(true);
+        w.slot(id).unwrap().session.delay().is_some()
+    });
+    assert!(w.delays_changed() && w.pump());
+    w.arrange();
+    let known = says(&w).unwrap();
+    assert!(known.is_some());
+    // Drawn, it is no reason any more; and unseen it never is.
+    if w.slot(id).unwrap().session.delay() == known {
+        assert!(!w.delays_changed());
+    }
+    // The connection goes, and with it what was known.
+    far.set("cut", "");
+    w.until("the connection gone", |w| w.delays_changed());
+    assert!(w.pump() || !w.delays_changed());
+    w.remove(id);
+}
+
+#[test]
 fn a_path_is_parted_from_what_was_typed_and_never_by_a_key() {
     let Some(mut w) = workspace() else { return };
     let far = Far::new("parted");

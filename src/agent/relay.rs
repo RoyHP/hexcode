@@ -529,8 +529,22 @@ fn pipe(
     let (over, ended) = mpsc::channel::<()>();
     let app_gone = over.clone();
     let said_go = gate.clone();
+    // (A word is said back by a thread of its own: while the app takes nothing,
+    // it waits its turn, and what is typed after it is not to wait with it.)
+    let (pongs, to_say) = mpsc::channel::<u64>();
+    let pong = say.clone();
+    let say_back = move || {
+        for word in to_say {
+            let said = pong(Frame::Go(Go {
+                pong: Some(word),
+                ..Default::default()
+            }));
+            if !said {
+                return;
+            }
+        }
+    };
     let up = move || {
-        let pong = say.clone();
         let pictures = Server::new(home, Arc::new(say));
         app_to_daemon(from_app, &to_daemon, |said| match said {
             Said::Fetch(fetch) => pictures.ask(fetch),
@@ -540,11 +554,8 @@ fn pipe(
                 }
                 // (Said back in its turn, as an echo would be: how long
                 // that takes is what is asked.)
-                if go.ping.is_some() {
-                    pong(Frame::Go(Go {
-                        pong: go.ping,
-                        ..Default::default()
-                    }));
+                if let Some(word) = go.ping {
+                    let _ = pongs.send(word);
                 }
             }
         });
@@ -580,8 +591,12 @@ fn pipe(
             .name("from-daemon".into())
             .spawn(take)
             .is_ok(),
+        thread::Builder::new()
+            .name("say-back".into())
+            .spawn(say_back)
+            .is_ok(),
     ];
-    if started != [true; 3] {
+    if started != [true; 4] {
         return super::fail("could not reach the session", 4);
     }
     let _ = ended.recv();
@@ -1225,5 +1240,47 @@ mod tests {
             [b"a", b"b", b"c"].map(|key| Frame::Input(key.to_vec()))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The app takes nothing for a while (it has a flood of output to draw), and
+    /// was to have a word said back before a key was typed: the key goes on at
+    /// once, and the word is said when the app takes something again.
+    #[test]
+    fn a_key_does_not_wait_behind_a_word_that_cannot_be_said_back_yet() {
+        let mut rig = Rig::new(None);
+        let mut daemon = rig.daemon.try_clone().unwrap();
+        // (More than the pipe to the app holds.)
+        let flood = thread::spawn(move || {
+            for _ in 0..64 {
+                let some = wire(&[Frame::Output(vec![7; 16 * 1024])]);
+                if daemon.write_all(&some).is_err() {
+                    return;
+                }
+            }
+        });
+        // (Sooner, and there might be room for the word yet; that would be no
+        // fault, and nothing would be shown by it.)
+        thread::sleep(Duration::from_millis(300));
+        rig.app_writes(&[
+            Frame::Go(Go {
+                ping: Some(9),
+                ..Default::default()
+            }),
+            Frame::Input(vec![3]),
+        ]);
+        let mut daemon = rig.daemon.try_clone().unwrap();
+        assert!(matches!(
+            Frame::read(&mut daemon),
+            Ok(Some(Frame::Input(key))) if key == [3]
+        ));
+        let mut out = rig.app_out.try_clone().unwrap();
+        loop {
+            match Frame::read(&mut out).unwrap() {
+                Some(Frame::Go(go)) => break assert_eq!(go.pong, Some(9)),
+                Some(_) => {}
+                None => panic!("the word was never said back"),
+            }
+        }
+        let _ = flood;
     }
 }

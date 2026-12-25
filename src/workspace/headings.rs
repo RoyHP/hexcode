@@ -184,13 +184,23 @@ impl Workspace {
 
     /// How long a word takes to the machine these sessions are on and back, as
     /// far as any of them can tell. (They are on one connection, and say the
-    /// same.) While a connection is down nothing is said of it.
+    /// same; of any that have one of their own, the longest.) While a connection
+    /// is down nothing is said of it.
     pub(super) fn delay_of(&self, sessions: &[SessionId]) -> Option<u32> {
         if self.any_down(sessions) {
             return None;
         }
-        let mut slots = sessions.iter().filter_map(|&id| self.slot(id));
-        slots.find_map(|slot| slot.session.delay())
+        let slots = sessions.iter().filter_map(|&id| self.slot(id));
+        slots.filter_map(|slot| slot.session.delay()).max()
+    }
+
+    /// Whether any machine's line says something else of that than there is to
+    /// say now.
+    pub(super) fn delays_changed(&self) -> bool {
+        self.headings.iter().any(|heading| match &heading.text {
+            HeadingText::Machine { delay, .. } => *delay != self.delay_of(&heading.sessions),
+            HeadingText::Project(_) => false,
+        })
     }
 
     /// How many cells a machine's line has: it has no star before it,
