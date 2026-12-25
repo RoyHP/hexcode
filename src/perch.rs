@@ -3672,6 +3672,7 @@ mod tests {
                 at: sitting,
                 sure: false,
                 aim: Aim::LANDS,
+                baked: None,
             };
             if !present.let_go(leaving, 0.0, landing, pixel, None) {
                 return None;

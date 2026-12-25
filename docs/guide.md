@@ -221,7 +221,7 @@ while it flies, and it is back after with a word about it. (With the pet put awa
 something go, a letter on his arrow or a heart-shaped box; click him and he lets it go there and then, once a flight. The
 pigeon puts its letter down on every second visit. Click the balloon and it bursts, and the bag on its string comes down.
 
-What is let go does as one of the winter's presents does (see [Configuration](#configuration)): it floats or lands, keeps off the same things and off the flower box, and is
+What is let go does as one of the winter's presents does (see [Configuration](#configuration)), but that up to five can be there at once: it floats or lands, keeps off the same things and off the flower box, and is
 gone after thirty-two minutes if nobody opens it. Click it and out comes what is in it, with its name: one of ten candy
 hearts in a letter, one of eight chocolates in a box, one of ten things from the baker's in the bag. One you have not had yet
 is more likely than one you have, and two of each kind are seldom seen. All you have had is kept
@@ -2187,7 +2187,8 @@ few minutes. Once an hour or twice (about every forty-five minutes) in those mon
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it. A click on it is its own while it still has something to leave, and
 otherwise goes to what is under it. About one time in
-two it lets something go, which grows as it comes. Two times in three that drifts down slowly, swaying a little, and
+two it lets something go, which grows as it comes. It is one thing each time, a present or a Christmas cookie: with forty-three
+gifts and twenty-four cookies to be had, about two in three are presents. Two times in three a present drifts down slowly, swaying a little, and
 stops in mid-air, where it hovers, up and down by a few points, with a small shadow under it; the third time it falls
 and comes to rest on top of a session's window or at the bottom of
 the app's. Either way it is 40 points high, as tall as the pet. One that floats goes to an empty part of the window,
@@ -2212,9 +2213,9 @@ the session you type in, every one at the bottom and every one that floats (whic
 begins no move until a second and a half after the last key (a key
 held down, what an input method composes and what you dictate are typing too), and then moves when its next is due.
 Click it to open it, once it has landed or stopped (a click in the first third of a second after it has come to be there
-still goes to what is under it); left alone, it is gone after thirty-two minutes. Up to five can be
-there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
-way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
+still goes to what is under it); left alone, it is gone after thirty-two minutes. Up to three can be
+there at once, the cookies counted with them, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
+way only when a fourth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, in mid-air too, one of forty-three: toys,
 things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). One you have not
 had yet is twice as likely as it is once you have. Each is as large
@@ -2226,11 +2227,9 @@ seconds after the click in all. One opened in mid-air has a shadow under it and 
 either is where it would be, it comes to rest a little higher, lower or to one side, if there is room for it near; and
 where several come out at once and there is not room for all, they lie over one another rather than on that line.
 A left click on the gift sends it away at once; a press of another button on it does nothing; and a click anywhere
-else goes where it always would. About one time in four that it comes by (one in three on 24 and 25 December) it lets a Christmas cookie go as
-well, a second or more before or after the other or by itself; a click on it as it goes by makes no difference to that.
+else goes where it always would.
 A cookie floats or lands, keeps off the same things, moves a little now and then and is gone after thirty-two minutes in
-the same way, but it is a little smaller, and up to three can be there at once besides the five. It makes way: where the
-other is to come down, a cookie that is there already moves over. Click it and it is eaten, in three
+the same way, but it is a little smaller. It makes way: where a present is to come down, a cookie that is there already moves over. Click it and it is eaten, in three
 bites within a second, crumbs falling; its name comes up where it was, with "NEW" the first time that winter, and all of it is over
 in four seconds. There are twenty-four, and one you have not had yet is more likely to come than one you have. The pet has a word to say
 about some of them; Cosmo leaves the ones with chocolate alone, and says so. When a gift
@@ -2261,7 +2260,7 @@ behind it. What lands on a window's edge leaves when the pointer comes near. The
 to say in those months, about a line in five, and what it says of the weather it says in that weather. In the
 days leading up to Christmas what flies across comes more often: every thirty minutes on 21 December, every twenty on the
 22nd, every fifteen on the 23rd and every five on the 24th and the 25th, by the Mac's own calendar. On those last two it leaves
-something behind each time, unless five presents lie there unopened; on any other day it does about one time in two, unless you catch it: click it as it goes by
+something behind each time, unless three lie there unopened; on any other day it does about one time in two, unless you catch it: click it as it goes by
 and it lets one go there and then, one at the most each time it comes. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
 two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the

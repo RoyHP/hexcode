@@ -205,7 +205,7 @@ Testing (no window):
                        present:rest[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]
                        (air: it floats there) |
                        present:add[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]
-                       (one more, beside those there are, up to five) |
+                       (one more, beside those there are, up to three) |
                        present:open[:MS] | present:age:SECS | present:off |
                        present:wiggle[:MOVE[:FRACTION]] (each at rest
                        makes a move now: rock, lid, bounce or glint; or is

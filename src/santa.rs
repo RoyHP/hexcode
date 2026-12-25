@@ -12,10 +12,10 @@
 //! once if nothing else is on, and otherwise as soon as what is on has
 //! ended and the pause after it is over, ahead of all else that waits.
 //!
-//! On some flights it lets a present go on its way by itself: see
-//! `present`. And on some, besides, a Christmas cookie: see `cookie`. On the three days before Christmas Eve it comes more often
-//! each day, and on the Eve and Christmas Day every five minutes, with a
-//! present each time: see `eve`.
+//! Each flight has one thing to give, a present (see `present`) or a Christmas
+//! cookie (see `cookie`), and on some it lets that go on its way by itself. On the three days before Christmas Eve it comes more often
+//! each day, and on the Eve and Christmas Day every five minutes, with
+//! something each time: see `eve`.
 
 mod art;
 pub mod cookie;
@@ -347,6 +347,37 @@ impl Grounded {
     }
 }
 
+/// The one thing a flight has to let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Load {
+    Present(present::Drop),
+    Cookie(cookie::Drop),
+}
+
+impl Load {
+    /// How far along its way the sleigh lets it go by itself.
+    fn along(&self) -> f32 {
+        match self {
+            Load::Present(drop) => drop.along,
+            Load::Cookie(drop) => drop.along,
+        }
+    }
+
+    /// How it leaves a sleigh whose corner is at `sleigh`, its pixels being so
+    /// large.
+    fn leaving(&self, sleigh: (f32, f32), pixel: u32, at: Instant) -> present::Leaving {
+        let (design, aim, baked) = match self {
+            Load::Present(drop) => (drop.design, drop.aim, None),
+            Load::Cookie(drop) => (present::of_cookie(0), drop.aim, Some(drop.seed)),
+        };
+        present::Leaving {
+            aim,
+            baked,
+            ..present::Leaving::off(sleigh, pixel, design, at)
+        }
+    }
+}
+
 /// One flight.
 #[derive(Clone, Copy, Debug)]
 struct Flight {
@@ -358,17 +389,14 @@ struct Flight {
     looked: (Instant, Option<f64>),
     /// For a still: how far along it is kept, and it goes no further.
     held: Option<f32>,
-    /// The present it has still to let go by itself, if it has one.
-    drop: Option<present::Drop>,
-    /// The present it gives if it is caught, whether or not it would have let
-    /// one go: which of them, and where it goes. None once it has given one, by itself or
-    /// caught: a flight has one present at the most.
-    spare: Option<present::Drop>,
-    /// The cookie it has still to let go, if it has one. (It lets that go
-    /// whatever becomes of its present.)
-    cookie: Option<cookie::Drop>,
+    /// What it has still to let go by itself, if it does.
+    drop: Option<Load>,
+    /// What it gives if it is caught, whether or not it would have let that
+    /// go. None once it has given it, by itself or caught: a flight has one
+    /// thing and no more.
+    spare: Option<Load>,
     /// Whether it set out on Christmas Eve or Christmas Day: then its nose
-    /// glows, and its present is sure to find a place.
+    /// glows, and what it has is sure to find a place.
     glows: bool,
 }
 
@@ -432,15 +460,14 @@ impl Next {
     }
 }
 
-/// A flight that has fallen due and waits for its turn: its way, the
-/// present it lets go, if any, the one it gives if it is caught, and
+/// A flight that has fallen due and waits for its turn: its way, what it
+/// lets go by itself, if anything, what it gives if it is caught, and
 /// whether it is one of Christmas Eve's or Christmas Day's.
 #[derive(Clone, Copy, Debug)]
 struct Booked {
     way: Way,
-    drop: Option<present::Drop>,
-    spare: present::Drop,
-    cookie: Option<cookie::Drop>,
+    drop: Option<Load>,
+    spare: Load,
     glows: bool,
 }
 
@@ -545,14 +572,13 @@ impl Santa {
         {
             self.flown = Some(wall.hour as f64 + at);
             let (hour, way) = self.flight_of(wall.hour, which);
-            let drop = self.drop_of(wall.hour, which);
-            let sure = || present::Drop::sure(self.seed, hour, way);
+            let best = self.is_best(wall.hour);
+            let drop = self.load_of(wall.hour, which);
             let booked = Booked {
                 way: Way::of(self.seed, hour, way),
                 drop,
-                spare: drop.unwrap_or_else(sure),
-                cookie: cookie::Drop::of(self.seed, (hour, way), self.is_best(wall.hour)),
-                glows: self.is_best(wall.hour),
+                spare: drop.unwrap_or_else(|| self.has((hour, way))),
+                glows: best,
             };
             match self.booked {
                 // While one waits, the next is dropped: never two. (It
@@ -597,6 +623,26 @@ impl Santa {
         }
     }
 
+    /// What one of the flights has, whether or not it lets it go, by what it is
+    /// worked out from.
+    fn has(&self, flight: (i64, usize)) -> Load {
+        if cookie::instead(self.seed, flight) {
+            Load::Cookie(cookie::Drop::sure(self.seed, flight))
+        } else {
+            Load::Present(present::Drop::sure(self.seed, flight.0, flight.1))
+        }
+    }
+
+    /// What one of an hour's flights lets go by itself, if it does.
+    fn load_of(&self, hour: i64, which: usize) -> Option<Load> {
+        let flight = self.flight_of(hour, which);
+        if !cookie::instead(self.seed, flight) {
+            return self.drop_of(hour, which).map(Load::Present);
+        }
+        let goes = self.is_best(hour) || present::by_itself(self.seed, flight);
+        goes.then(|| self.has(flight))
+    }
+
     /// Let time pass with nothing else to take turns with: a flight sets
     /// out at its moment.
     #[cfg(test)]
@@ -613,7 +659,6 @@ impl Santa {
             held: None,
             drop: booked.drop,
             spare: Some(booked.spare),
-            cookie: booked.cookie,
             glows: booked.glows,
         });
     }
@@ -627,8 +672,7 @@ impl Santa {
         let booked = Booked {
             way: Way::of(seed, 0, 0),
             drop: None,
-            spare: present::Drop::sure(seed, 0, 0),
-            cookie: None,
+            spare: Load::Present(present::Drop::sure(seed, 0, 0)),
             glows: self.span.is_some_and(|span| span.best()),
         };
         if turns.due(Act::Sleigh, now) == Word::Go {
@@ -664,13 +708,12 @@ impl Santa {
             looked: (now, None),
             held: held.map(|along| along.clamp(0.0, 1.0)),
             drop: None,
-            spare: Some(present::Drop::sure(seed, 0, 0)),
-            cookie: None,
+            spare: Some(Load::Present(present::Drop::sure(seed, 0, 0))),
             glows: self.span.is_some_and(|span| span.best()),
         });
     }
 
-    /// Whether the flight in the air has a present still to let go by
+    /// Whether the flight in the air has something still to let go by
     /// itself.
     #[cfg(test)]
     pub fn carries(&self) -> bool {
@@ -679,16 +722,16 @@ impl Santa {
             .is_some_and(|flight| flight.drop.is_some())
     }
 
-    /// Whether the flight in the air has a present still to give, by itself
-    /// or caught: only then can it be caught, and only then does where a
-    /// present could land need looking for.
+    /// Whether the flight in the air has its present or its cookie still to
+    /// give, by itself or caught: only then can it be caught, and only then does
+    /// where that could land need looking for.
     pub fn gives(&self) -> bool {
         self.flight
             .as_ref()
             .is_some_and(|flight| flight.spare.is_some())
     }
 
-    /// The present the flight in the air gives if it is caught now, as it
+    /// What the flight in the air gives if it is caught now, as it
     /// leaves the sleigh where that is, or at the window's edge while its pile
     /// is outside (only the team before it has come in, or its end is all that
     /// is left): it is seen at once. It is still there until it `gave` it.
@@ -702,16 +745,15 @@ impl Santa {
         let spare = flight.spare?;
         let pixel = pixel(viewport, scale)?;
         let sleigh = flight.way.place(flight.along(now)?, viewport, pixel);
-        let left = present::Leaving::off(sleigh, pixel, spare.design, now);
+        let left = spare.leaving(sleigh, pixel, now);
         Some(present::Leaving {
             from: (left.from.0.clamp(0.0, viewport.0 as f32), left.from.1),
             sure: true,
-            aim: spare.aim,
             ..left
         })
     }
 
-    /// The flight in the air has given its present, and has no other.
+    /// The flight in the air has given what it had, and has no more.
     pub fn gave(&mut self) {
         if let Some(flight) = &mut self.flight {
             (flight.drop, flight.spare) = (None, None);
@@ -722,51 +764,20 @@ impl Santa {
     /// way. (One set out by `fly` has none of its own.)
     pub fn carry(&mut self, drop: present::Drop) {
         if let Some(flight) = &mut self.flight {
-            (flight.drop, flight.spare) = (Some(drop), Some(drop));
+            let load = Some(Load::Present(drop));
+            (flight.drop, flight.spare) = (load, load);
         }
     }
 
-    /// For tests: and this cookie.
+    /// For tests: or this cookie.
     pub fn carry_cookie(&mut self, cookie: cookie::Drop) {
         if let Some(flight) = &mut self.flight {
-            flight.cookie = Some(cookie);
+            let load = Some(Load::Cookie(cookie));
+            (flight.drop, flight.spare) = (load, load);
         }
     }
 
-    /// Whether the flight in the air has a cookie still to let go.
-    pub fn carries_cookie(&self) -> bool {
-        self.flight
-            .as_ref()
-            .is_some_and(|flight| flight.cookie.is_some())
-    }
-
-    /// The cookie the flight lets go, once it is as far along as it lets it go,
-    /// and only once: how it leaves, but for which cookie it is, and what that
-    /// is to be drawn from (see `cookie::pick`). There may be no place for it:
-    /// then there is none.
-    pub fn lets_a_cookie_go(
-        &mut self,
-        now: Instant,
-        viewport: (u32, u32),
-        scale: f32,
-    ) -> Option<(present::Leaving, u64)> {
-        let flight = self.flight.as_mut()?;
-        let pixel = pixel(viewport, scale)?;
-        let cookie = flight.cookie.filter(|_| flight.held.is_none())?;
-        if flight.along(now)? < cookie.along {
-            return None;
-        }
-        flight.cookie = None;
-        let sleigh = flight.way.place(cookie.along, viewport, pixel);
-        let at = flight.began + CROSSING.mul_f32(cookie.along);
-        let leaving = present::Leaving {
-            aim: cookie.aim,
-            ..present::Leaving::off(sleigh, pixel, present::of_cookie(0), at)
-        };
-        Some((leaving, cookie.seed))
-    }
-
-    /// The present the flight lets go by itself, once it is as far along as
+    /// What the flight lets go by itself, once it is as far along as
     /// it lets it go, and only once: where it leaves from and when that was.
     /// (If it is not taken, for want of a place, it can still be caught.) A
     /// flight that is over before then (cut short, as any flight may be)
@@ -780,16 +791,16 @@ impl Santa {
         let flight = self.flight.as_mut()?;
         let pixel = pixel(viewport, scale)?;
         let drop = flight.drop.filter(|_| flight.held.is_none())?;
-        if flight.along(now)? < drop.along {
+        let along = drop.along();
+        if flight.along(now)? < along {
             return None;
         }
         flight.drop = None;
-        let sleigh = flight.way.place(drop.along, viewport, pixel);
-        let at = flight.began + CROSSING.mul_f32(drop.along);
+        let sleigh = flight.way.place(along, viewport, pixel);
+        let at = flight.began + CROSSING.mul_f32(along);
         Some(present::Leaving {
             sure: flight.glows,
-            aim: drop.aim,
-            ..present::Leaving::off(sleigh, pixel, drop.design, at)
+            ..drop.leaving(sleigh, pixel, at)
         })
     }
 
@@ -1179,8 +1190,7 @@ mod tests {
         santa.booked = Some(Booked {
             way: Way::of(SEED, HOUR - 3600, 0),
             drop: None,
-            spare: present::Drop::sure(SEED, HOUR, 0),
-            cookie: None,
+            spare: Load::Present(present::Drop::sure(SEED, HOUR, 0)),
             glows: false,
         });
         // The Eve's first falls due while it does: still one flight
@@ -1216,8 +1226,7 @@ mod tests {
         let waiting = Booked {
             way: Way::of(SEED, HOUR, 5),
             drop: None,
-            spare: present::Drop::sure(SEED, HOUR, 0),
-            cookie: None,
+            spare: Load::Present(present::Drop::sure(SEED, HOUR, 0)),
             glows: true,
         };
         other.booked = Some(waiting);
@@ -1584,9 +1593,9 @@ mod tests {
     }
 
     #[test]
-    fn caught_it_gives_the_present_of_that_flight_from_where_it_is_and_one_only() {
+    fn caught_it_gives_what_that_flight_has_from_where_it_is_and_one_only() {
         let start = Instant::now();
-        let mut designs = [false; present::DESIGNS];
+        let (mut designs, mut cookies) = ([false; present::DESIGNS], 0);
         for count in 0..60 {
             let hour = HOUR + count * 3600;
             let at = Moments::of(SEED, hour).first;
@@ -1597,8 +1606,17 @@ mod tests {
                 let now = start + Duration::from_secs_f64(after);
                 let left = santa.caught(now, WINDOW, 2.0).unwrap();
                 // The one it would let go, or would have.
-                let own = present::Drop::sure(SEED, hour, 0);
-                assert_eq!((left.design, left.aim), (own.design, own.aim));
+                match santa.has((hour, 0)) {
+                    Load::Present(own) => {
+                        let left = (left.design, left.aim, left.baked);
+                        assert_eq!(left, (own.design, own.aim, None));
+                    }
+                    Load::Cookie(own) => {
+                        let kind = present::Kind::of(left.design);
+                        assert_eq!(kind, present::Kind::Cookie);
+                        assert_eq!((left.aim, left.baked), (own.aim, Some(own.seed)));
+                    }
+                }
                 assert!(left.sure && left.at == now);
                 // From the pile, or the window's edge while that is outside.
                 let along = after as f32 / CROSSING.as_secs_f32();
@@ -1607,7 +1625,10 @@ mod tests {
                 let edge = pile.0.clamp(0.0, WINDOW.0 as f32);
                 let off = (left.from.0 - edge).abs() + (left.from.1 - pile.1).abs();
                 assert!(off < 1.0, "{after}: {left:?} {pile:?}");
-                designs[left.design] = true;
+                match designs.get_mut(left.design) {
+                    Some(design) => *design = true,
+                    None => cookies += 1,
+                }
             }
             // Asked is not given; and given, there is no other, by itself
             // or caught.
@@ -1619,6 +1640,7 @@ mod tests {
             assert_eq!(santa.lets_go(late, WINDOW, 2.0), None);
         }
         assert_eq!(designs, [true; present::DESIGNS]);
+        assert!((5 * 12..5 * 32).contains(&cookies), "{cookies}");
     }
 
     #[test]

@@ -748,8 +748,6 @@ impl Workspace {
         self.follow_lines(now);
         let typed = self.typed_beside_presents(now);
         let leaving = self.santa.lets_go(now, self.viewport, self.scale);
-        let leaving = leaving.zip(pixel);
-        let landing = leaving.map(|leaving| (leaving, self.about_to_land(Kind::Present, now)));
         let gift = &mut self.gift;
         // (Where it can land is as the last frame had it; which sessions
         // there are, as they are now: one closed since takes its present
@@ -761,13 +759,12 @@ impl Workspace {
             gift.present.heard(self.active, typed);
             gift.present.snowed(gift.flakes);
         }
-        if let Some(((leaving, pixel), ground)) = landing
-            && gift.present.let_go(leaving, wall, &ground, pixel, None)
+        if let Some((leaving, pixel)) = leaving.zip(pixel)
+            && self.comes_down(leaving, pixel, now)
         {
             self.santa.gave();
-            gift.gave = Some((now, None));
+            self.gift.gave = Some((now, None));
         }
-        self.let_a_cookie_go(now);
         let card = self.let_parcels_go(now);
         let gift = &mut self.gift;
         let next = gift
@@ -808,24 +805,26 @@ impl Workspace {
         }
     }
 
-    /// Let go the cookie the flight has, if it is time for that: which it is, is
-    /// settled now. Where there is no place for one there is none.
-    fn let_a_cookie_go(&mut self, now: Instant) {
-        let leaving = self.santa.lets_a_cookie_go(now, self.viewport, self.scale);
-        let Some(((leaving, seed), pixel)) = leaving.zip(self.present_pixel()) else {
-            return;
-        };
-        let cookie = self.choose_cookie(seed);
-        let leaving = santa::present::Leaving {
-            design: santa::present::of_cookie(cookie),
-            ..leaving
-        };
-        let ground = self.about_to_land(Kind::Cookie, now);
+    /// What the sleigh lets go is on its way: which cookie it is, if it is one, is
+    /// settled now. Returns whether there is a place for it; where there is none
+    /// it is not let go.
+    fn comes_down(
+        &mut self,
+        mut leaving: santa::present::Leaving,
+        pixel: u32,
+        now: Instant,
+    ) -> bool {
+        let cookie = leaving.baked.map(|seed| self.choose_cookie(seed));
+        if let Some(cookie) = cookie {
+            leaving.design = santa::present::of_cookie(cookie);
+        }
+        let ground = self.about_to_land(Kind::of(leaving.design), now);
         let wall = santa::present::wall();
-        let presents = &mut self.gift.present;
-        if presents.let_go(leaving, wall, &ground, pixel, None) {
+        let taken = (self.gift.present).let_go(leaving, wall, &ground, pixel, None);
+        if let Some(cookie) = cookie.filter(|_| taken) {
             self.cookie_gone(cookie);
         }
+        taken
     }
 
     /// A tile for the picture of a shadow, and its texture.
@@ -850,7 +849,7 @@ impl Workspace {
         let wanted = present_surveyed(
             // (Or a card is there, or is to come.)
             self.gift.present.lies() || self.filling_in(),
-            self.santa.gives() || self.santa.carries_cookie() || self.parcel_carried(),
+            self.santa.gives() || self.parcel_carried(),
             self.gift.survey,
         );
         let Some(pixel) = self.present_pixel().filter(|_| wanted) else {
@@ -1018,7 +1017,7 @@ impl Workspace {
     }
 
     /// A press where the pointer is: if it is of the left button and on the
-    /// sleigh, and that has not let a present go this time, it lets one go
+    /// sleigh, and that has not let anything go this time, it lets go what it has
     /// there and then, whether or not it would have. Returns whether the
     /// press was the sleigh's. It flies over everything, an open panel or
     /// picture too, so the press is nobody else's then. For a moment after it
@@ -1049,20 +1048,17 @@ impl Workspace {
         self.gift.gave = Some((now, clicked.then_some(self.mouse)));
     }
 
-    /// Have the sleigh let its present go now. Returns false if it has none
-    /// to give this time, or there is no place at all for one.
+    /// Have the sleigh let go what it has now. Returns false if it has nothing
+    /// to give this time, or there is no place at all for it.
     fn catch_santa(&mut self, now: Instant) -> bool {
         let leaving = self.santa.caught(now, self.viewport, self.scale);
         let Some((leaving, pixel)) = leaving.zip(self.present_pixel()) else {
             return false;
         };
-        let ground = self.about_to_land(Kind::Present, now);
-        let gift = &mut self.gift;
-        let wall = santa::present::wall();
-        if !gift.present.let_go(leaving, wall, &ground, pixel, None) {
+        if !self.comes_down(leaving, pixel, now) {
             return false;
         }
-        gift.gave = Some((now, Some(self.mouse)));
+        self.gift.gave = Some((now, Some(self.mouse)));
         self.santa.gave();
         true
     }
@@ -1603,6 +1599,7 @@ pub(super) mod tests {
             at: now,
             sure: false,
             aim: Aim::LANDS,
+            baked: None,
         };
         let mut present = Present::default();
         if !present.let_go(leaving, WALL, ground, PIXEL, None) {
@@ -2232,8 +2229,7 @@ pub(super) mod tests {
     #[test]
     fn gifts_opened_side_by_side_keep_off_one_another_and_all_of_them_off_the_line() {
         let Some(mut t) = Wintry::new() else { return };
-        let mut crowded = 0;
-        for (count, typed) in [(2, false), (2, true), (3, true), (5, true)] {
+        for (count, typed) in [(2, false), (2, true), (3, true)] {
             t.w.gift.present.clear(Kind::Present);
             t.present("rest:bottom:2");
             for _ in 1..count {
@@ -2245,7 +2241,7 @@ pub(super) mod tests {
             if !typed {
                 t.w.gift.ground.passing = Vec::new();
             }
-            // (Five of the largest there are.)
+            // (Of the largest there are.)
             for gift in [
                 "squeaky-pizza",
                 "rocking-horse",
@@ -2268,7 +2264,6 @@ pub(super) mod tests {
                     assert!(!share(name, its_name), "{count}: {index}");
                     let over = share(gift, other);
                     assert!(count > 2 || !over, "{count} {typed}: {index}");
-                    crowded += usize::from(over);
                 }
             }
             // And there they stay, whatever each does over its name.
@@ -2289,8 +2284,6 @@ pub(super) mod tests {
             }
             t.emptied();
         }
-        // (With as many as there may be there is not room for all.)
-        assert!(crowded > 0);
     }
 
     impl Wintry {
@@ -2311,50 +2304,37 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_flight_lets_its_cookie_go_and_the_present_as_ever_and_one_that_is_caught_too() {
+    fn a_flight_with_a_cookie_lets_that_go_and_no_present_by_itself_and_when_it_is_caught() {
         let Some(mut t) = Wintry::new() else { return };
-        let flown = |t: &mut Wintry, caught: bool| {
+        for caught in [false, true] {
             t.w.present_command(Kind::Present, "off").unwrap();
             t.w.present_command(Kind::Cookie, "off").unwrap();
-            // The present at once, and the cookie a second later and more.
-            let began = Instant::now();
-            t.w.present_command(Kind::Present, "fly:3:2:0.4:floats")
+            t.w.present_command(Kind::Cookie, "fly:3:bell:0.4:floats")
                 .unwrap();
-            let cookie = cookie::Drop {
-                along: 0.55,
-                ..cookie::Drop::sure(3, (0, 0))
-            };
-            t.w.santa.carry_cookie(cookie);
+            let began = Instant::now();
             t.frame();
+            assert!(t.w.santa.gives());
             if caught {
                 assert!(t.w.catch_santa(Instant::now()));
             }
-            while t.w.santa.carries_cookie() || t.w.santa.gives() {
-                assert!(began.elapsed() < Duration::from_secs(60), "it keeps them");
+            while t.w.santa.gives() {
+                assert!(began.elapsed() < Duration::from_secs(60), "it keeps it");
                 t.frame();
-                if began.elapsed() < Duration::from_millis(3100) {
-                    // (Not yet: it goes later than the present.)
-                    assert!(
-                        t.w.describe_presents(Kind::Cookie)
-                            .starts_with("cookie: none")
-                    );
-                }
                 thread::sleep(Duration::from_millis(5));
             }
-            let of = |kind| t.w.describe_presents(kind);
-            (of(Kind::Present), of(Kind::Cookie))
-        };
-        for caught in [false, true] {
             // (A frame may come so late here that the flight is over: then it
             // has let none go, and nothing is to be told of it.)
-            let (present, cookie) = flown(&mut t, caught);
             if !t.w.santa.flying() {
                 continue;
             }
-            assert!(present.starts_with("present: "), "{present}");
-            assert!(!present.contains("none"), "{present}");
-            assert!(cookie.starts_with("cookie: "), "{cookie}");
-            assert!(!cookie.contains("none"), "{cookie}");
+            let of = |kind| t.w.describe_presents(kind);
+            assert!(of(Kind::Cookie).contains("bell"), "{}", of(Kind::Cookie));
+            assert!(of(Kind::Present).starts_with("present: none"));
+            // A click just after was meant for what it has given already, and
+            // brings no more.
+            assert!(t.w.gift.gave.is_some());
+            assert!(!t.w.catch_santa(Instant::now()));
+            assert_eq!(t.w.gift.present.each().count(), 1);
         }
     }
 
@@ -2578,15 +2558,11 @@ pub(super) mod tests {
     fn the_steps_for_cookies_say_what_they_cannot_do_and_leave_the_presents() {
         let Some(mut t) = Wintry::new() else { return };
         t.present("rest:bottom:1");
-        for step in [
-            "rest:air:300,200:3",
-            "add:air:500,200:Santa-hat",
-            "add:air:700,200",
-        ] {
+        for step in ["rest:air:300,200:3", "add:air:500,200:Santa-hat"] {
             t.cookie(step);
         }
         let said = t.w.describe_presents(Kind::Cookie);
-        for name in ["cookies: 3: ", "iced-star", "santa-hat", "gingerbread-man"] {
+        for name in ["cookies: 2: ", "iced-star", "santa-hat"] {
             assert!(said.contains(name), "{said}");
         }
         assert!(
@@ -2835,6 +2811,7 @@ pub(super) mod tests {
             at: now,
             sure: false,
             aim: Aim::LANDS,
+            baked: None,
         };
         let mut present = Present::default();
         assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
@@ -2992,7 +2969,7 @@ pub(super) mod tests {
         t.w.gift.gave = Some((Instant::now(), None));
         assert!(t.w.press_on_santa(MouseButton::Left, Instant::now()));
         assert_eq!(count(&t), 0);
-        // With five there already it has it still, and can be caught later.
+        // With three there already it has it still, and can be caught later.
         let (on, _) = held(&mut t, "0.5");
         t.w.mouse_move(on.x, on.y);
         for _ in 0..santa::present::MOST {
@@ -3073,7 +3050,7 @@ pub(super) mod tests {
     #[test]
     fn a_present_the_sleigh_lets_go_that_is_not_taken_is_not_given() {
         let Some(mut t) = Wintry::new() else { return };
-        // Five are there: the one it lets go is not taken, and it has it
+        // Three are there: the one it lets go is not taken, and it has it
         // still, to be caught for once there is room.
         for n in 0..santa::present::MOST {
             t.w.survey_for_present();
@@ -3881,6 +3858,7 @@ pub(super) mod tests {
                 floats,
                 ..Aim::LANDS
             },
+            baked: None,
         };
         for x in (0..1300).step_by(50) {
             for floats in [true, false] {
@@ -3964,10 +3942,7 @@ pub(super) mod tests {
         t.present("rest:air:900,400:1");
         t.w.present_command(Kind::Present, "add:air:980,400:2")
             .unwrap();
-        t.w.present_command(Kind::Present, "add:air:900,480:3")
-            .unwrap();
         t.w.present_command(Kind::Present, "add:1:4").unwrap();
-        t.w.present_command(Kind::Present, "add:1:5").unwrap();
         t.w.gift.present.calm();
         t.frame();
         let there = |t: &Wintry| -> Vec<(u64, f32, f32)> {
@@ -3977,7 +3952,7 @@ pub(super) mod tests {
                 .collect()
         };
         let was = there(&t);
-        assert_eq!(was.len(), 5);
+        assert_eq!(was.len(), 3);
         for size in [(1280, 840), (1900, 1100), (1280, 840)] {
             sized(&mut t, size);
             let all = all_of(&t);

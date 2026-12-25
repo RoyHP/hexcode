@@ -195,6 +195,7 @@ impl Workspace {
             at: now,
             sure: given.sure || given.put_down || day >= THE_DAY,
             aim: given.aim,
+            baked: None,
         };
         let presents = &mut self.gift.present;
         let taken = presents.let_go(leaving, present::wall(), &ground, pixel, None);

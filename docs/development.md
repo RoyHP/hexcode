@@ -2757,7 +2757,7 @@ middle of its foot at that point of the window, in points (or the nearest
 place that is clear and in sight), `present:rest[:ID|:bottom][:DESIGN]` puts
 one on an edge, and `present:rest:at:X,Y[:DESIGN]` at a point whatever is
 there; each takes the place of any there are, and `present:add:` with the same
-after it puts one more beside them, up to five. `present:open`,
+after it puts one more beside them, up to three with the cookies. `present:open`,
 `present:gift:GIFT`, `present:send`, `present:wiggle`, `present:age:SECONDS`
 and `present:off` do the rest (`--help` has them all). `dump` has a
 `present:` line: of each, whether it is `drifting` or `falling`, `floating`
@@ -2767,12 +2767,13 @@ of it in sight); where it is drawn, and where to click it.
 
 The Christmas cookies (`src/santa/cookie.rs`) are kept among the presents and do
 all that a present does by the same code: a design past the six presents' is a
-cookie's (`present::Kind`). A flight's cookie has numbers of its own from the
-seed, so the presents are what they would be without any
-(`src/santa/same.rs` holds those of twenty thousand hours to what they are
-meant to be), and a present is placed as if there were none: a cookie in its way moves
+cookie's (`present::Kind`). A flight has the one or the other, by a number from the
+seed and by how many there are of each to be had (`cookie::instead`), and no more
+than `present::MOST` of the two together may be there
+(`src/santa/same.rs` holds the presents of twenty thousand hours to what they are
+meant to be). A present is placed as if there were no cookies: one in its way moves
 over (`Present::make_way`). The steps are `cookie:fly`, `cookie:fall`,
-`cookie:rest`, `cookie:add` (up to three), `cookie:wiggle`,
+`cookie:rest`, `cookie:add` (up to three with the presents), `cookie:wiggle`,
 `cookie:age:SECONDS` and `cookie:off`, as for a present but with a cookie's
 number (1 to 24) or name (`gingerbread-man`) where that has its design;
 `cookie:eat` eats the first at rest as a click does, and `cookie:eat:MS` keeps

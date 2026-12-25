@@ -976,8 +976,15 @@ pub struct Band {
     pub snow: Option<Snowfall>,
 }
 
-/// How many presents there may be at the bottom, and cookies.
-pub const PRESENTS: usize = crate::santa::present::MOST + crate::santa::present::MOST_COOKIES;
+/// How many presents and cookies there may be at the bottom, or parcels.
+pub const PRESENTS: usize = {
+    use crate::santa::present::{MOST, MOST_PARCELS};
+    if MOST > MOST_PARCELS {
+        MOST
+    } else {
+        MOST_PARCELS
+    }
+};
 
 /// The snow along the bottom, as a visit has it: which weather it is,
 /// how far it has snowed (in seconds of an ordinary fall), and whether

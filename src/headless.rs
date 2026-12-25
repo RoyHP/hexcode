@@ -981,7 +981,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 workspace.present_command(crate::santa::present::Kind::Present, arg)?;
             }
             // The same of a Christmas cookie: cookie:fly, cookie:fall:FRACTION,
-            // cookie:rest, cookie:add (up to three), cookie:age:SECONDS,
+            // cookie:rest, cookie:add (up to three in all), cookie:age:SECONDS,
             // cookie:wiggle and cookie:off are as they are for a present, but
             // that a cookie is told by its number, 1 to 24, or its name
             // (gingerbread-man); cookie:eat eats the first at rest as a click

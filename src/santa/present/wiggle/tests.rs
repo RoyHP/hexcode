@@ -42,14 +42,9 @@ fn lying(now: Instant) -> Present {
 }
 
 /// As many as there may be, on the window and at the bottom.
-fn five(now: Instant) -> Present {
+fn several(now: Instant) -> Present {
     let mut present = lying(now);
-    for (design, home, share) in [
-        (1, Home::Window(1), 0.2),
-        (2, Home::Window(1), 0.8),
-        (3, Home::Floor, 0.3),
-        (4, Home::Floor, 0.6),
-    ] {
+    for (design, home, share) in [(1, Home::Window(1), 0.2), (2, Home::Floor, 0.3)] {
         let more = (design, home, share);
         assert!(present.rest_another(now, WALL, more, &ground(), PIXEL));
     }
@@ -111,7 +106,7 @@ fn moves(frames: &[Seen], which: usize) -> Vec<(Instant, Move)> {
 #[test]
 fn each_moves_every_three_to_five_seconds_in_its_own_time_and_never_the_same_way_twice_running() {
     let now = Instant::now();
-    let mut present = five(now);
+    let mut present = several(now);
     let frames = run(&mut present, now, ms(600_000));
     let mut times = std::collections::HashMap::new();
     let mut starts = Vec::new();
@@ -190,7 +185,7 @@ fn frames_are_asked_for_only_while_one_moves_and_when_one_begins() {
     // of the snow's that comes when it is due, and every other beat falls
     // on one of them. (Those come a little late, as they do; and now and
     // then there is a frame for something else, which begins none.)
-    let mut present = five(now);
+    let mut present = several(now);
     let (mut own, mut snows, mut began) = (0, 0, 0);
     let mut flake = now;
     let mut due: Option<Instant> = None;
@@ -225,15 +220,15 @@ fn frames_are_asked_for_only_while_one_moves_and_when_one_begins() {
             Next::At(due) if due < now + STAYS - FADES - ms(1000) => Some(due),
             _ => None,
         };
-        // Nothing is asked for while none of the five moves.
+        // Nothing is asked for while none of them moves.
         let moving = present.gifts.iter().any(|gift| gift.wiggle.under.is_some());
         assert_eq!(due.is_some(), moving);
     }
     assert_eq!(snows, 600);
-    assert!((60..=95).contains(&began), "{began}");
-    // Seventy-odd moves in the minute and under four hundred frames for them,
-    // where they would be over a thousand each asked for by itself.
-    assert!((150..=400).contains(&own), "{own}");
+    assert!((36..=57).contains(&began), "{began}");
+    // Forty-odd moves in the minute and under three hundred frames for them,
+    // where they would be over six hundred each asked for by itself.
+    assert!((90..=300).contains(&own), "{own}");
 }
 
 #[test]
@@ -292,7 +287,7 @@ fn at_each_beat_it_looks_otherwise_and_between_moves_it_lies_still_and_glows() {
 fn where_it_cannot_be_seen_it_asks_for_nothing_for_its_moves() {
     use super::super::super::Grounded;
     let now = Instant::now();
-    let mut present = five(now);
+    let mut present = several(now);
     for grounded in [Some(Grounded::Unseen), Some(Grounded::Small)] {
         for after in (0..20_000).step_by(700) {
             let at = now + ms(after);
@@ -348,6 +343,7 @@ fn it_does_not_move_in_the_air_as_it_opens_or_as_it_fades() {
             at: now,
             sure: false,
             aim: super::super::Aim::LANDS,
+            baked: None,
         },
         wall: WALL,
         held: Some(0.5),
@@ -443,12 +439,12 @@ fn beside_somebody_typing_none_begins_to_move_and_after_it_each_does_in_its_own_
     present.heard(Some(2), Some(first - ms(100)));
     assert_eq!(begins(&mut present, first - ms(100)), first);
 
-    // Five lie there, and somebody is at work in the session: words of five
+    // Several lie there, and somebody is at work in the session: words of five
     // keys and a space, a fifth of a second apart, with a pause of up to
     // 1.2 seconds after each, for a minute; then they stop to think for
     // twelve seconds; and so on, ten times over. While they type nothing
     // moves; while they think everything does.
-    let mut present = five(now);
+    let mut present = several(now);
     let (mut keys, mut stops) = (Vec::new(), Vec::new());
     let mut at = now;
     for _ in 0..10 {
@@ -478,6 +474,9 @@ fn beside_somebody_typing_none_begins_to_move_and_after_it_each_does_in_its_own_
                 && gift.wiggle.under != was
             {
                 starts.push((began, index));
+                // (What was typed when it was looked at: a key a few thousandths
+                // of a second later, before its first beat, is one typed during it.)
+                assert!(heard.is_none_or(|key| began + EARLY >= key + HUSH));
             }
         }
         let Next::At(due) = next else {
@@ -487,8 +486,6 @@ fn beside_somebody_typing_none_begins_to_move_and_after_it_each_does_in_its_own_
         at = typed.peek().map_or(due, |key| due.min(**key));
     }
     for (began, _) in &starts {
-        let key = keys.iter().rfind(|key| **key <= *began);
-        assert!(key.is_none_or(|key| *began + EARLY >= *key + HUSH));
         let since = stops.iter().rfind(|stop| **stop <= *began);
         assert!(since.is_some_and(|stop| *began - *stop < ms(12_010)));
     }
@@ -497,7 +494,7 @@ fn beside_somebody_typing_none_begins_to_move_and_after_it_each_does_in_its_own_
             .iter()
             .filter(|(at, _)| (*stop..*stop + ms(12_000)).contains(at))
             .collect();
-        // Each of the five has moved again within five seconds and the wait,
+        // Each of them has moved again within five seconds and the wait,
         // and they do not all begin at once.
         for which in 0..MOST {
             let first = after.iter().find(|(_, one)| *one == which).unwrap().0;

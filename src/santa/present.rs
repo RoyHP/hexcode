@@ -1,6 +1,7 @@
-//! On about one flight in two the sleigh lets a present go, on Christmas
+//! On about one flight in two the sleigh lets go what it has, on Christmas
 //! Eve and Christmas Day on every one, and whenever it is caught: clicked,
-//! before it has let one go (see `santa::Santa::caught`). Two in three
+//! before it has let it go (see `santa::Santa::caught`). That is a present, or a
+//! cookie in its place (see `cookie::instead`). Of the presents two in three
 //! float: they drift down and hover in mid-air (see `air`). The third lands,
 //! and what follows here is of that. It is tossed
 //! from the pile behind the driver: it goes up in an arc and comes down on
@@ -15,7 +16,8 @@
 //! from the size of those on the pile, further off, to its own.
 //!
 //! There it lies, or hovers, until it is clicked, when it opens and out comes
-//! what is in it (see `gift`), or until its time is up. Up to `MOST` may be in the window at once, each
+//! what is in it (see `gift`), or until its time is up. Up to `MOST` may be in the window at once,
+//! the cookies counted with them, each
 //! clear of the others; one let go while so many are there is not taken.
 //! One that lies on the window of a session that is not shown just now
 //! is kept, and is there again when its window is: it gives way to a new
@@ -35,7 +37,7 @@
 //! it covers nothing if there is such a place, and there are a few
 //! things neither is ever over: see `Ground`.
 //!
-//! The Christmas cookies the sleigh lets go besides (see `cookie`) are kept
+//! The Christmas cookies the sleigh lets go (see `cookie`) are kept
 //! here among the presents, and all that is said here of a present is so of a
 //! cookie: a `design` past the presents' is a cookie's (see `Kind`). So it is of
 //! the parcels that are let go at Valentine's, by others and never beside a
@@ -61,22 +63,18 @@ pub use air::{Aim, NO_SHADOW, SHADOW, Shadow};
 pub use art::{DESIGNS, HEIGHT, WIDTH};
 pub use wiggle::{GLOWS_UNDER, Move, Pose, picture as posed};
 
-/// How many flights in each one let a present go by themselves, but on
+/// How many flights in each one let go what they have by themselves, but on
 /// Christmas Eve and Christmas Day, when all do (see `eve`).
 const SHARE: f64 = 0.5;
-/// How many presents may be in the window at once: in the air, at rest
-/// or opening. One let go while so many are there is not taken. (On most
-/// days that is more than the flights can bring: each has one at the most,
-/// which lies thirty-two minutes, so there are three on the twenty-third of
-/// December, if each lets one go or is caught, and two on the two days
-/// before. On Christmas Eve and Christmas Day, when the sleigh comes every
-/// five and always has one to let go (see `eve`), five are there after
-/// twenty-odd minutes if none is opened, and it brings the next when one of
-/// them is opened or gone.)
-pub const MOST: usize = 5;
-/// And how many cookies, besides those. (Each hour of Christmas Eve and
-/// Christmas Day has about four, which lie thirty-two minutes.)
-pub const MOST_COOKIES: usize = 3;
+/// How many presents and cookies may be in the window at once, the two together:
+/// in the air, at rest or opening. One let go while so many are there is not
+/// taken. (On Christmas Eve and Christmas Day, when the sleigh comes every five
+/// minutes and always lets something go (see `eve`), so many are there after a
+/// quarter of an hour if none is opened, and it brings the next when one of them
+/// is opened or gone.)
+pub const MOST: usize = 3;
+/// And how many of Valentine's parcels, which there are at another time of year.
+pub const MOST_PARCELS: usize = 5;
 /// How far along its way the sleigh is when it lets go: somewhere between
 /// these, which is while the pile is over the middle half of the window.
 pub(super) const LETS_GO: (f32, f32) = (0.4, 0.8);
@@ -216,10 +214,14 @@ impl Kind {
     /// How many of them may be in the window at once.
     fn most(self) -> usize {
         match self {
-            Kind::Present => MOST,
-            Kind::Cookie => MOST_COOKIES,
-            Kind::Parcel => MOST,
+            Kind::Present | Kind::Cookie => MOST,
+            Kind::Parcel => MOST_PARCELS,
         }
+    }
+
+    /// Whether the two are counted together for that.
+    fn shares(self, other: Kind) -> bool {
+        (self == Kind::Parcel) == (other == Kind::Parcel)
     }
 
     /// What one is called.
@@ -251,9 +253,14 @@ fn drawn(seed: u64, (hour, which): Flight, of: u64) -> f64 {
     chance(seed, hour, 20 + 4 * which as u64 + of)
 }
 
+/// Whether a flight lets go by itself what it has, a present or a cookie.
+pub(super) fn by_itself(seed: u64, flight: Flight) -> bool {
+    drawn(seed, flight, 0) < SHARE
+}
+
 /// Whether a flight lets a present go.
 fn lets_go(seed: u64, flight: Flight) -> bool {
-    drawn(seed, flight, 0) < SHARE
+    by_itself(seed, flight) && !cookie::instead(seed, flight)
 }
 
 /// The present chance gives a flight, whatever its neighbours have.
@@ -318,7 +325,7 @@ fn design(seed: u64, flight: Flight) -> usize {
 }
 
 impl Drop {
-    /// What one of an hour's flights lets go, if it lets anything go.
+    /// The present one of an hour's flights lets go, if it lets one go.
     pub fn of(seed: u64, hour: i64, which: usize) -> Option<Drop> {
         lets_go(seed, (hour, which)).then(|| Self::sure(seed, hour, which))
     }
@@ -360,6 +367,9 @@ pub struct Leaving {
     pub sure: bool,
     /// Whether it is to float or to land, and where it aims.
     pub aim: Aim,
+    /// Of a cookie, what which one it is, is drawn from (see `cookie::pick`):
+    /// that is settled as it leaves.
+    pub baked: Option<u64>,
 }
 
 impl Leaving {
@@ -375,6 +385,7 @@ impl Leaving {
             at,
             sure: false,
             aim: Aim::LANDS,
+            baked: None,
         }
     }
 
@@ -1186,8 +1197,8 @@ struct Aside {
     room: (f32, f32),
 }
 
-/// The presents there are, the oldest first: none, or up to `MOST`; and after
-/// them the cookies, the oldest first, up to `MOST_COOKIES`. So a cookie gives
+/// The presents there are, the oldest first; and after them the cookies, the
+/// oldest first: none, or up to `MOST` of the two together. So a cookie gives
 /// way to any present, wherever a later one does to an earlier.
 #[derive(Default)]
 pub struct Present {
@@ -1333,6 +1344,12 @@ impl Present {
         self.gifts.iter().filter(|gift| gift.kind() == kind).count()
     }
 
+    /// How many there are that are counted with one of a kind (see `Kind::most`).
+    fn among(&self, kind: Kind) -> usize {
+        let shares = |gift: &&Gift| gift.kind().shares(kind);
+        self.gifts.iter().filter(shares).count()
+    }
+
     /// Keep one more: a present after the presents there are and before the
     /// cookies, a cookie last. Returns where it is among them.
     /// (`wall` is what its wiggles are worked out from, with which it is.)
@@ -1364,7 +1381,7 @@ impl Present {
 
     /// The sleigh lets one go, at `wall` by the clock, whose pixels are to
     /// be `pixel` across. It is not taken if `MOST` are to be seen already
-    /// (of its kind: `Kind::most`), or if there is nowhere for it to land (see `Ground::landing`) clear of
+    /// (see `Kind::most`), or if there is nowhere for it to land (see `Ground::landing`) clear of
     /// the others and of all else it is never over (which hardly ever is so): then there
     /// is none this flight. The cookies are no such others to a present: they
     /// make way for it. One that lies out of sight stays for
@@ -1386,7 +1403,7 @@ impl Present {
         let kind = Kind::of(leaving.design);
         let places = self.places(ground, pixel);
         let in_the_way = self.in_the_way(&places);
-        let own = self.gifts.iter().map(|gift| gift.kind() == kind);
+        let own = self.gifts.iter().map(|gift| gift.kind().shares(kind));
         if own
             .zip(&in_the_way)
             .filter(|(own, seen)| *own && **seen)
@@ -1409,9 +1426,9 @@ impl Present {
         // (Fewer than there may be are to be seen, so where there are as many
         // as that one of them is out of sight.)
         let (mut seen, mut stood) = (in_the_way, places);
-        while self.count(kind) >= kind.most()
-            && let Some(oldest) =
-                (self.gifts.iter().zip(&seen)).position(|(gift, seen)| gift.kind() == kind && !seen)
+        while self.among(kind) >= kind.most()
+            && let Some(oldest) = (self.gifts.iter().zip(&seen))
+                .position(|(gift, seen)| gift.kind().shares(kind) && !seen)
         {
             self.gifts.remove(oldest);
             seen.remove(oldest);
@@ -1504,8 +1521,8 @@ impl Present {
     ) -> bool {
         let before = self.gifts.clone();
         let kind = Kind::of(design);
-        if self.count(kind) >= kind.most()
-            && let Some(oldest) = self.gifts.iter().position(|gift| gift.kind() == kind)
+        if self.among(kind) >= kind.most()
+            && let Some(oldest) = (self.gifts.iter()).position(|gift| gift.kind().shares(kind))
         {
             self.gifts.remove(oldest);
         }
@@ -2214,6 +2231,7 @@ mod tests {
             at: Instant::now(),
             sure: false,
             aim: Aim::LANDS,
+            baked: None,
         };
         let (home, share) = ground.landing(&leaving, PIXEL)?;
         let place = ground.place(home, share, design, PIXEL)?;
@@ -2280,11 +2298,12 @@ mod tests {
     }
 
     #[test]
-    fn about_one_flight_in_two_lets_a_present_go_and_always_the_same_ones() {
-        let (mut all, mut with) = (0, 0);
+    fn about_one_flight_in_two_lets_what_it_has_go_and_always_the_same_ones() {
+        let (mut all, mut goes, mut with) = (0, 0, 0);
         let mut alongs = Vec::new();
         for (hour, which) in flights(20_000) {
             all += 1;
+            goes += usize::from(by_itself(SEED, (hour, which)));
             let drop = Drop::of(SEED, hour, which);
             // The same whenever it is asked for.
             assert_eq!(drop, Drop::of(SEED, hour, which));
@@ -2297,8 +2316,13 @@ mod tests {
             assert_eq!(drop, Drop::sure(SEED, hour, which));
             alongs.push(drop.along);
         }
-        let share = f64::from(with) / f64::from(all);
-        assert!((0.49..=0.51).contains(&share), "{share}");
+        assert!(
+            (0.49..=0.51).contains(&(goes as f64 / f64::from(all))),
+            "{goes}"
+        );
+        // (The others have a cookie: see `cookie::instead`.)
+        let share = f64::from(with) / goes as f64;
+        assert!((0.63..=0.655).contains(&share), "{share}");
         // Anywhere in that part: as often in its first half as its last.
         let middle = (LETS_GO.0 + LETS_GO.1) / 2.0;
         let early = alongs.iter().filter(|along| **along < middle).count() as f64;
@@ -2339,9 +2363,9 @@ mod tests {
             all += 1;
             changed += usize::from(drop.design != first_choice(SEED, flight));
         }
-        // Some twenty-seven thousand presents: each of the six a sixth of them,
+        // Some seventeen thousand presents: each of the six a sixth of them,
         // near enough.
-        assert!(all > 26_000, "{all}");
+        assert!(all > 16_500, "{all}");
         for (design, count) in counts.iter().enumerate() {
             let share = *count as f64 * DESIGNS as f64 / all as f64;
             assert!((0.94..=1.06).contains(&share), "design {design}: {share}");
@@ -2997,7 +3021,7 @@ mod tests {
     }
 
     #[test]
-    fn up_to_five_are_there_at_once_clear_of_each_other_and_one_out_of_sight_gives_way() {
+    fn up_to_three_are_there_at_once_clear_of_each_other_and_one_out_of_sight_gives_way() {
         let now = Instant::now();
         let ground = one_window();
         let mut present = Present::default();
@@ -3006,20 +3030,18 @@ mod tests {
             let looks = present.looks(at, clock(at), ground, Some(PIXEL), 2.0);
             looks.iter().map(|look| look.design).collect()
         };
-        // Let go one after another, as five flights would, three over one
-        // place and two over another: each is taken while fewer than five
-        // are there.
-        let over = [900.0, 900.0, 900.0, 1500.0, 1500.0];
-        for (index, sleigh) in over.into_iter().enumerate() {
+        // Let go one after another, as three flights would, two over one place
+        // and one over another: each is taken while fewer than three are there.
+        for (index, sleigh) in [900.0, 900.0, 1500.0].into_iter().enumerate() {
             let at = now + secs(index as f64 * 0.4);
             let taken = let_go_over(&mut present, &ground, sleigh, index + 1, at);
             assert!(taken, "{index}");
             assert_eq!(present.each().count(), index + 1);
         }
-        assert_eq!(MOST, 5);
-        // In the air, five are as many as there may be: another flight's
+        assert_eq!(MOST, 3);
+        // In the air, three are as many as there may be: another flight's
         // is not taken, though there is room for it (it is taken further
-        // down, once one of the five is gone).
+        // down, once one of the three is gone).
         let another = |present: &mut Present, design: usize, at: Instant| {
             let_go_over(present, &ground, 400.0, design, at)
         };
@@ -3031,7 +3053,7 @@ mod tests {
         assert!(matches!(next, Next::At(_)), "{next:?}");
         assert!(!another(&mut present, 0, later));
         let looks = present.looks(later, clock(later), &ground, Some(PIXEL), 2.0);
-        assert_eq!(designs(&present, &ground, later), [1, 2, 3, 4, 5]);
+        assert_eq!(designs(&present, &ground, later), [1, 2, 3]);
         let from = 900.0 + PILE.0 * SLEIGH as f32;
         let alone = comes_down_as(1, &ground, from).unwrap().1;
         assert_eq!(foot(&looks[0]), alone);
@@ -3041,7 +3063,7 @@ mod tests {
         assert!(!another(&mut present, 0, later));
         let again = later + secs(5.0);
         tended(&mut present, &ground, again);
-        assert_eq!(present.each().count(), 4);
+        assert_eq!(present.each().count(), 2);
         // Those that came after it stay where they were.
         let stays = present.looks(again, clock(again), &ground, Some(PIXEL), 2.0);
         let stood = |look: &Look| (look.design, look.x, look.y);
@@ -3050,20 +3072,15 @@ mod tests {
         assert!(another(&mut present, 0, again));
         let landed = again + secs(5.0);
         tended(&mut present, &ground, landed);
-        assert_eq!(designs(&present, &ground, landed), [1, 3, 4, 5, 0]);
+        assert_eq!(designs(&present, &ground, landed), [1, 3, 0]);
         let looks = present.looks(landed, clock(landed), &ground, Some(PIXEL), 2.0);
         all_clear(&ground, &looks);
-        // And that is five again: none more.
+        // And that is three again: none more.
         assert!(!let_go_over(&mut present, &ground, 1200.0, 2, landed));
         // Each goes when its own thirty-two minutes are up. (Not seen all the
         // way down, each has lain there since it was let go: 0.4 seconds
         // after the one before it.)
-        for (after, left) in [
-            (0.2, vec![3, 4, 5, 0]),
-            (1.0, vec![4, 5, 0]),
-            (1.4, vec![5, 0]),
-            (4.0, vec![0]),
-        ] {
+        for (after, left) in [(0.2, vec![3, 0]), (1.0, vec![0])] {
             let gone = now + STAYS + secs(after);
             tended(&mut present, &ground, gone);
             assert_eq!(designs(&present, &ground, gone), left, "{after}");
@@ -3089,16 +3106,13 @@ mod tests {
         assert_eq!(present.each().count(), 2);
         assert_eq!(designs(&present, &back, landed), [1]);
         assert_eq!(designs(&present, &away, landed), [4]);
-        // Nor for the next three, on that window or at the bottom: there
-        // is room for five.
-        let mut at = landed;
-        for (sleigh, design) in [(1200.0, 5), (400.0, 2), (600.0, 3)] {
-            assert!(let_go_over(&mut present, &away, sleigh, design, at));
-            at += secs(5.0);
-            tended(&mut present, &away, at);
-        }
+        // Nor for the next, on that window or at the bottom: there is room for
+        // three.
+        assert!(let_go_over(&mut present, &away, 1200.0, 5, landed));
+        let at = landed + secs(5.0);
+        tended(&mut present, &away, at);
         assert_eq!(present.each().count(), MOST);
-        assert_eq!(designs(&present, &away, at), [4, 5, 2, 3]);
+        assert_eq!(designs(&present, &away, at), [4, 5]);
         assert_eq!(designs(&present, &back, at), [1]);
         // It is not thrown away for a present that has nowhere to land
         // itself.
@@ -3107,36 +3121,33 @@ mod tests {
         shut.taken.extend([wall(80.0), wall(1560.0)]);
         assert!(!let_go(&mut present, &shut, 0, at));
         assert_eq!(present.each().count(), MOST);
-        // It gives way only when its place is needed: with five there
+        // It gives way only when its place is needed: with three there
         // already, one more that has somewhere to land is taken while
-        // fewer than five are to be seen, and the one out of sight goes
+        // fewer than three are to be seen, and the one out of sight goes
         // for it.
         assert!(let_go_over(&mut present, &away, 1500.0, 0, at));
-        let sixth = at + secs(5.0);
-        tended(&mut present, &away, sixth);
-        assert_eq!(designs(&present, &away, sixth), [4, 5, 2, 3, 0]);
-        assert_eq!(designs(&present, &back, sixth), [0usize; 0]);
+        let fourth = at + secs(5.0);
+        tended(&mut present, &away, fourth);
+        assert_eq!(designs(&present, &away, fourth), [4, 5, 0]);
+        assert_eq!(designs(&present, &back, fourth), [0usize; 0]);
         assert_eq!(present.each().count(), MOST);
-        let looks = present.looks(sixth, clock(sixth), &away, Some(PIXEL), 2.0);
+        let looks = present.looks(fourth, clock(fourth), &away, Some(PIXEL), 2.0);
         all_clear(&away, &looks);
-        // And with five to be seen, none more, room or no room.
-        assert!(!let_go_over(&mut present, &away, 400.0, 1, sixth));
+        // And with three to be seen, none more, room or no room.
+        assert!(!let_go_over(&mut present, &away, 400.0, 1, fourth));
         // Of two out of sight, the older goes and the other stays.
         present.rest(now, clock(now), 1, Home::Window(1), 0.3);
         assert!(present.rest_another(now, clock(now), (2, Home::Window(1), 0.7), &back, PIXEL));
-        let mut at = now;
-        for (sleigh, design) in [(400.0, 4), (800.0, 5), (1200.0, 3)] {
-            assert!(let_go_over(&mut present, &away, sleigh, design, at));
-            at += secs(5.0);
-            tended(&mut present, &away, at);
-        }
+        assert!(let_go_over(&mut present, &away, 400.0, 4, now));
+        let mut at = now + secs(5.0);
+        tended(&mut present, &away, at);
         assert_eq!(present.each().count(), MOST);
         assert_eq!(designs(&present, &back, at), [1, 2]);
         assert!(let_go_over(&mut present, &away, 1500.0, 0, at));
         at += secs(5.0);
         tended(&mut present, &away, at);
         assert_eq!(present.each().count(), MOST);
-        assert_eq!(designs(&present, &away, at), [4, 5, 3, 0]);
+        assert_eq!(designs(&present, &away, at), [4, 0]);
         assert_eq!(designs(&present, &back, at), [2]);
     }
 
@@ -3176,12 +3187,12 @@ mod tests {
         let looks = |present: &Present, ground: &Ground, at: Instant| {
             present.looks(at, clock(at), ground, Some(PIXEL), 2.0)
         };
-        // Five flights let go over one and the same place: each is taken,
-        // and lies beside those before it, as near as is clear.
+        // Flights let go over one and the same place, as many as there may be:
+        // each is taken, and lies beside those before it, as near as is clear.
         let ground = one_window();
         let mut present = Present::default();
         let mut at = now;
-        for _ in 0..5 {
+        for _ in 0..MOST {
             assert!(let_go(&mut present, &ground, 0, at));
             at += secs(5.0);
             tended(&mut present, &ground, at);
@@ -3202,26 +3213,26 @@ mod tests {
         );
 
         // A narrow window: its top edge has room for two presents side by
-        // side and no more. Of five let go over it, two lie on it, within
-        // its ends, and the rest come down at the bottom.
+        // side and no more. Of three let go over it, two lie on it, within
+        // its ends, and the other comes down at the bottom.
         let narrow = tight((960.0, 1200.0), (0.0, 2600.0));
         let sleighs = [700.0, 750.0, 800.0, 850.0, 900.0];
         let mut present = Present::default();
         let mut at = now;
-        for sleigh in sleighs {
+        for sleigh in sleighs.into_iter().take(MOST) {
             assert!(let_go_over(&mut present, &narrow, sleigh, 0, at));
             at += secs(5.0);
             tended(&mut present, &narrow, at);
         }
         let lie = looks(&present, &narrow, at);
         let heights = lie.iter().filter(|look| foot(look).1 == TOP);
-        assert_eq!((lie.len(), heights.count()), (5, 2));
+        assert_eq!((lie.len(), heights.count()), (3, 2));
         for look in lie.iter().filter(|look| foot(look).1 == TOP) {
             let lies = look.bounds();
             assert!(lies.from.0 >= 960.0 && lies.to.0 <= 1200.0, "{look:?}");
         }
         all_clear(&narrow, &lie);
-        // Where the bottom is as narrow, no more than four are ever there.
+        // Where the bottom is as narrow, no more than those are ever there.
         // The rest are not taken: nothing is moved for them, nothing
         // overlaps, and those that lie there are still there.
         let shut = tight((960.0, 1200.0), (960.0, 1200.0));
@@ -3246,7 +3257,7 @@ mod tests {
                 assert!(lies.from.0 >= 960.0 && lies.to.0 <= 1200.0, "{look:?}");
             }
         }
-        assert!((2..=4).contains(&taken), "{taken}");
+        assert!((2..=3).contains(&taken), "{taken}");
         // With no room at all, on an edge too short for one and a bottom
         // with nothing free, none is taken: there is none.
         let none = tight((900.0, 980.0), (900.0, 980.0));
@@ -3274,14 +3285,11 @@ mod tests {
         assert!(!more(&mut present, Home::Window(1)));
         assert_eq!(looks(&present, &shut, now), before);
         // At the bottom the middle of the edge is not free: the nearest
-        // place to it is the right end of what is, and the next stands
-        // beside that one. That is all there is room for.
+        // place to it is the right end of what is.
         assert!(more(&mut present, Home::Floor));
-        assert!(more(&mut present, Home::Floor));
-        assert!(!more(&mut present, Home::Floor));
         let lie = looks(&present, &shut, now);
         let stand: Vec<f32> = lie.iter().map(|look| foot(look).0).collect();
-        assert_eq!(stand[2..], [1200.0 - 44.0, 1200.0 - 44.0 - pitch]);
+        assert_eq!(stand[2..], [1200.0 - 44.0]);
         all_clear(&shut, &lie);
     }
 
@@ -3313,6 +3321,7 @@ mod tests {
                         at,
                         sure: false,
                         aim: Aim::LANDS,
+                        baked: None,
                     };
                     let before = present.each().count();
                     let taken = present.let_go(leaving, clock(at), &ground, PIXEL, None);
@@ -3780,7 +3789,7 @@ mod tests {
         }
         // A step that asks for the flights the clock gives gets them as
         // the app has them, presents and all: of the first flights of a
-        // good many hours, about half have one to let go.
+        // good many hours, about half let go what they have.
         let mut santa = Santa::new(SEED, false);
         santa.by_clock(SEED);
         let (mut flown, mut carried) = (0, 0);
@@ -3796,7 +3805,7 @@ mod tests {
             if santa.tend(now, Some(wall), None) == Next::Flying {
                 flown += 1;
                 carried += usize::from(santa.carries());
-                assert_eq!(santa.carries(), Drop::of(SEED, hour, 0).is_some());
+                assert_eq!(santa.carries(), by_itself(SEED, (hour, 0)));
             }
             santa.tend(now + secs(30.0), None, None);
         }

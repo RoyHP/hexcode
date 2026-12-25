@@ -1,7 +1,7 @@
-//! Christmas cookies. On about one flight in four the sleigh lets a cookie
-//! go, on Christmas Eve and Christmas Day on about one in three, besides the
-//! present it lets go or does not: the two are settled apart, and nothing
-//! about the presents is any different for there being cookies.
+//! Christmas cookies. What a flight of the sleigh has to let go is a present or
+//! a cookie, never both: a cookie as often as there are cookies among all there
+//! is to be had, gifts and cookies (`instead`). Whether it lets it go by itself
+//! or only when it is caught is the same for the two (see `present`).
 //!
 //! A cookie does all that a present does until it is clicked, by the same
 //! means (see `present`): it floats or lands, keeps off the same things, stays
@@ -10,15 +10,14 @@
 //! would if there were no cookies, and a cookie there moves over. Clicked, it
 //! is eaten in three bites, and then its name comes up (see `eating`).
 //!
-//! It leaves the sleigh at another moment than the present of the same flight
-//! would, a second before or after it at the least (`Drop`). Which cookie it
+//! It leaves the sleigh when a present of that flight would. Which cookie it
 //! is, is settled as it leaves (`pick`): not one of the last few, and one not
 //! had yet rather than one had.
 
 mod art;
 pub mod eating;
 
-use super::{CROSSING, chance, present};
+use super::{chance, gift::GIFTS, present};
 
 /// One cookie.
 pub struct Cookie {
@@ -216,13 +215,13 @@ pub const COOKIES: &[Cookie] = &[
     )),
 ];
 
-/// How many flights in each one let a cookie go, and how many on Christmas
-/// Eve and Christmas Day.
-const SHARE: f64 = 1.0 / 4.0;
-const SHARE_AT_BEST: f64 = 1.0 / 3.0;
-/// How far from the moment the flight's present would leave the cookie does,
-/// in seconds: a little more than the second they are to be apart.
-const APART: f32 = 1.1;
+/// Whether what a flight has to let go is a cookie, by the hour it goes by and which
+/// of the hour's it is (see `Santa::flight_of`): each thing there is to be had, of
+/// the gifts and the cookies together, has the same share of the flights.
+pub fn instead(seed: u64, flight: (i64, usize)) -> bool {
+    let all = COOKIES.len() + GIFTS.len();
+    drawn(seed, flight, 0) < COOKIES.len() as f64 / all as f64
+}
 
 /// A cookie a flight lets go: when, and where to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -236,31 +235,11 @@ pub struct Drop {
 }
 
 impl Drop {
-    /// The cookie a flight lets go, if it lets one go: by the hour it goes by
-    /// and which of the hour's it is (see `Santa::flight_of`), and whether it
-    /// is one of the Eve's or the Day's.
-    pub fn of(seed: u64, flight: (i64, usize), best: bool) -> Option<Drop> {
-        let share = if best { SHARE_AT_BEST } else { SHARE };
-        (drawn(seed, flight, 0) < share).then(|| Self::sure(seed, flight))
-    }
-
-    /// The cookie it would let go, whether or not it does.
+    /// The cookie a flight has, whatever it has.
     pub fn sure(seed: u64, (hour, which): (i64, usize)) -> Drop {
         let draw = |of: u64| drawn(seed, (hour, which), of);
-        // Anywhere a present may leave, but for the moments about the one
-        // this flight's own does (or would, if it were caught or not).
-        let (from, to) = present::LETS_GO;
-        let own = present::Drop::sure(seed, hour, which).along;
-        let gap = APART / CROSSING.as_secs_f32();
-        let before = (own - gap - from).max(0.0);
-        let after = (to - own - gap).max(0.0);
-        let at = draw(1) as f32 * (before + after);
         Drop {
-            along: if at < before {
-                from + at
-            } else {
-                own + gap + at - before
-            },
+            along: present::Drop::sure(seed, hour, which).along,
             aim: present::Aim {
                 floats: draw(2) >= present::LANDS,
                 on: draw(3) as f32,

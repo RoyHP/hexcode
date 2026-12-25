@@ -124,6 +124,7 @@ fn floats(design: usize, from: (f32, f32), at: Instant) -> Leaving {
         at,
         sure: false,
         aim: Aim::FLOATS,
+        baked: None,
     }
 }
 
@@ -901,7 +902,7 @@ fn in_a_window_of_any_size_it_is_all_in_sight_at_the_same_share_of_it() {
 }
 
 #[test]
-fn five_are_there_at_once_each_clear_of_the_others_in_the_air_and_on_the_edges() {
+fn as_many_as_may_be_are_there_each_clear_of_the_others_in_the_air_and_on_the_edges() {
     let now = Instant::now();
     let mut dice = Dice(4242);
     let mut mixed = 0;
@@ -962,7 +963,7 @@ fn five_are_there_at_once_each_clear_of_the_others_in_the_air_and_on_the_edges()
             all_well(&present, &ground, false);
         }
     }
-    assert!(mixed > 100, "{mixed}");
+    assert!(mixed > 80, "{mixed}");
 }
 
 /// The twenty-fourth and the twenty-fifth of December 2026, by a clock so
@@ -1003,7 +1004,10 @@ fn on_the_eve_and_the_day_every_present_of_the_apps_own_flights_finds_its_place(
             santa.set_span(Some(span));
             for hour in (span.from..span.to).step_by(3600) {
                 for (which, into) in santa.flights(hour).collect::<Vec<_>>() {
-                    let drop = santa.drop_of(hour, which).unwrap();
+                    // (One in three or so has a cookie, and no present.)
+                    let Some(drop) = santa.drop_of(hour, which) else {
+                        continue;
+                    };
                     let (key, way) = santa.flight_of(hour, which);
                     let along = Flown::of(SEED, key, way);
                     let sleigh = along.place(drop.along, size, sleighs);
@@ -1017,7 +1021,7 @@ fn on_the_eve_and_the_day_every_present_of_the_apps_own_flights_finds_its_place(
                     let before = present.each().count();
                     let taken = present.let_go(leaving, clock(start, at), &ground, PIXEL, None);
                     flown += 1;
-                    // None is lost but where five are there already,
+                    // None is lost but where three are there already,
                     assert_eq!(taken, before < MOST, "{ahead} {hour} {which}: {before}");
                     if !taken {
                         continue;
@@ -1039,7 +1043,8 @@ fn on_the_eve_and_the_day_every_present_of_the_apps_own_flights_finds_its_place(
                 }
             }
         }
-        assert_eq!((flown, most), (576, MOST));
+        assert!((330..410).contains(&flown), "{flown}");
+        assert_eq!(most, MOST);
         let share = f64::from(landed) / f64::from(landed + floated);
         assert!((0.27..=0.40).contains(&share), "{floated} {landed}");
     }
@@ -1196,10 +1201,11 @@ fn heights(present: &Present, ground: &Ground, now: Instant, at: Instant) -> Vec
         .collect()
 }
 
-/// Five floating side by side, that make no moves but their hovering.
-fn five(ground: &Ground, now: Instant) -> Present {
+/// As many as there may be, floating side by side, that make no moves but their
+/// hovering.
+fn several(ground: &Ground, now: Instant) -> Present {
     let mut present = floating(ground, now, (600.0, 1200.0), 0);
-    for (nth, x) in [900.0, 1200.0, 1500.0, 1800.0].into_iter().enumerate() {
+    for (nth, x) in [900.0, 1200.0].into_iter().enumerate() {
         let home = ground.air((x, 1200.0), nth + 1, PIXEL).unwrap();
         assert!(present.rest_another(now, WALL, (nth + 1, home, 0.0), ground, PIXEL));
     }
@@ -1212,7 +1218,7 @@ fn five(ground: &Ground, now: Instant) -> Present {
 fn it_hovers_by_whole_pixels_and_asks_for_few_frames_and_none_where_it_snows_or_is_hidden() {
     let now = Instant::now();
     let ground = usual(VIEW);
-    let mut present = five(&ground, now);
+    let mut present = several(&ground, now);
     // A frame when one is asked for, and none between, for a minute.
     let (mut at, mut frames, mut seen) = (now, 0, Vec::new());
     while at < now + secs(60.0) {
@@ -1224,7 +1230,7 @@ fn it_hovers_by_whole_pixels_and_asks_for_few_frames_and_none_where_it_snows_or_
         assert!(due > at);
         (at, frames) = (due, frames + 1);
     }
-    // Four a second at the most for all five, and each shows something new.
+    // Four a second at the most for all of them, and each shows something new.
     assert!((180..=241).contains(&frames), "{frames}");
     for pair in seen.windows(2) {
         assert_ne!(pair[0].1, pair[1].1);
@@ -1277,7 +1283,7 @@ fn it_hovers_by_whole_pixels_and_asks_for_few_frames_and_none_where_it_snows_or_
     assert!((140..=165).contains(&frames), "{frames}");
     // Where the snow falls the window is drawn ten times a second: they go up
     // and down with that, and ask for nothing but to be gone at their time.
-    let mut present = five(&ground, now);
+    let mut present = several(&ground, now);
     let mut moved = 0;
     let mut was = heights(&present, &ground, now, now);
     for step in 0..100 {
@@ -1293,7 +1299,7 @@ fn it_hovers_by_whole_pixels_and_asks_for_few_frames_and_none_where_it_snows_or_
     // Hidden, for nothing at all; and seen again, it goes on from where it
     // was, by a step at a time.
     let hidden = Some(Grounded::Unseen);
-    let mut present = five(&ground, now);
+    let mut present = several(&ground, now);
     tend(&mut present, &ground, now, now);
     let was = heights(&present, &ground, now, now);
     for after in (1..9000).step_by(700) {
@@ -1309,7 +1315,7 @@ fn it_hovers_by_whole_pixels_and_asks_for_few_frames_and_none_where_it_snows_or_
 fn it_holds_still_while_somebody_types_into_whichever_session_and_goes_on_after() {
     let now = Instant::now();
     let ground = usual(VIEW);
-    let mut present = five(&ground, now);
+    let mut present = several(&ground, now);
     tend(&mut present, &ground, now, now);
     // Words for ten seconds, with pauses of up to a second and a little; a
     // frame every tenth of a second, as somebody typing has.
@@ -1338,7 +1344,7 @@ fn it_holds_still_while_somebody_types_into_whichever_session_and_goes_on_after(
     assert!(steps > 20, "{steps}");
     // With no snow to draw frames it asks for one once it may move again,
     // and not before.
-    let mut present = five(&ground, now);
+    let mut present = several(&ground, now);
     present.heard(None, Some(now));
     let Next::At(due) = tend(&mut present, &ground, now, now) else {
         panic!("it is woken");

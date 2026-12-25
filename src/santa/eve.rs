@@ -1,6 +1,6 @@
 //! The days leading up to Christmas, Christmas Eve and Christmas Day: the
 //! sleigh comes more often each day, building up to every five minutes on
-//! the Eve and the Day, when every flight lets a present go and the first
+//! the Eve and the Day, when every flight lets something go and the first
 //! reindeer's red nose glows.
 //!
 //! On the twenty-first of December it comes every thirty minutes, on the
@@ -47,7 +47,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Flight, Moments, Santa, art, chance, pixel, present::DESIGNS, present::Drop};
+use super::{Flight, Moments, Santa, art, chance, cookie, pixel, present::DESIGNS, present::Drop};
 
 /// The most flights an hour has: twelve, on the Eve.
 pub const FLIGHTS: usize = 12;
@@ -200,12 +200,13 @@ fn pace(till: i8) -> Pace {
     PACES[(till.max(0) as usize).min(PACES.len() - 1)]
 }
 
-/// What a flight of the day so many days before the Eve lets go, by what it
-/// is worked out from, as chance has it: on the Eve and the Day each lets
-/// one go, and on the others one in two.
+/// The present a flight of the day so many days before the Eve lets go, by what
+/// it is worked out from, as chance has it: on the Eve and the Day each that has
+/// one lets it go, and on the others one in two. (Those that have none have a
+/// cookie: see `cookie::instead`.)
 fn gives(seed: u64, till: i8, (hour, which): (i64, usize)) -> Option<Drop> {
     if is_best(till) {
-        Some(Drop::sure(seed, hour, which))
+        (!cookie::instead(seed, (hour, which))).then(|| Drop::sure(seed, hour, which))
     } else {
         Drop::of(seed, hour, which)
     }
@@ -330,7 +331,7 @@ fn presents(seed: u64, span: Span) -> Vec<((i64, usize), usize)> {
     each
 }
 
-/// What one of the day's flights lets go, if it lets anything go.
+/// The present one of the day's flights lets go, if it lets one go.
 fn drop(seed: u64, span: Span, hour: i64, which: usize) -> Option<Drop> {
     let key = flight(pace(span.till), hour, which);
     let drop = gives(seed, span.till, key)?;
@@ -445,7 +446,7 @@ impl Santa {
         }
     }
 
-    /// What one of an hour's flights lets go, if it lets anything go.
+    /// The present one of an hour's flights lets go by itself, if it does.
     pub(super) fn drop_of(&self, hour: i64, which: usize) -> Option<Drop> {
         match self.busy(hour) {
             Some(span) => drop(self.seed, span, hour, which),
@@ -739,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn on_the_eve_and_the_day_every_flight_lets_a_present_go_and_before_them_one_in_two() {
+    fn on_the_eve_and_the_day_every_flight_lets_something_go_and_before_them_one_in_two() {
         for till in -1..=3 {
             let mut santa = Santa::new(SEED, true);
             let span = day(till, 0);
@@ -749,7 +750,7 @@ mod tests {
                 let hour = span.from + count * 3600;
                 for (which, _) in santa.flights(hour) {
                     flown += 1;
-                    with += usize::from(santa.drop_of(hour, which).is_some());
+                    with += usize::from(santa.load_of(hour, which).is_some());
                 }
             }
             assert_eq!(flown, 24 * pace(till).count());
@@ -759,7 +760,7 @@ mod tests {
                 _ => assert!((0.35..=0.65).contains(&share), "{till}: {share}"),
             }
         }
-        // A flight of the Eve carries the present its moment gives it.
+        // A flight of the Eve that has a present carries the one its moment gives it.
         let now = Instant::now();
         let span = eve(HOUR, 24);
         let mut santa = Santa::new(SEED, true);
@@ -772,7 +773,7 @@ mod tests {
         assert!(santa.carries());
         assert_eq!(
             santa.flight.as_ref().and_then(|flight| flight.drop),
-            drop(SEED, span, HOUR, which)
+            drop(SEED, span, HOUR, which).map(super::super::Load::Present)
         );
     }
 
@@ -816,20 +817,21 @@ mod tests {
                 }
             }
         }
-        // All of a whole Eve's flights, and each present about as often as
-        // any other.
-        assert_eq!(eve_presents, 120 * 24 * FLIGHTS);
+        // All of a whole Eve's flights but those that have a cookie, and each
+        // present about as often as any other.
+        let share = eve_presents as f64 / (120 * 24 * FLIGHTS) as f64;
+        assert!((0.62..=0.665).contains(&share), "{share}");
         for count in seen {
             let share = count as f64 * DESIGNS as f64 / eve_presents as f64;
             assert!((0.9..=1.1).contains(&share), "{seen:?}");
         }
     }
 
-    /// How many presents may lie there at once, if every flight lets one
-    /// go and none is opened: there is room for them all but on the Eve,
+    /// How many may lie there at once, presents and cookies, if every flight lets
+    /// one go and none is opened: there is room for them all but on the Eve,
     /// where the sleigh leaves no more while `MOST` lie there.
     #[test]
-    fn there_is_room_for_every_present_that_may_lie_there_before_the_eve() {
+    fn there_is_room_for_all_that_may_lie_there_before_the_eve() {
         use super::super::present::{MOST, STAYS};
         let stays = STAYS.as_secs_f64();
         // The most flights after one that may come while its present is
@@ -1121,12 +1123,13 @@ mod tests {
                 assert_ne!(pair[0].1, pair[1].1, "seed {seed}: {pair:?}");
             }
         }
-        // Every flight on the Eve and the Day, about one in two on each of
-        // the days before, and each present about as often as any other.
-        assert_eq!(flown[..2], presents[..2]);
-        for (flown, presents) in flown.iter().zip(presents).skip(2) {
+        // Every flight on the Eve and the Day that has no cookie, about one in two
+        // of those on each of the days before, and each present about as often as
+        // any other.
+        for (nth, (flown, presents)) in flown.iter().zip(presents).enumerate() {
             let share = presents as f64 / *flown as f64;
-            assert!((0.47..=0.53).contains(&share), "{share}");
+            let range = if nth < 2 { 0.62..=0.665 } else { 0.3..=0.345 };
+            assert!(range.contains(&share), "{nth}: {share}");
         }
         let all: usize = presents.iter().sum();
         for count in seen {

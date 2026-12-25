@@ -1,70 +1,77 @@
 use super::super::same::span_of;
-use super::super::{SEED, Santa, gift, present::Look};
+use super::super::{CROSSING, Load, SEED, Santa, gift, present::Look};
 use super::*;
 use std::time::{Duration, Instant};
 
-/// Each flight of twenty thousand hours, by what it goes by, and whether it is
-/// one of the Eve's or the Day's.
-fn flights() -> impl Iterator<Item = ((i64, usize), bool)> {
+/// Each flight of twenty thousand hours: what it goes by, what it lets go by
+/// itself, and whether it is one of the Eve's or the Day's.
+fn flights() -> Vec<((i64, usize), Option<Load>, bool)> {
     let mut santa = Santa::new(SEED, true);
-    (0..20_000).flat_map(move |count| {
+    let mut all = Vec::new();
+    for count in 0..20_000 {
         let hour = 1_793_491_200 + count * 3600;
         let span = span_of(hour);
         santa.set_span(span);
         let best = span.is_some_and(|span| span.best());
-        let all = santa.flights(hour);
-        let of = |(which, _)| (santa.flight_of(hour, which), best);
-        all.map(of).collect::<Vec<_>>()
-    })
-}
-
-#[test]
-fn one_flight_in_four_has_a_cookie_and_one_in_three_on_the_eve_and_the_day() {
-    let mut counts = [[0u32; 2]; 2];
-    let (mut with_both, mut presents, mut floating) = (0, 0, 0);
-    for (flight, best) in flights() {
-        let cookie = Drop::of(SEED, flight, best);
-        assert_eq!(cookie, Drop::of(SEED, flight, best));
-        counts[usize::from(best)][0] += 1;
-        counts[usize::from(best)][1] += u32::from(cookie.is_some());
-        floating += u32::from(cookie.is_some_and(|cookie| cookie.aim.floats));
-        if !best {
-            let present = present::Drop::of(SEED, flight.0, flight.1).is_some();
-            presents += u32::from(present);
-            with_both += u32::from(present && cookie.is_some());
+        for (which, _) in santa.flights(hour) {
+            let load = santa.load_of(hour, which);
+            // The same whenever it is asked, and never a present as well.
+            assert_eq!(load, santa.load_of(hour, which));
+            if let Some(Load::Cookie(_)) = load {
+                assert_eq!(santa.drop_of(hour, which), None);
+            }
+            all.push((santa.flight_of(hour, which), load, best));
         }
     }
-    let share = |[all, with]: [u32; 2]| f64::from(with) / f64::from(all);
-    assert!((0.24..=0.26).contains(&share(counts[0])), "{counts:?}");
-    // (Three Christmases: some seventeen hundred flights.)
-    assert!((0.29..=0.38).contains(&share(counts[1])), "{counts:?}");
-    // Whether it has one has nothing to do with whether it has a present; and
-    // two in three float, as presents do.
-    let both = share([presents, with_both]);
-    assert!((0.235..=0.265).contains(&both), "{both}");
-    let floats = share([counts[0][1] + counts[1][1], floating]);
-    assert!((0.64..=0.69).contains(&floats), "{floats}");
+    all
 }
 
 #[test]
-fn a_cookie_leaves_a_second_or_more_before_the_flights_present_or_after_it() {
-    let (mut before, mut after) = (0, 0);
-    let (from, to) = present::LETS_GO;
-    for (flight, _) in flights() {
+fn each_flight_has_a_present_or_a_cookie_as_often_as_there_are_of_each() {
+    // Forty-three gifts and twenty-four cookies: a cookie on about five flights in
+    // fourteen, on any day.
+    let (gifts, cookies) = (gift::GIFTS.len() as f64, COOKIES.len() as f64);
+    let share = cookies / (gifts + cookies);
+    assert!((0.35..0.37).contains(&share), "{share}");
+    for of_the_best in [false, true] {
+        let (mut all, mut has, mut goes, mut baked, mut floats) = (0, 0, 0, 0, 0);
+        for (flight, load, _) in (flights().into_iter()).filter(|(.., best)| *best == of_the_best) {
+            all += 1;
+            has += u32::from(instead(SEED, flight));
+            goes += u32::from(load.is_some());
+            if let Some(Load::Cookie(cookie)) = load {
+                assert!(instead(SEED, flight));
+                baked += 1;
+                floats += u32::from(cookie.aim.floats);
+            }
+        }
+        let part = |of: u32, all: u32| f64::from(of) / f64::from(all);
+        // (Three Christmases: some seventeen hundred flights.)
+        let off = if of_the_best { 0.035 } else { 0.01 };
+        assert!((part(has, all) - share).abs() < off, "{has} of {all}");
+        assert!((part(baked, goes) - share).abs() < off, "{baked} of {goes}");
+        // One flight in two lets go what it has by itself, whichever that is, and
+        // on the Eve and the Day every one.
+        let lets = if of_the_best { 1.0 } else { 0.5 };
+        assert!((part(goes, all) - lets).abs() < 0.01, "{goes} of {all}");
+        // Two in three float, as presents do.
+        assert!((0.62..=0.71).contains(&part(floats, baked)), "{floats}");
+    }
+}
+
+#[test]
+fn a_cookie_leaves_the_sleigh_when_the_flights_present_would() {
+    for (flight, ..) in flights().into_iter().step_by(7) {
         let cookie = Drop::sure(SEED, flight);
         let present = present::Drop::sure(SEED, flight.0, flight.1);
-        let apart = CROSSING.as_secs_f32() * (cookie.along - present.along);
-        assert!(apart.abs() >= 1.0, "{apart}");
-        assert!((from..=to + 1e-5).contains(&cookie.along), "{cookie:?}");
-        *if apart < 0.0 { &mut before } else { &mut after } += 1;
+        assert_eq!(cookie.along, present.along);
+        // (Where it goes is its own.)
+        assert_ne!(cookie.aim, present.aim);
     }
-    // Either way about as often.
-    let share = f64::from(before) / f64::from(before + after);
-    assert!((0.47..=0.53).contains(&share), "{share}");
 }
 
 #[test]
-fn a_flight_lets_its_cookie_go_once_whatever_becomes_of_its_present() {
+fn a_flight_gives_its_cookie_once_by_itself_or_caught_and_no_present_with_it() {
     const WINDOW: (u32, u32) = (2600, 1600);
     let start = Instant::now();
     let at = |along: f32| start + CROSSING.mul_f32(along);
@@ -72,35 +79,44 @@ fn a_flight_lets_its_cookie_go_once_whatever_becomes_of_its_present() {
         along: 0.6,
         ..Drop::sure(SEED, (0, 0))
     };
+    let is_it = |leaving: &present::Leaving| {
+        assert_eq!(
+            (leaving.aim, leaving.baked),
+            (cookie.aim, Some(cookie.seed))
+        );
+        assert_eq!(present::Kind::of(leaving.design), present::Kind::Cookie);
+    };
     for caught in [false, true] {
         let mut santa = Santa::new(SEED, false);
         santa.fly(start, 1, None);
-        assert!(!santa.carries_cookie());
-        santa.carry(present::Drop::sure(1, 0, 0));
         santa.carry_cookie(cookie);
+        assert!(santa.gives() && santa.carries());
         if caught {
-            // The present it gives is the one it would have, and the cookie is
-            // still to come.
-            assert!(santa.caught(at(0.5), WINDOW, 2.0).is_some());
+            let leaving = santa.caught(at(0.5), WINDOW, 2.0).unwrap();
+            is_it(&leaving);
+            assert!(leaving.sure);
+            santa.gave();
+        } else {
+            assert!(santa.lets_go(at(0.59), WINDOW, 2.0).is_none());
+            let leaving = santa.lets_go(at(0.61), WINDOW, 2.0).unwrap();
+            is_it(&leaving);
+            assert_eq!((leaving.at, leaving.sure), (at(0.6), false));
+            // Not taken, for want of a place, it can still be caught.
+            assert!(santa.gives() && !santa.carries());
+            is_it(&santa.caught(at(0.7), WINDOW, 2.0).unwrap());
             santa.gave();
         }
-        assert!(santa.lets_a_cookie_go(at(0.59), WINDOW, 2.0).is_none());
-        assert!(santa.carries_cookie());
-        let (leaving, seed) = santa.lets_a_cookie_go(at(0.61), WINDOW, 2.0).unwrap();
-        assert_eq!((leaving.aim, seed), (cookie.aim, cookie.seed));
-        assert_eq!(leaving.at, at(0.6));
-        assert!(!leaving.sure);
-        assert_eq!(present::Kind::of(leaving.design), present::Kind::Cookie);
-        assert!(santa.lets_a_cookie_go(at(0.7), WINDOW, 2.0).is_none());
-        // The present is as it was: given, or still to be given.
-        assert_eq!(santa.gives(), !caught);
+        // Then it has nothing more, of either kind.
+        assert!(!santa.gives() && !santa.carries());
+        assert!(santa.lets_go(at(0.75), WINDOW, 2.0).is_none());
+        assert!(santa.caught(at(0.75), WINDOW, 2.0).is_none());
     }
     // A flight over before then lets none go.
     let mut santa = Santa::new(SEED, false);
     santa.fly(start, 1, None);
     santa.carry_cookie(cookie);
     santa.land();
-    assert!(santa.lets_a_cookie_go(at(0.61), WINDOW, 2.0).is_none());
+    assert!(santa.lets_go(at(0.61), WINDOW, 2.0).is_none());
 }
 
 /// What is at a place in a picture.

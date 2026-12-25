@@ -1,5 +1,6 @@
-//! Presents and cookies in one window: the presents are as they would be
-//! without any cookie, and a cookie does what a present does, and gives way.
+//! Presents and cookies in one window: there are no more of the two together than
+//! `MOST`; a present comes to rest where it would without any cookie, and a cookie
+//! does what a present does, and gives way.
 
 use std::time::Instant;
 
@@ -17,6 +18,7 @@ fn leaving(design: usize, from: (f32, f32), aim: Aim, at: Instant) -> Leaving {
         at,
         sure: false,
         aim,
+        baked: None,
     }
 }
 
@@ -61,10 +63,14 @@ fn every_present_is_where_and_as_it_would_be_if_there_were_no_cookies() {
         let (mut with, mut without) = (Present::default(), Present::default());
         let mut at = now;
         for nth in 0..10 {
-            let cookie = thrown(&mut dice, of_cookie(round + nth), ground.view, at);
-            let cookie_there = with.count(Kind::Cookie);
-            let came = with.let_go(cookie, clock(now, at), &ground, PIXEL, None);
-            assert_eq!(with.count(Kind::Cookie), cookie_there + usize::from(came));
+            // (Two cookies and a present, and all of them gone before the next:
+            // as many as there may be.)
+            for more in 0..2 {
+                let cookie = thrown(&mut dice, of_cookie(round + nth + more), ground.view, at);
+                let cookie_there = with.count(Kind::Cookie);
+                let came = with.let_go(cookie, clock(now, at), &ground, PIXEL, None);
+                assert_eq!(with.count(Kind::Cookie), cookie_there + usize::from(came));
+            }
             tend(&mut with, &ground, now, at + secs(1.2));
             tend(&mut without, &ground, now, at + secs(1.2));
             let present = thrown(&mut dice, nth % DESIGNS, ground.view, at + secs(1.2));
@@ -100,7 +106,9 @@ fn every_present_is_where_and_as_it_would_be_if_there_were_no_cookies() {
                 .iter()
                 .filter(|gift| gift.aside.is_some())
                 .count();
-            at += secs(290.0);
+            at += STAYS + secs(20.0);
+            tend(&mut with, &ground, now, at);
+            tend(&mut without, &ground, now, at);
         }
     }
     // (It did come to that: some cookies had to move over.)
@@ -173,44 +181,89 @@ fn a_cookie_that_moves_over_goes_a_little_way_smoothly_and_stays_there() {
 }
 
 #[test]
-fn three_cookies_may_be_about_at_once_beside_five_presents() {
+fn three_may_be_about_at_once_presents_and_cookies_together() {
+    let now = Instant::now();
+    let ground = usual(VIEW);
+    assert_eq!(MOST, 3);
+    // Whichever comes first, and however many of each.
+    for cookies in 0..=MOST {
+        for cookies_first in [false, true] {
+            let mut present = Present::default();
+            let mut dice = Dice(5 + cookies as u64);
+            let mut at = now;
+            for nth in 0..MOST + 3 {
+                let baked = match cookies_first {
+                    true => nth < cookies,
+                    false => nth >= MOST - cookies,
+                };
+                let design = if baked { of_cookie(nth) } else { nth % DESIGNS };
+                // (Until one finds a place: it is not sure to.)
+                let came = (0..30).any(|_| {
+                    let one = thrown(&mut dice, design, VIEW, at);
+                    present.let_go(one, clock(now, at), &ground, PIXEL, None)
+                });
+                assert_eq!(came, nth < MOST, "{cookies} {nth}");
+                assert_eq!(present.each().count(), MOST.min(nth + 1));
+                at += secs(10.0);
+                tend(&mut present, &ground, now, at);
+            }
+            assert_eq!(present.count(Kind::Cookie), cookies);
+            assert_eq!(present.count(Kind::Present), MOST - cookies);
+            assert_eq!(looks(&present, &ground, now, at).len(), MOST);
+            all_well(&present, &ground, true);
+            // One of them opened and gone, the next comes, of either kind.
+            let first = looks(&present, &ground, now, at)[0];
+            assert!(present.open(at, &first, None));
+            at += secs(10.0);
+            tend(&mut present, &ground, now, at);
+            assert_eq!(present.each().count(), MOST - 1);
+            let design = if cookies_first { 1 } else { of_cookie(7) };
+            assert!((0..30).any(|_| {
+                let one = thrown(&mut dice, design, VIEW, at);
+                present.let_go(one, clock(now, at), &ground, PIXEL, None)
+            }));
+        }
+    }
+    // Each is told of with its own kind, and taking the one away leaves the other.
+    let mut present = Present::default();
+    present.rest(now, WALL, 0, Home::Floor, 0.2);
+    present.rest(now, WALL, of_cookie(0), Home::Floor, 0.6);
+    let line = |kind: Kind| present.describe(kind, (now, WALL), None, &ground, Some(PIXEL), 2.0);
+    assert!(line(Kind::Present).starts_with("present: "));
+    assert!(line(Kind::Cookie).contains("gingerbread-man on="));
+    present.clear(Kind::Cookie);
+    let counts = (present.count(Kind::Cookie), present.count(Kind::Present));
+    assert_eq!(counts, (0, 1));
+}
+
+/// One out of sight, on the window of a session that is not up, does not keep the
+/// next from coming; it goes only when there would be more than there may be.
+#[test]
+fn what_is_out_of_sight_gives_way_to_what_comes_of_either_kind() {
     let now = Instant::now();
     let ground = usual(VIEW);
     let mut present = Present::default();
-    let mut dice = Dice(5);
+    present.rest(now, WALL, 1, Home::Window(99), 0.5);
+    let mut hidden = ground.clone();
+    hidden.sessions.push(99);
+    let mut dice = Dice(9);
     let mut at = now;
-    for (kind, most) in [(Kind::Cookie, MOST_COOKIES), (Kind::Present, MOST)] {
-        for nth in 0..most + 2 {
-            let design = match kind {
-                Kind::Cookie => of_cookie(nth),
-                _ => nth % DESIGNS,
-            };
-            // (Until one finds a place: a cookie is not sure to.)
-            let came = (0..30).any(|_| {
-                let one = thrown(&mut dice, design, VIEW, at);
-                present.let_go(one, clock(now, at), &ground, PIXEL, None)
-            });
-            assert_eq!(came, nth < most, "{kind:?} {nth}");
-            assert_eq!(present.count(kind), most.min(nth + 1));
-            at += secs(10.0);
-            tend(&mut present, &ground, now, at);
-        }
+    for (nth, design) in [of_cookie(1), 2, of_cookie(3)].into_iter().enumerate() {
+        assert!((0..30).any(|_| {
+            let one = thrown(&mut dice, design, VIEW, at);
+            present.let_go(one, clock(now, at), &hidden, PIXEL, None)
+        }));
+        at += secs(10.0);
+        tend(&mut present, &hidden, now, at);
+        // The third has its place.
+        let there = present
+            .gifts
+            .iter()
+            .any(|gift| gift.home == Home::Window(99));
+        assert_eq!(there, nth < MOST - 1, "{nth}");
+        assert_eq!(present.each().count(), MOST.min(nth + 2));
     }
-    assert_eq!(looks(&present, &ground, now, at).len(), MOST + MOST_COOKIES);
-    all_well(&present, &ground, true);
-    let line = |kind: Kind| {
-        let when = (at, clock(now, at));
-        present.describe(kind, when, None, &ground, Some(PIXEL), 2.0)
-    };
-    assert!(line(Kind::Present).starts_with("presents: 5: "));
-    assert!(line(Kind::Cookie).starts_with("cookies: 3: "));
-    assert!(line(Kind::Cookie).contains("gingerbread-man on="));
-    // Taking the one kind away leaves the other.
-    present.clear(Kind::Cookie);
-    assert_eq!(
-        (present.count(Kind::Cookie), present.count(Kind::Present)),
-        (0, 5)
-    );
+    assert_eq!(looks(&present, &hidden, now, at).len(), MOST);
 }
 
 #[test]
@@ -287,12 +340,12 @@ fn a_cookie_goes_with_the_season_and_with_the_window_it_was_on() {
 /// the clock has it, in a window with a good deal in it and in one written full,
 /// with some of what comes left for its thirty-two minutes and some opened.
 #[test]
-fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_anything() {
+fn through_the_eve_and_the_day_each_flight_brings_one_thing_and_nothing_is_on_anything() {
     let now = Instant::now();
     let mut dice = Dice(24_12);
     let mut santa = Santa::new(SEED, true);
-    let (mut presents, mut kept, mut cookies, mut due, mut full_up) = (0, 0, 0, 0, 0);
-    let mut most = (0, 0);
+    let (mut presents, mut cookies, mut kept, mut lost) = (0, 0, 0, 0);
+    let mut most = 0;
     // (Midnight at the start of the Eve of 2026, 2027 and 2028.)
     for (year, eve) in [1_798_070_400i64, 1_829_606_400, 1_861_228_800]
         .into_iter()
@@ -310,42 +363,27 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
                 let set_out = (hour - eve) as f64 + at;
                 let key = santa.flight_of(hour, which);
                 let way = Flown::of(SEED, key.0, key.1);
-                let gift = santa.drop_of(hour, which).unwrap();
-                let cookie = cookie::Drop::of(SEED, key, true);
-                let when = |along: f32| set_out + f64::from(CROSSING.as_secs_f32() * along);
-                let mut drops = vec![(when(gift.along), gift.along, gift.design, gift.aim)];
-                if let Some(cookie) = cookie {
-                    due += 1;
-                    let which = of_cookie(cookie.seed as usize);
-                    drops.push((when(cookie.along), cookie.along, which, cookie.aim));
+                // Every flight has one thing to let go, and lets it go.
+                let load = santa.load_of(hour, which).unwrap();
+                let at = now + secs(set_out + f64::from(CROSSING.as_secs_f32() * load.along()));
+                tend(&mut present, &ground, now, at);
+                let sleigh = way.place(load.along(), size, sleighs);
+                let leaving = Leaving {
+                    sure: true,
+                    ..load.leaving(sleigh, sleighs, at)
+                };
+                let before = present.each().count();
+                let came = present.let_go(leaving, clock(now, at), &ground, PIXEL, None);
+                assert_eq!(present.each().count(), before + usize::from(came));
+                // (It keeps the next while three are there.)
+                assert!(!came || before < MOST, "{hour} {which}: {before}");
+                match (came, Kind::of(leaving.design)) {
+                    (true, Kind::Cookie) => cookies += 1,
+                    (true, _) => presents += 1,
+                    (false, _) if before == MOST => kept += 1,
+                    (false, _) => lost += 1,
                 }
-                drops.sort_by(|a, b| a.0.total_cmp(&b.0));
-                assert!(drops.len() < 2 || drops[1].0 - drops[0].0 >= 1.0);
-                for (secs_in, along, design, aim) in drops {
-                    let at = now + secs(secs_in);
-                    tend(&mut present, &ground, now, at);
-                    let leaving = Leaving {
-                        sure: Kind::of(design) == Kind::Present,
-                        aim,
-                        ..Leaving::off(way.place(along, size, sleighs), sleighs, design, at)
-                    };
-                    let before = present.count(Kind::of(design));
-                    let came = present.let_go(leaving, clock(now, at), &ground, PIXEL, None);
-                    match Kind::of(design) {
-                        // (It keeps the next while five are there.)
-                        Kind::Present => {
-                            assert_eq!(came, before < MOST, "{hour} {which}: {before}");
-                            presents += usize::from(came);
-                            kept += usize::from(!came);
-                        }
-                        _ if before == MOST_COOKIES => {
-                            assert!(!came, "{hour} {which}");
-                            full_up += 1;
-                        }
-                        _ => cookies += usize::from(came),
-                    }
-                    all_well(&present, &ground, false);
-                }
+                all_well(&present, &ground, false);
                 // Landed, or stopped: all in their places, over nothing they
                 // should not be.
                 let at = now + secs(set_out + 20.0);
@@ -362,10 +400,9 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
                     );
                 }
                 assert_eq!(seen.len(), present.gifts.len());
-                most.0 = most.0.max(present.count(Kind::Present));
-                most.1 = most.1.max(present.count(Kind::Cookie));
+                most = most.max(present.gifts.len());
                 // One or another is opened before the next flight.
-                if dice.roll() < 0.3 {
+                if dice.roll() < 0.5 {
                     let which = seen[(dice.roll() * seen.len() as f32) as usize];
                     assert!(present.open(at, &which, None));
                     tend(&mut present, &ground, now, at + secs(1.0));
@@ -376,13 +413,13 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
             }
         }
     }
-    assert_eq!(presents + kept, 3 * 2 * 288);
-    assert!(presents > kept, "{presents} {kept}");
-    // Nearly every cookie finds a place as well: it does without where three
-    // are there already, or there is none for it ahead.
+    assert_eq!(presents + cookies + kept + lost, 3 * 2 * 288);
+    // Hardly ever is there no place for one, with fewer than three there.
     assert!(
-        cookies * 10 > (due - full_up) * 9 && cookies <= due - full_up,
-        "{cookies} of {due}, {full_up} with three there"
+        lost * 100 < presents + cookies,
+        "{lost} of {presents} and {cookies}"
     );
-    assert_eq!(most, (MOST, MOST_COOKIES));
+    let share = f64::from(cookies) / f64::from(presents + cookies);
+    assert!((0.31..=0.41).contains(&share), "{cookies} {presents}");
+    assert_eq!(most, MOST);
 }

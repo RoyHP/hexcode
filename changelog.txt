@@ -4,6 +4,12 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.5 (2026-12-25)
+  - Changed, in the winter theme: the sleigh lets one thing go at a time, a present or a cookie, and never both. Which it is goes by how many there are of each to be had: with 43 gifts and 24 cookies, about two in three are presents.
+  - Changed, in the winter theme: no more than three can be there unopened at once, presents and cookies together (it was five presents and three cookies besides).
+  - Changed, in the winter theme: a gift you have not had yet is twice as likely to come as one you have, and not three times.
+  - Changed, in Adjutant: Gmail is set up on one page of Google's, which a button under "connections" opens. There is nothing to publish there, and Google gives no warning when you sign in.
+
 0.17.4 (2026-12-25)
   - New: the line of each other Mac in the stack says how long the way there and back takes ("28 ms"), once for that Mac however many sessions you have on it. From 50 ms on, where typing there begins to feel slow, it is amber.
 
