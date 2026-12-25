@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.2 (2026-12-24)
+  - Changed, in the winter theme: on the 24th and 25th the sleigh comes every five minutes again, and not every ten. It leaves no more presents while five lie there unopened.
+
 0.17.1 (2026-12-24)
   - New: Adjutant, a window for what people ask of you, by mail (Gmail) and in tickets (ClickUp). It is optional and off until you switch it on in the settings; then Cmd+U opens it, on a second display if you have one. Each line of its list is one request, with its mail, its ticket and its session together, under "Needs you", "Claude is working on it" or "Waiting for others". Claude sorts what comes in, suggests the ticket a mail belongs to, and drafts a prompt.
   - New, in Adjutant: Cmd+Return puts the prompt into a Claude Code session: a new one, one that is open, or a past conversation, on this Mac or any other in your settings. It waits there for you to read it and press Return; nothing is ever sent by itself. What is attached to a mail goes along if you click it. When the session is done its request says so, with an update for the ticket and a reply drafted.

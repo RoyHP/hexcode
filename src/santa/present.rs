@@ -65,15 +65,17 @@ pub use wiggle::{GLOWS_UNDER, Move, Pose, picture as posed};
 /// Christmas Eve and Christmas Day, when all do (see `eve`).
 const SHARE: f64 = 0.5;
 /// How many presents may be in the window at once: in the air, at rest
-/// or opening. One let go while so many are there is not taken. (More than
-/// the flights can bring: each has one at the most, which lies
-/// thirty-two minutes. On Christmas Eve and Christmas Day, when the sleigh
-/// comes every ten and always lets one go (see `eve`), there are up to four;
-/// on the twenty-third of December three, if each lets one go or is caught;
-/// and on the two days before, two.)
+/// or opening. One let go while so many are there is not taken. (On most
+/// days that is more than the flights can bring: each has one at the most,
+/// which lies thirty-two minutes, so there are three on the twenty-third of
+/// December, if each lets one go or is caught, and two on the two days
+/// before. On Christmas Eve and Christmas Day, when the sleigh comes every
+/// five and always has one to let go (see `eve`), five are there after
+/// twenty-odd minutes if none is opened, and it brings the next when one of
+/// them is opened or gone.)
 pub const MOST: usize = 5;
 /// And how many cookies, besides those. (Each hour of Christmas Eve and
-/// Christmas Day has about two, which lie thirty-two minutes.)
+/// Christmas Day has about four, which lie thirty-two minutes.)
 pub const MOST_COOKIES: usize = 3;
 /// How far along its way the sleigh is when it lets go: somewhere between
 /// these, which is while the pile is over the middle half of the window.

@@ -20,8 +20,8 @@ use crate::pet::When;
 
 /// How long the pet keeps quiet about the sleigh on those days after it last
 /// said something about it, and the chance it says something when the
-/// sleigh sets out after that: with a flight every ten minutes, a line
-/// twice an hour at the most, not six times.
+/// sleigh sets out after that: with a flight every five minutes, a line
+/// twice an hour at the most, not twelve times.
 const EVE_QUIET: Duration = Duration::from_secs(30 * 60);
 const EVE_CHANCE: f64 = 0.5;
 
@@ -263,12 +263,12 @@ mod tests {
         let start = Instant::now();
         assert!(eve_line_due(None, start));
         let later = |minutes: u64| start + Duration::from_secs(minutes * 60);
-        // Every ten minutes a flight; of a long evening's, the pet may
-        // speak at no more than one in three.
+        // Every five minutes a flight; of a long evening's, the pet may
+        // speak at no more than one in six.
         let mut said = None;
         let mut spoke = 0;
-        for flight in 0..60 {
-            let now = later(10 * flight);
+        for flight in 0..120 {
+            let now = later(5 * flight);
             if eve_line_due(said, now) {
                 said = Some(now);
                 spoke += 1;

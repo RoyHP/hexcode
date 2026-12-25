@@ -146,8 +146,8 @@ pub const ACTS: usize = 11;
 pub const LONGEST: f64 = 24.0;
 /// The longest a flight of the sleigh waits for its turn: for the longest
 /// act and the longest pause. So none is ever dropped for waiting; and on
-/// Christmas Eve, with a flight every ten minutes and never sooner than
-/// eight after the last (the least of any day), none is still waiting when
+/// Christmas Eve, with a flight every five minutes and never sooner than
+/// four after the last (the least of any day), none is still waiting when
 /// the next falls due.
 pub const SLEIGH_WAITS: f64 = LONGEST + PAUSE.1;
 const _: () = assert!(SLEIGH_WAITS < WAITS && SLEIGH_WAITS < santa::EVE_APART);

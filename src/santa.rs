@@ -14,7 +14,7 @@
 //!
 //! On some flights it lets a present go on its way by itself: see
 //! `present`. And on some, besides, a Christmas cookie: see `cookie`. On the three days before Christmas Eve it comes more often
-//! each day, and on the Eve and Christmas Day every ten minutes, with a
+//! each day, and on the Eve and Christmas Day every five minutes, with a
 //! present each time: see `eve`.
 
 mod art;

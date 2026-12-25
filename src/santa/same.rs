@@ -2,8 +2,9 @@
 //! and where it aims, and where it comes to rest in a window with nothing in
 //! its way, for twenty thousand hours from the first of November 2026, three
 //! Christmases among them. The numbers here change only if the presents are
-//! meant to: they were those of 0.15.8 when cookies came, and are of 0.16.4
-//! since, when the sleigh came five minutes later each time.
+//! meant to: they were those of 0.15.8 when cookies came, of 0.16.4 when the
+//! sleigh came five minutes later each time, and are of 0.17.2 since, when it
+//! came every five minutes again on the Eve and the Day.
 
 use super::present::{Aim, Drop, Ground, Home, Leaving, Ledge};
 use super::*;
@@ -121,7 +122,7 @@ fn the_presents_of_twenty_thousand_hours_are_what_they_were() {
             landed.take(y as u64);
         }
     }
-    assert_eq!((flights, presents, best), (27_777, 14_411, 864));
-    let was = (0xd974_9f69_8ba5_c9cd, 0xdfed_3723_7d72_320e);
+    assert_eq!((flights, presents, best), (28_641, 15_275, 1_728));
+    let was = (0x1606_7ff9_eb8c_b743, 0x6f80_45a0_d978_38cb);
     assert_eq!((flown.0, landed.0), was);
 }

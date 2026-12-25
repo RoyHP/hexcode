@@ -181,7 +181,7 @@ Testing (no window):
                        present go, as in the app) |
                        day:eve | day:ordinary | day:MM-DD |
                        day:clock:MM-DD:HH:MM:SS (on the Eve, in season,
-                       the sleigh comes every ten minutes and its first
+                       the sleigh comes every five minutes and its first
                        reindeer's nose glows; on 12-21, 12-22 and 12-23
                        every 30, 20 and 15; HEXCODE_DAY=12-24 in a
                        development build; 02-14 is Valentine's, where

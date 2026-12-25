@@ -2252,8 +2252,8 @@ over the "prompts" tag for the few seconds it is there, and passes behind what l
 behind it. What lands on a window's edge leaves when the pointer comes near. The pet has more
 to say in those months, about a line in five, and what it says of the weather it says in that weather. In the
 days leading up to Christmas what flies across comes more often: every thirty minutes on 21 December, every twenty on the
-22nd, every fifteen on the 23rd and every ten on the 24th and the 25th, by the Mac's own calendar. On those last two it leaves
-something behind each time; on any other day it does about one time in two, unless you catch it: click it as it goes by
+22nd, every fifteen on the 23rd and every five on the 24th and the 25th, by the Mac's own calendar. On those last two it leaves
+something behind each time, unless five presents lie there unopened; on any other day it does about one time in two, unless you catch it: click it as it goes by
 and it lets one go there and then, one at the most each time it comes. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
 two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the

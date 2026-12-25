@@ -291,7 +291,7 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
     let now = Instant::now();
     let mut dice = Dice(24_12);
     let mut santa = Santa::new(SEED, true);
-    let (mut presents, mut cookies, mut due) = (0, 0, 0);
+    let (mut presents, mut kept, mut cookies, mut due, mut full_up) = (0, 0, 0, 0, 0);
     let mut most = (0, 0);
     // (Midnight at the start of the Eve of 2026, 2027 and 2028.)
     for (year, eve) in [1_798_070_400i64, 1_829_606_400, 1_861_228_800]
@@ -329,11 +329,18 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
                         aim,
                         ..Leaving::off(way.place(along, size, sleighs), sleighs, design, at)
                     };
+                    let before = present.count(Kind::of(design));
                     let came = present.let_go(leaving, clock(now, at), &ground, PIXEL, None);
                     match Kind::of(design) {
+                        // (It keeps the next while five are there.)
                         Kind::Present => {
-                            assert!(came, "{hour} {which}");
-                            presents += 1;
+                            assert_eq!(came, before < MOST, "{hour} {which}: {before}");
+                            presents += usize::from(came);
+                            kept += usize::from(!came);
+                        }
+                        _ if before == MOST_COOKIES => {
+                            assert!(!came, "{hour} {which}");
+                            full_up += 1;
                         }
                         _ => cookies += usize::from(came),
                     }
@@ -369,12 +376,13 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
             }
         }
     }
-    assert_eq!(presents, 3 * 2 * 144);
+    assert_eq!(presents + kept, 3 * 2 * 288);
+    assert!(presents > kept, "{presents} {kept}");
     // Nearly every cookie finds a place as well: it does without where three
     // are there already, or there is none for it ahead.
     assert!(
-        cookies * 10 > due * 9 && cookies <= due,
-        "{cookies} of {due}"
+        cookies * 10 > (due - full_up) * 9 && cookies <= due - full_up,
+        "{cookies} of {due}, {full_up} with three there"
     );
-    assert!(most.0 >= 4 && most.1 == MOST_COOKIES, "{most:?}");
+    assert_eq!(most, (MOST, MOST_COOKIES));
 }

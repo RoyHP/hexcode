@@ -1016,9 +1016,12 @@ fn on_the_eve_and_the_day_every_present_of_the_apps_own_flights_finds_its_place(
                     tend(&mut present, &ground, start, at);
                     let before = present.each().count();
                     let taken = present.let_go(leaving, clock(start, at), &ground, PIXEL, None);
-                    // None is lost,
-                    assert!(taken, "{ahead} {hour} {which}: {before} there");
                     flown += 1;
+                    // None is lost but where five are there already,
+                    assert_eq!(taken, before < MOST, "{ahead} {hour} {which}: {before}");
+                    if !taken {
+                        continue;
+                    }
                     match present.gifts.last().unwrap().home {
                         Home::Air(..) => floated += 1,
                         _ => landed += 1,
@@ -1036,8 +1039,8 @@ fn on_the_eve_and_the_day_every_present_of_the_apps_own_flights_finds_its_place(
                 }
             }
         }
-        assert_eq!((flown, most), (288, 4));
-        let share = f64::from(landed) / f64::from(flown);
+        assert_eq!((flown, most), (576, MOST));
+        let share = f64::from(landed) / f64::from(landed + floated);
         assert!((0.27..=0.40).contains(&share), "{floated} {landed}");
     }
 }

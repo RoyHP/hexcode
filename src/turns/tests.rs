@@ -263,11 +263,11 @@ fn every_act_has_a_name_and_a_longest_time_and_none_is_on_for_longer_than_the_lo
     assert_eq!(Act::named("robin"), None);
     // A flight waits for the longest of them and the longest pause, at
     // the most: less than the ten minutes after which one is dropped, and
-    // less than the eight minutes that are the least between two flights
+    // less than the four minutes that are the least between two flights
     // of Christmas Eve.
     assert_eq!(SLEIGH_WAITS, 84.0);
     // (That it is less than both is checked when the app is built.)
-    assert_eq!(santa::EVE_APART, 480.0);
+    assert_eq!(santa::EVE_APART, 240.0);
 }
 
 #[test]
@@ -552,7 +552,7 @@ fn a_flight_waits_no_longer_than_the_longest_act_and_the_pause_after_it() {
             let wake = wake.into_iter().flatten().reduce(f64::min);
             secs = wake.map_or(next_flight, |wake| wake.min(next_flight).max(secs + 0.001));
         }
-        assert!(flights.len() >= 179, "{}", flights.len());
+        assert!(flights.len() >= 359, "{}", flights.len());
         let mut latest: f64 = 0.0;
         for due in &flights[..flights.len() - 1] {
             let began = world
