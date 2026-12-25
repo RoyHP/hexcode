@@ -392,31 +392,24 @@ impl Settings {
             .is_some()
     }
 
-    /// Show a season's groups of the year before or after. At the last there is
-    /// that way, the focus goes to the other arrow.
+    /// Show a season's groups of the year before or after, if there is one.
     pub(super) fn turn_year(&mut self, group: usize, later: bool) {
         let season = GROUPS[group].kept.season();
         if let Some(year) = self.other_year(season, later) {
-            self.years_shown[season as usize] = Some(year);
+            // (Turned back to this one's, it goes on to the next when that begins.)
+            let now = achievements::year_of(season, self.today);
+            self.years_shown[season as usize] = Some(year).filter(|year| *year != now);
             self.hover = None;
         }
-        self.focus = if self.turns(group, later) {
-            Item::Year { group, later }
-        } else {
-            self.year_item(group, !later)
-                .unwrap_or(Item::Thing(first_of(group)))
-        };
+        self.focus = Item::Year { group, later };
     }
 
-    /// The arrow beside a group's year, if it goes anywhere.
-    fn year_item(&self, group: usize, later: bool) -> Option<Item> {
-        self.turns(group, later)
-            .then_some(Item::Year { group, later })
-    }
-
-    /// Whichever of the two there is, the one to the years before first.
-    fn any_year_item(&self, group: usize) -> Option<Item> {
-        self.year_item(group, false).or(self.year_item(group, true))
+    /// The arrow beside a group's year the keys come to first, where there are any:
+    /// the way back, unless there is none.
+    fn year_item(&self, group: usize) -> Option<Item> {
+        let later = !self.turns(group, false);
+        let any = !later || self.turns(group, true);
+        any.then_some(Item::Year { group, later })
     }
 
     /// What is had of a thing in the year its group is shown of.
@@ -526,8 +519,10 @@ impl Settings {
     /// Every stop on this page, in the order Tab takes.
     pub(super) fn gift_order(&self) -> Vec<Item> {
         let of = |group: usize| {
-            let years = [false, true].into_iter();
-            let years = years.filter_map(move |later| self.year_item(group, later));
+            let years = [false, true].map(|later| Item::Year { group, later });
+            let years = years
+                .into_iter()
+                .filter(move |_| self.year_item(group).is_some());
             let first = first_of(group);
             years.chain((first..first + GROUPS[group].count).map(Item::Thing))
         };
@@ -570,17 +565,17 @@ impl Settings {
                 in_row(group, row + 1, column)
             }
             (Some((group, _, column)), true) if group < last => {
-                let year = self.any_year_item(group + 1);
+                let year = self.year_item(group + 1);
                 year.unwrap_or_else(|| in_row(group + 1, 0, column))
             }
             (Some((group, row, column)), false) if row > 0 => in_row(group, row - 1, column),
-            (Some((group, _, column)), false) => match self.any_year_item(group) {
+            (Some((group, _, column)), false) => match self.year_item(group) {
                 Some(year) => year,
                 None if group > 0 => in_row(group - 1, last_row(group - 1), column),
                 None => Item::Page(Page::Settings),
             },
             (Some(_), _) => Item::Page(Page::Settings),
-            (None, true) => self.any_year_item(0).unwrap_or_else(|| in_row(0, 0, 0)),
+            (None, true) => self.year_item(0).unwrap_or_else(|| in_row(0, 0, 0)),
             (None, false) => in_row(last, last_row(last), 0),
         };
     }
@@ -701,18 +696,20 @@ impl Settings {
     fn year_shown(&self, c: &mut Canvas, from: u16, group: usize) -> u16 {
         let year = self.year(GROUPS[group].kept.season()).to_string();
         // (With no other year at all there is no room kept for the arrows.)
-        if self.any_year_item(group).is_none() {
+        if self.year_item(group).is_none() {
             return c.put(from, &year, FG, 0);
         }
         let arrow = |c: &mut Canvas, x: u16, sign: &str, later: bool| {
-            let Some(item) = self.year_item(group, later) else {
-                return c.put(x + 1, sign, MARK, 0) + 1;
-            };
-            c.put(x + 1, sign, ACCENT, 0);
-            if let Some(bg) = self.face(item) {
+            let (item, goes) = (Item::Year { group, later }, self.turns(group, later));
+            c.put(x + 1, sign, if goes { ACCENT } else { MARK }, 0);
+            // (Where it goes nowhere only the keys can be on it: pressed once too
+            // often, they are not to be on the other.)
+            if let Some(bg) = self.face(item).filter(|_| goes || self.focus == item) {
                 c.band(x, x + 3, bg);
             }
-            c.hit(x..x + 3, item);
+            if goes {
+                c.hit(x..x + 3, item);
+            }
             x + 3
         };
         let end = arrow(c, from, "◂", false);
@@ -812,8 +809,11 @@ pub fn describe(had: &Achievements, shepherd: bool) -> String {
         if unknown > 0 {
             line.push_str(&format!(" (and {unknown} this version does not know)"));
         }
-        for other in had.years(season).into_iter().filter(|other| *other != year) {
+        for other in had.years(season) {
             let count = had.records_in(group.kept, other).len();
+            if other == year || count == 0 {
+                continue;
+            }
             line.push_str(&format!("; {other}: {count}"));
         }
         line
@@ -1532,19 +1532,16 @@ mod tests {
         assert!(text_of(&mut s).contains("opened twice"));
         assert!(s.hover(s.place_of(kite + 1)));
         assert!(text_of(&mut s).contains("not opened in 2027"));
-        // Once more, to the first there is: the way back is gone, and the focus on
-        // the way on.
+        // Once more, to the first there is: the way back is grey, and pressed again
+        // does nothing.
         assert_eq!(s.activate(item), Action::None);
+        assert_eq!(s.year(Season::Winter), 2026);
+        assert_eq!(s.activate(item), Action::None);
+        assert_eq!(s.year(Season::Winter), 2026);
         let page = text_of(&mut s);
         assert!(page.contains("Christmas gifts  ◂ 2026 ▸  1 of"), "{page}");
         assert_eq!(goes(&s), [(0, true), (1, true), (2, false)]);
-        assert_eq!(
-            s.focus,
-            Item::Year {
-                group: 1,
-                later: true
-            }
-        );
+        assert_eq!(s.focus, item);
         assert_eq!(had(&s), ["kite", "bell", "Pixel’s valentine"]);
         // Valentine's own, in which the shepherd gave it.
         assert_eq!(
@@ -1619,21 +1616,26 @@ mod tests {
         for (key, wanted, focus) in [
             (Key::ArrowRight, 2028, back(0)),
             (Key::ArrowLeft, 2027, back(0)),
-            (Key::ArrowRight, 2028, back(0)),
+            (Key::ArrowRight, 2028, on(0)),
             (Key::ArrowLeft, 2027, back(0)),
-            (Key::ArrowLeft, 2026, on(0)),
-            (Key::ArrowLeft, 2026, on(0)),
+            (Key::ArrowLeft, 2026, back(0)),
+            (Key::ArrowLeft, 2026, back(0)),
             (Key::ArrowRight, 2027, on(0)),
-            (Key::ArrowRight, 2028, back(0)),
+            (Key::ArrowRight, 2028, on(0)),
         ] {
             s.key(&press(key));
             assert_eq!((year(&s, Season::Winter), s.focus), (wanted, focus));
             assert_eq!(year(&s, Season::Valentines), 2028);
         }
-        // Enter does what the arrow it is on says.
+        // Enter does what the arrow it is on says: this is the last there is.
+        assert_eq!(enter(&mut s), Action::None);
+        assert_eq!((year(&s, Season::Winter), s.focus), (2028, on(0)));
+        // Turned back to, this year's is not kept to: it goes on to the next.
+        assert_eq!(s.years_shown, [None; Season::ALL.len()]);
+        s.focus = back(0);
         assert_eq!(enter(&mut s), Action::None);
         assert_eq!((year(&s, Season::Winter), s.focus), (2027, back(0)));
-        // Tab stops at each that goes anywhere, before the places.
+        // Tab stops at both, before the places.
         s.key(&press(Key::Tab));
         assert_eq!(s.focus, on(0));
         s.key(&press(Key::Tab));
@@ -1651,7 +1653,9 @@ mod tests {
         let order = s.gift_order();
         let _ = s.frame();
         for item in order.iter().skip(1) {
-            assert!(s.hits.iter().any(|hit| hit.item == *item), "{item:?}");
+            let grey = matches!(*item, Item::Year { group, later } if !s.turns(group, later));
+            let there = s.hits.iter().any(|hit| hit.item == *item);
+            assert_ne!(there, grey, "{item:?}");
         }
     }
 

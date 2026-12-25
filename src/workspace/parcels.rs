@@ -727,7 +727,9 @@ mod tests {
             }
         }
         assert_eq!(came, [14, 15, 16, 17, 18]);
-        // A window in which nothing stirs is drawn at midnight for it.
+        // A window in which nothing stirs is drawn at midnight for it. (What was
+        // opened above was opened now: this may be run on one of those days.)
+        d.w.options.config.achievements = Default::default();
         d.w.offer_card();
         d.w.season.keep_date((2, 16));
         d.w.day_command("clock:02-16:23:00:00").unwrap();

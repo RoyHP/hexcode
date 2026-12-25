@@ -2268,7 +2268,7 @@ down it. "Edit the file itself" opens it in your editor instead.
 Beside "Settings" at the top of the panel is "Achievements", a page of its own (click it, or press Enter on it):
 the Christmas gifts that have come out of presents, with how many of them there are ("7 of 43"), and under them the
 Christmas cookies you have eaten and the sweets you have had at Valentine's, with theirs. Every year they begin again, empty,
-when their season does (Christmas's on 1 November, Valentine's on 1 February), and the year stands beside the heading; what
+just before their season does (Christmas's begins on 1 November, Valentine's on 1 February), and the year stands beside the heading; what
 comes in January is still of the Christmas before. The arrows either side of it, which are there once anything of another year is,
 turn back to the years before and on again (with the keys, go up to the year and press Left and Right), the gifts and the cookies
 together. Each thing
