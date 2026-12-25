@@ -220,7 +220,7 @@ What is let go does as one of the winter's presents does (see [Configuration](#c
 gone after thirty-two minutes if nobody opens it. Click it and out comes what is in it, with its name: one of ten candy
 hearts in a letter, one of eight chocolates in a box, one of ten things from the baker's in the bag. One you have not had yet
 is more likely than one you have, and two of each kind are seldom seen. All you have had is kept
-under "Achievements" in the settings, thirty in all: most of it can be had in one season, all of it only with luck.
+under "Achievements" in the settings, for each year by itself, thirty in all: most of it can be had in one season, all of it only with luck.
 
 On the 14th Cupid comes every ten minutes, always with something, and mostly on a cloud drawn by two doves. And your pet has made you a
 valentine ("Pixel's valentine", or "Cosmo's"): it is given once a year, some seconds after you first look at the window from the 14th on. Left unopened it is offered again the next day, until the
@@ -2211,7 +2211,7 @@ way only when a sixth would come. Opened, it shakes, its lid and bow fly off, so
 things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). One you have not
 had yet is three times as likely as it is once you have. Each is as large
 as it needs to be, up to 64 points across and 60 high, and so often larger than its box. Its name comes
-up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given
+up under it, "NEW" beside the name the first time that gift comes out that winter, and the pet says what it is; Cosmo, given
 a toy for a dog, is beside himself with it for as long as it is there. The gift stays for seven seconds from when
 its name is there, over whatever is under it (but under an open panel, such as the settings, and the find bar), and then goes, ten
 seconds after the click in all. One opened in mid-air has a shadow under it and its name for as long as it is there. As a present does, it keeps off the line being typed at, and off another gift: if
@@ -2223,10 +2223,10 @@ well, a second or more before or after the other or by itself; a click on it as 
 A cookie floats or lands, keeps off the same things, moves a little now and then and is gone after thirty-two minutes in
 the same way, but it is a little smaller, and up to three can be there at once besides the five. It makes way: where the
 other is to come down, a cookie that is there already moves over. Click it and it is eaten, in three
-bites within a second, crumbs falling; its name comes up where it was, with "NEW" the first time, and all of it is over
+bites within a second, crumbs falling; its name comes up where it was, with "NEW" the first time that winter, and all of it is over
 in four seconds. There are twenty-four, and one you have not had yet is more likely to come than one you have. The pet has a word to say
 about some of them; Cosmo leaves the ones with chocolate alone, and says so. When a gift
-comes out, or a cookie is eaten, that you have not had before, a small card comes up beside it: that part of the
+comes out, or a cookie is eaten, that you have not had yet that winter, a small card comes up beside it: that part of the
 "Achievements" page in small, with its place there lit. A copy of it flies there and the place is filled in, the count goes up by one, and with the very
 last one a glint runs over them all. The card is as large as that part of the page, or half that in a small window. It goes to an empty place near, or over the text where there is none for it, and
 never over the gift or its name, the line being typed at, a question Claude is asking, what is open over a window, a
@@ -2267,13 +2267,17 @@ down it. "Edit the file itself" opens it in your editor instead.
 
 Beside "Settings" at the top of the panel is "Achievements", a page of its own (click it, or press Enter on it):
 the Christmas gifts that have come out of presents, with how many of them there are ("7 of 43"), and under them the
-Christmas cookies you have eaten and the sweets you have had at Valentine's, with theirs. Each
+Christmas cookies you have eaten and the sweets you have had at Valentine's, with theirs. Every year they begin again, empty,
+when their season does (Christmas's on 1 November, Valentine's on 1 February), and the year stands beside the heading; what
+comes in January is still of the Christmas before. The arrows either side of it, which are there once anything of another year is,
+turn back to the years before and on again (with the keys, go up to the year and press Left and Right), the gifts and the cookies
+together. Each thing
 has a place there, in an order that never changes. One not opened or eaten yet is a question mark, which gives
 nothing away; one that was shows its picture. Point at one, or move to it with the arrow keys (they go from one
 group into the next), to see it larger
-with its name, the day it was first opened or eaten and how many times it has been. The page is there all year, though the first two
+with its name, the day it was first opened or eaten that year and how many times it was. The page is there all year, though the first two
 only come in the snowy months and the third in February (it is not there before the first February you have the app). It is kept in the settings file as one string (`achievements`): the gifts opened, the cookies eaten and the sweets had,
-each by a number of its own, when it first was and how often, as JSON written in base64. A gift counts from
+each by a number of its own, when it first was and how often, in all and in each year, as JSON written in base64. A gift counts from
 the click that opens its present, and a cookie from the click that eats it, and is written there and then, so none is lost if you turn to something else before
 it is out of its box; two copies of the app open at once each add to what the
 other wrote.

@@ -559,7 +559,7 @@ impl Workspace {
         let mut things =
             sweets::contents(seed, parcel, day, state.halved, &state.sweets, |index| {
                 let number = u64::from(SWEETS[index].number);
-                had.has(achievements::Group::Valentines, number)
+                had.has_now(achievements::Group::Valentines, number)
             });
         if let Some(sweet) = state.next_sweet.take() {
             things[0] = sweet;
@@ -726,7 +726,7 @@ impl Workspace {
         let had = &self.options.config.achievements;
         gift::pick(seed, &self.gift.unwrapping.lately, dog, |index| {
             let number = u64::from(gift::GIFTS[index].number);
-            had.has(achievements::Group::Gifts, number)
+            had.has_now(achievements::Group::Gifts, number)
         })
     }
 
@@ -740,7 +740,7 @@ impl Workspace {
         let had = &self.options.config.achievements;
         cookie::pick(seed, &state.baked, |index| {
             let number = u64::from(COOKIES[index].number);
-            had.has(achievements::Group::Cookies, number)
+            had.has_now(achievements::Group::Cookies, number)
         })
     }
 
@@ -967,7 +967,7 @@ impl Workspace {
     /// counted in the settings file there and then, added to what the file says at that
     /// moment (another copy of the app open at once may have written to it
     /// since it was read), which is then read back; and one the file had no
-    /// record of has "NEW" put on its tag. The file is written unasked, so
+    /// record of in this year's collection has "NEW" put on its tag. The file is written unasked, so
     /// not where it is not the app's to write (see `may_count_in`): then, and
     /// when writing it fails, the count is kept for this run only. The
     /// settings, if open, show it.
@@ -987,7 +987,8 @@ impl Workspace {
             },
             None => crate::config::Change::Opened { group, number, at },
         };
-        let mut new = !self.options.config.achievements.has(group, number);
+        let year = achievements::year_of(group.season(), at);
+        let mut new = !(self.options.config.achievements).has_in(group, year, number);
         let path = self
             .options
             .config_path
@@ -996,7 +997,7 @@ impl Workspace {
         let saved = path.is_some_and(|path| {
             let (before, problem) = Config::load(&path);
             if problem.is_none() {
-                new = !before.achievements.has(group, number);
+                new = !before.achievements.has_in(group, year, number);
             }
             match Config::save(&path, &change) {
                 Ok(()) => match Config::load(&path) {

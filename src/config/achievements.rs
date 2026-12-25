@@ -22,6 +22,20 @@
 //! One of Valentine's (`valentines`) has `l` as well, when it was last had: the
 //! pet's own is given once a year. That has `by` too, which pet it was that gave
 //! it last, `pixel` or `shepherd`.
+//!
+//! Every year the collections begin again, each with its season (`year_of`):
+//! Christmas's is that of the winter's November, so what is had in January is
+//! still of the Christmas before. A record says so by itself while all of it is
+//! of one year, that of its `t`. Had again in another, it gets a part for each,
+//! `y`, by the year, with that year's own `t` and `n` (and `by`):
+//!
+//! ```json
+//! {"t":1796515200,"n":3,"y":{"2026":{"t":1796515200,"n":2},"2027":{"t":1828051200,"n":1}}}
+//! ```
+//!
+//! `t` and `n` beside it stay what they were, of all the years together: a
+//! version from before there were years reads them, and counts on in them. What it
+//! counted, which no year has, is of the year of `t`.
 //! The records are written in order of their numbers, so the string stays
 //! the same for the same things had. Only `pack` and `unpack` know what the
 //! string is made of.
@@ -44,10 +58,16 @@
 //! that cannot be unpacked at all, as it holds nothing that can be read:
 //! a fresh document takes its place.
 
-use std::{fs::File, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::Path,
+};
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
+
+use crate::season::Season;
 
 const VERSION: u64 = 1;
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -76,6 +96,38 @@ impl Group {
     fn keeps_last(self) -> bool {
         self == Group::Valentines
     }
+
+    /// The season it is of: all of one season's begin again together.
+    pub fn season(self) -> Season {
+        match self {
+            Group::Gifts | Group::Cookies => Season::Winter,
+            Group::Valentines => Season::Valentines,
+        }
+    }
+}
+
+/// Of which year's collection something is that is had at a moment (in seconds
+/// since 1970): that of the season's beginning that was the last before it. So
+/// it is, too, which year's is the one being filled at that moment, all through
+/// the months in which there is nothing to be had.
+///
+/// The year begins two days before the season does (on 30 October, and on 30
+/// January) and by Greenwich, so that it is the same wherever the Mac is: the
+/// season begins later than that everywhere, and nothing is had in the days
+/// between.
+pub fn year_of(season: Season, at: u64) -> u64 {
+    let days = i64::try_from(at / 86_400).unwrap_or(i64::MAX / 2);
+    let (year, month, day) = crate::days::year_month_and_day(days);
+    let begins = match season {
+        Season::Winter => (10, 30),
+        Season::Valentines => (1, 30),
+    };
+    let year = if (month, day) >= begins {
+        year
+    } else {
+        year - 1
+    };
+    u64::try_from(year).unwrap_or_default()
 }
 
 /// One thing had.
@@ -92,13 +144,16 @@ pub struct Record {
 /// this version knows, in order of their numbers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Achievements {
+    /// In all the years together,
     groups: [Vec<Record>; Group::ALL.len()],
+    /// and in each year anything of a group was had.
+    years: [BTreeMap<u64, Vec<Record>>; Group::ALL.len()],
     /// When those were last had of which that is kept: their numbers, and in
     /// seconds since 1970.
     last: Vec<(Group, u64, u64)>,
-    /// Whether it was the shepherd that gave the pet's own valentine last, or
-    /// Pixel; none if the file does not say.
-    by_the_shepherd: Option<bool>,
+    /// Whether it was the shepherd that gave the pet's own valentine, or Pixel,
+    /// in each year the file says it of.
+    by_the_shepherd: BTreeMap<u64, bool>,
 }
 
 /// The two pets as the file has them, by whether it is the shepherd.
@@ -162,6 +217,59 @@ fn record(number: &str, entry: &Value) -> Option<Record> {
     })
 }
 
+/// Which pet an entry says gave it: whether it was the shepherd.
+fn given_by(entry: &Value) -> Option<bool> {
+    let by = entry.get("by")?.as_str()?;
+    PETS.iter().find(|(name, _)| *name == by).map(|pet| pet.1)
+}
+
+/// What each year has of a record: the year, what was had in it, and which pet
+/// gave it.
+fn by_year(group: Group, whole: Record, entry: &Value) -> Vec<(u64, Record, Option<bool>)> {
+    let parts = entry.get("y").and_then(Value::as_object);
+    let mut years: Vec<(u64, Record, Option<bool>)> = (parts.into_iter().flatten())
+        .filter_map(|(year, part)| {
+            let number = whole.number;
+            let own = Record {
+                number,
+                ..record(year, part)?
+            };
+            Some((year.parse().ok()?, own, given_by(part)))
+        })
+        .collect();
+    // (What no year has: all of it, where there are none.)
+    let counted = years
+        .iter()
+        .fold(0u64, |sum, (_, own, _)| sum.saturating_add(own.count));
+    let left = whole.count.saturating_sub(counted);
+    if left > 0 {
+        let year = year_of(group.season(), whole.first);
+        let by = given_by(entry).filter(|_| years.is_empty());
+        years.push((
+            year,
+            Record {
+                count: left,
+                ..whole
+            },
+            by,
+        ));
+    }
+    years
+}
+
+/// Put a record in its place among others, in order of their numbers, or join it
+/// with the one there.
+fn join(records: &mut Vec<Record>, record: Record) {
+    match records.binary_search_by_key(&record.number, |had| had.number) {
+        Ok(at) => {
+            let had = &mut records[at];
+            had.first = had.first.min(record.first);
+            had.count = had.count.saturating_add(record.count);
+        }
+        Err(at) => records.insert(at, record),
+    }
+}
+
 impl Achievements {
     /// What the file's `"achievements"` says.
     pub fn from_json(value: Option<&Value>) -> Self {
@@ -182,36 +290,59 @@ impl Achievements {
                     if let Some(last) = entry.get("l").and_then(Value::as_u64) {
                         read.last_had(group, record.number, last);
                     }
-                    if group.keeps_last()
-                        && let Some(by) = entry.get("by").and_then(Value::as_str)
-                    {
-                        let mut pets = PETS.iter();
-                        read.by_the_shepherd = pets.find(|(name, _)| *name == by).map(|pet| pet.1);
+                    for (year, own, by) in by_year(group, record, entry) {
+                        read.join(group, year, own);
+                        if let Some(by) = by.filter(|_| group.keeps_last()) {
+                            read.by_the_shepherd.insert(year, by);
+                        }
                     }
-                    read.join(group, record);
+                    join(&mut read.groups[group as usize], record);
                 }
             }
         }
         read
     }
 
-    /// Put a record in its place, or join it with the one there (as two
-    /// written under the same number, "17" and "017", are).
-    fn join(&mut self, group: Group, record: Record) {
-        let records = &mut self.groups[group as usize];
-        match records.binary_search_by_key(&record.number, |had| had.number) {
-            Ok(at) => {
-                let had = &mut records[at];
-                had.first = had.first.min(record.first);
-                had.count = had.count.saturating_add(record.count);
-            }
-            Err(at) => records.insert(at, record),
-        }
+    /// Put a record of one year in its place, or join it with the one there (as
+    /// two written under the same number, "17" and "017", are).
+    fn join(&mut self, group: Group, year: u64, record: Record) {
+        join(self.years[group as usize].entry(year).or_default(), record);
     }
 
+    /// One thing had, in all the years together.
     pub fn get(&self, group: Group, number: u64) -> Option<&Record> {
         let mut records = self.records(group).iter();
         records.find(|had| had.number == number)
+    }
+
+    /// One thing had in a year.
+    pub fn get_in(&self, group: Group, year: u64, number: u64) -> Option<&Record> {
+        let mut records = self.records_in(group, year).iter();
+        records.find(|had| had.number == number)
+    }
+
+    /// Whether something has been had in a year.
+    pub fn has_in(&self, group: Group, year: u64, number: u64) -> bool {
+        self.get_in(group, year, number).is_some()
+    }
+
+    /// Whether something has been had in the year that is being filled now.
+    pub fn has_now(&self, group: Group, number: u64) -> bool {
+        self.has_in(group, year_of(group.season(), now()), number)
+    }
+
+    /// Every record of a group in a year, in order of their numbers.
+    pub fn records_in(&self, group: Group, year: u64) -> &[Record] {
+        let years = &self.years[group as usize];
+        years.get(&year).map_or(&[], Vec::as_slice)
+    }
+
+    /// The years anything of a season was had in, the first of them first.
+    pub fn years(&self, season: Season) -> Vec<u64> {
+        let groups = Group::ALL.iter().filter(|group| group.season() == season);
+        let years = groups.flat_map(|group| self.years[*group as usize].keys());
+        let years: BTreeSet<u64> = years.copied().collect();
+        years.into_iter().collect()
     }
 
     /// When something was last had, as far as that is kept: of what it is not,
@@ -223,16 +354,17 @@ impl Achievements {
         Some(last.map_or(first, |(.., at)| *at))
     }
 
-    /// Whether it was the shepherd that gave the pet's own valentine last, if
-    /// the file can tell.
-    pub fn by_the_shepherd(&self) -> Option<bool> {
-        self.by_the_shepherd
+    /// Whether it was the shepherd that gave the pet's own valentine in a year,
+    /// if the file can tell.
+    pub fn by_the_shepherd(&self, year: u64) -> Option<bool> {
+        self.by_the_shepherd.get(&year).copied()
     }
 
     /// The pet's own valentine has been had, from that pet.
-    pub fn given(&mut self, number: u64, at: u64, shepherd: bool) -> bool {
-        self.by_the_shepherd = Some(shepherd);
-        self.had(Group::Valentines, number, at)
+    pub fn given(&mut self, number: u64, at: u64, shepherd: bool) {
+        let year = year_of(Season::Valentines, at);
+        self.by_the_shepherd.insert(year, shepherd);
+        self.had(Group::Valentines, number, at);
     }
 
     fn last_had(&mut self, group: Group, number: u64, at: u64) {
@@ -243,33 +375,69 @@ impl Achievements {
         }
     }
 
-    pub fn has(&self, group: Group, number: u64) -> bool {
-        self.get(group, number).is_some()
-    }
-
-    /// Every record of a group, in order of their numbers.
+    /// Every record of a group, of all the years together, in order of their
+    /// numbers.
     pub fn records(&self, group: Group) -> &[Record] {
         &self.groups[group as usize]
     }
 
-    /// Thing `number` of a group has been had once more, at `at`; returns
-    /// whether it had not been before.
-    pub fn had(&mut self, group: Group, number: u64, at: u64) -> bool {
-        let new = !self.has(group, number);
+    /// Thing `number` of a group has been had once more, at `at`.
+    pub fn had(&mut self, group: Group, number: u64, at: u64) {
         let record = Record {
             number,
             first: at,
             count: 1,
         };
-        self.join(group, record);
+        join(&mut self.groups[group as usize], record);
+        self.join(group, year_of(group.season(), at), record);
         self.last_had(group, number, at);
-        new
     }
 }
 
+/// Count something once more, at `at`, in its record or in the part of that for
+/// one year: first had at the earlier of the moment it says and now.
+fn count_in(entry: &mut Map<String, Value>, at: u64) {
+    let first = entry.get("t").and_then(Value::as_u64);
+    let count = entry.get("n").and_then(Value::as_u64);
+    let first = first.map_or(at, |t| t.min(at));
+    let count = count.map_or(0, |n| n.max(1));
+    entry.insert("t".to_owned(), json!(first));
+    entry.insert("n".to_owned(), json!(count.saturating_add(1)));
+}
+
+/// The part for `year` of a record there is, if it needs one: it does once it
+/// has been had in more than one (see the top). What it had before that is then
+/// put in one of its own.
+fn part_for(
+    entry: &mut Map<String, Value>,
+    group: Group,
+    year: u64,
+) -> Option<&mut Map<String, Value>> {
+    if !entry.get("y").is_some_and(Value::is_object) {
+        let first = entry.get("t").and_then(Value::as_u64)?;
+        let count = entry.get("n").and_then(Value::as_u64)?.max(1);
+        let before = year_of(group.season(), first);
+        if before == year {
+            return None;
+        }
+        let mut part = json!({"t": first, "n": count});
+        if let Some(by) = entry.get("by") {
+            part["by"] = by.clone();
+        }
+        entry.insert("y".to_owned(), json!({ before.to_string(): part }));
+    }
+    let years = entry.get_mut("y")?.as_object_mut()?;
+    let part = years.entry(year.to_string()).or_insert_with(|| json!({}));
+    if !part.is_object() {
+        *part = json!({});
+    }
+    part.as_object_mut()
+}
+
 /// Have thing `number` of a group once more at `at` in a document, changing
-/// only its record and keeping the rest as it is.
-fn had_in(document: &mut Value, group: Group, number: u64, at: u64) {
+/// only its record and keeping the rest as it is. (`by` is the pet that gave it,
+/// of the pet's own valentine.)
+fn had_in(document: &mut Value, group: Group, number: u64, at: u64, by: Option<&str>) {
     let Some(top) = document.as_object_mut() else {
         return;
     };
@@ -291,18 +459,18 @@ fn had_in(document: &mut Value, group: Group, number: u64, at: u64) {
         Some(Value::Object(entry)) => entry,
         _ => Map::new(),
     };
-    let first = entry
-        .get("t")
-        .and_then(Value::as_u64)
-        .map_or(at, |t| t.min(at));
-    let count = entry
-        .get("n")
-        .and_then(Value::as_u64)
-        .map_or(0, |n| n.max(1));
-    entry.insert("t".to_owned(), json!(first));
-    entry.insert("n".to_owned(), json!(count.saturating_add(1)));
+    if let Some(part) = part_for(&mut entry, group, year_of(group.season(), at)) {
+        count_in(part, at);
+        if let Some(by) = by {
+            part.insert("by".to_owned(), json!(by));
+        }
+    }
+    count_in(&mut entry, at);
     if group.keeps_last() {
         entry.insert("l".to_owned(), json!(at));
+    }
+    if let Some(by) = by {
+        entry.insert("by".to_owned(), json!(by));
     }
     got.insert(key, Value::Object(entry));
     // In order of their numbers (any key that is not one last, as it was).
@@ -320,12 +488,22 @@ fn had_in(document: &mut Value, group: Group, number: u64, at: u64) {
 /// Have thing `number` of a group once more at `at`, in the file's settings as
 /// they are.
 pub(super) fn write(document: &mut Value, group: Group, number: u64, at: u64) -> Result<()> {
+    write_by(document, group, number, at, None)
+}
+
+fn write_by(
+    document: &mut Value,
+    group: Group,
+    number: u64,
+    at: u64,
+    by: Option<&str>,
+) -> Result<()> {
     let mut inner = document
         .get("achievements")
         .and_then(Value::as_str)
         .and_then(unpack)
         .unwrap_or_else(|| json!({ "v": VERSION, "got": {} }));
-    had_in(&mut inner, group, number, at);
+    had_in(&mut inner, group, number, at, by);
     document["achievements"] = json!(pack(&inner));
     Ok(())
 }
@@ -337,20 +515,8 @@ pub(super) fn write_given(
     at: u64,
     shepherd: bool,
 ) -> Result<()> {
-    write(document, Group::Valentines, number, at)?;
-    let own = document.get("achievements").and_then(Value::as_str);
-    let Some(mut inner) = own.and_then(unpack) else {
-        return Ok(());
-    };
-    let got = inner.get_mut(Group::Valentines.key());
-    let mut entries = got.and_then(Value::as_object_mut).into_iter().flatten();
-    let entry = entries.find(|(key, _)| key.parse::<u64>().ok() == Some(number));
-    if let Some((_, Value::Object(entry))) = entry {
-        let by = PETS[usize::from(shepherd)].0;
-        entry.insert("by".to_owned(), json!(by));
-    }
-    document["achievements"] = json!(pack(&inner));
-    Ok(())
+    let by = PETS[usize::from(shepherd)].0;
+    write_by(document, Group::Valentines, number, at, Some(by))
 }
 
 /// Now, in seconds since 1970.
@@ -668,7 +834,7 @@ mod tests {
         assert_eq!(read.records(Gifts), [robot]);
         let cookies = [record(3, 1_797_970_100, 1), record(5, 1_797_970_000, 2)];
         assert_eq!(read.records(Cookies), cookies);
-        assert!(read.has(Cookies, 3) && !read.has(Gifts, 3));
+        assert!(read.get(Cookies, 3).is_some() && read.get(Gifts, 3).is_none());
         // And a gift had after that leaves the cookies.
         write(&mut document, Gifts, 3, 1_797_980_000).unwrap();
         let read = Achievements::from_json(document.get("achievements"));
@@ -710,9 +876,229 @@ mod tests {
         write(&mut document, Gifts, 5, 70).unwrap();
         assert_eq!(inner(&document)["got"]["5"], json!({"t": 40, "n": 3}));
         let mut had = Achievements::default();
-        assert!(had.had(Gifts, 5, 100));
-        assert!(!had.had(Gifts, 5, 40));
+        had.had(Gifts, 5, 100);
+        had.had(Gifts, 5, 40);
         assert_eq!(had.get(Gifts, 5), Some(&record(5, 40, 2)));
+    }
+
+    /// Midday of a date at Greenwich, in seconds since 1970.
+    fn on(year: i64, month: u32, day: u32) -> u64 {
+        let noon = |days: &i64| crate::days::year_month_and_day(*days) == (year, month, day);
+        let days = (0..60_000).find(noon).expect("no such day");
+        days as u64 * 86_400 + 43_200
+    }
+
+    #[test]
+    fn a_collection_is_of_the_year_its_season_began_in_until_that_begins_again() {
+        let winter = |year, month, day| year_of(Season::Winter, on(year, month, day));
+        let valentines = |year, month, day| year_of(Season::Valentines, on(year, month, day));
+        for (date, year) in [
+            ((2026, 11, 1), 2026),
+            ((2026, 12, 25), 2026),
+            // What comes in January is still of the Christmas before,
+            ((2027, 1, 1), 2026),
+            ((2027, 1, 31), 2026),
+            // and that is the one there is to look at until the next begins.
+            ((2027, 7, 14), 2026),
+            ((2027, 10, 29), 2026),
+            ((2027, 10, 30), 2027),
+            ((2027, 12, 24), 2027),
+        ] {
+            assert_eq!(winter(date.0, date.1, date.2), year, "{date:?}");
+        }
+        assert_eq!(valentines(2027, 1, 29), 2026);
+        assert_eq!(valentines(2027, 1, 30), 2027);
+        assert_eq!(valentines(2027, 2, 14), 2027);
+        // (The pet's own is given until the twenty-first.)
+        assert_eq!(valentines(2027, 2, 21), 2027);
+        assert_eq!(valentines(2027, 12, 25), 2027);
+        assert_eq!(valentines(2028, 2, 1), 2028);
+        // On every day of a season, whatever the hour and wherever the Mac is, it
+        // is of one year from its first day to its last.
+        for days in 20_000..40_000i64 {
+            let (year, month, day) = crate::days::year_month_and_day(days);
+            for season in Season::ALL {
+                if !season.has((month, day)) {
+                    continue;
+                }
+                let of = year - i64::from(season == Season::Winter && month == 1);
+                for ahead in [-14 * 3600, 0, 14 * 3600] {
+                    for into in [0, 86_399] {
+                        let at = days * 86_400 + into - ahead;
+                        assert_eq!(
+                            year_of(season, at as u64) as i64,
+                            of,
+                            "{year}-{month}-{day}"
+                        );
+                    }
+                }
+            }
+        }
+        // Any moment at all is of some year.
+        for season in Season::ALL {
+            assert_eq!(year_of(season, 0), 1969);
+            assert!(year_of(season, u64::MAX) > 9999);
+        }
+    }
+
+    #[test]
+    fn had_again_in_another_year_each_has_its_own_and_what_was_there_stays() {
+        let (then, later, next) = (on(2026, 12, 24), on(2027, 1, 3), on(2027, 12, 1));
+        let mut document = json!({});
+        // While it is all of one year it is written as it always was.
+        write(&mut document, Gifts, 17, then).unwrap();
+        write(&mut document, Gifts, 17, later).unwrap();
+        write(&mut document, Gifts, 2, then).unwrap();
+        let got = json!({"2": {"t": then, "n": 1}, "17": {"t": then, "n": 2}});
+        assert_eq!(inner(&document), json!({"v": 1, "got": got}));
+        // The year after, each year has its part.
+        write(&mut document, Gifts, 17, next).unwrap();
+        write(&mut document, Gifts, 3, next).unwrap();
+        let years = json!({"2026": {"t": then, "n": 2}, "2027": {"t": next, "n": 1}});
+        assert_eq!(
+            inner(&document)["got"],
+            json!({
+                "2": {"t": then, "n": 1},
+                "3": {"t": next, "n": 1},
+                "17": {"t": then, "n": 3, "y": years},
+            })
+        );
+        let read = Achievements::from_json(document.get("achievements"));
+        assert_eq!(read.years(Season::Winter), [2026, 2027]);
+        assert!(read.years(Season::Valentines).is_empty());
+        let numbers = |year: u64| {
+            let records = read.records_in(Gifts, year).iter();
+            records.map(|one| one.number).collect::<Vec<_>>()
+        };
+        assert_eq!((numbers(2026), numbers(2027)), (vec![2, 17], vec![3, 17]));
+        assert_eq!(read.get_in(Gifts, 2026, 17), Some(&record(17, then, 2)));
+        assert_eq!(read.get_in(Gifts, 2027, 17), Some(&record(17, next, 1)));
+        assert!(!read.has_in(Gifts, 2027, 2) && read.has_in(Gifts, 2026, 2));
+        assert!(!read.has_in(Gifts, 2028, 17) && read.records_in(Gifts, 2028).is_empty());
+        // Of all of them together, what a version without years reads.
+        assert_eq!(read.get(Gifts, 17), Some(&record(17, then, 3)));
+    }
+
+    #[test]
+    fn what_an_older_version_counts_in_a_record_with_years_is_not_lost() {
+        let (then, next) = (on(2026, 12, 24), on(2027, 12, 1));
+        // It counts on beside the years, and says nothing of them.
+        let years =
+            json!({"2027": {"t": next, "n": 1, "how": "a sled"}, "2026": {"t": then, "n": 2}});
+        let got = json!({"17": {"t": then, "n": 5, "y": years}});
+        let mut document = json!({"achievements": string(json!({"v": 1, "got": got}))});
+        let read = Achievements::from_json(document.get("achievements"));
+        assert_eq!(read.get_in(Gifts, 2026, 17), Some(&record(17, then, 4)));
+        assert_eq!(read.get_in(Gifts, 2027, 17), Some(&record(17, next, 1)));
+        // And counted on here, all that is there stays as it is.
+        write(&mut document, Gifts, 17, next + 60).unwrap();
+        let one = &inner(&document)["got"]["17"];
+        assert_eq!(one["n"], json!(6));
+        assert_eq!(
+            one["y"]["2027"],
+            json!({"t": next, "n": 2, "how": "a sled"})
+        );
+        assert_eq!(one["y"]["2026"], json!({"t": then, "n": 2}));
+        // Years of a shape this one does not know are none.
+        for odd in [
+            json!(7),
+            json!({"soon": {"t": 1, "n": 1}, "2027": [1]}),
+            json!({"2027": {"t": 1}}),
+        ] {
+            let got = json!({"17": {"t": then, "n": 2, "y": odd}});
+            let mut document = json!({"achievements": string(json!({"v": 1, "got": got}))});
+            let read = Achievements::from_json(document.get("achievements"));
+            assert_eq!(read.years(Season::Winter), [2026], "{odd}");
+            assert_eq!(read.get_in(Gifts, 2026, 17), Some(&record(17, then, 2)));
+            write(&mut document, Gifts, 17, next).unwrap();
+            let read = Achievements::from_json(document.get("achievements"));
+            assert_eq!(
+                read.get_in(Gifts, 2026, 17),
+                Some(&record(17, then, 2)),
+                "{odd}"
+            );
+            assert!(read.has_in(Gifts, 2027, 17), "{odd}");
+        }
+    }
+
+    #[test]
+    fn in_memory_it_is_what_the_file_would_say_whatever_is_had_and_when() {
+        // (A clock may go back, too.)
+        let mut seed = 7u64;
+        let mut dice = |sides: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % sides
+        };
+        for _ in 0..200 {
+            let mut document = json!({});
+            let mut config = Config::default();
+            for _ in 0..12 {
+                let at = on(2026, 11, 1) + dice(4 * 365) * 86_400;
+                let number = 1 + dice(3);
+                let change = match dice(4) {
+                    0 => Change::Given {
+                        number,
+                        at,
+                        shepherd: dice(2) == 0,
+                    },
+                    1 => Change::Opened {
+                        group: Group::Valentines,
+                        number,
+                        at,
+                    },
+                    2 => Change::Opened {
+                        group: Cookies,
+                        number,
+                        at,
+                    },
+                    _ => Change::Opened {
+                        group: Gifts,
+                        number,
+                        at,
+                    },
+                };
+                match change {
+                    Change::Given {
+                        number,
+                        at,
+                        shepherd,
+                    } => {
+                        write_given(&mut document, number, at, shepherd).unwrap();
+                    }
+                    Change::Opened { group, number, at } => {
+                        write(&mut document, group, number, at).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                config.apply(&change);
+                let read = Achievements::from_json(document.get("achievements"));
+                let had = &config.achievements;
+                assert_eq!((&read.groups, &read.years), (&had.groups, &had.years));
+                for group in Group::ALL {
+                    // All the years together are what there is in all.
+                    let years = read.years[group as usize].values().flatten();
+                    let sum: u64 = years.map(|one| one.count).sum();
+                    let all: u64 = read.records(group).iter().map(|one| one.count).sum();
+                    assert_eq!(sum, all);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whose_the_pets_valentine_was_is_kept_for_each_year() {
+        let mut document = json!({});
+        for (year, shepherd) in [(2027, true), (2028, false), (2029, true)] {
+            write_given(&mut document, 9, on(year, 2, 14), shepherd).unwrap();
+        }
+        let read = Achievements::from_json(document.get("achievements"));
+        let given = [2026, 2027, 2028, 2029].map(|year| read.by_the_shepherd(year));
+        assert_eq!(given, [None, Some(true), Some(false), Some(true)]);
+        assert_eq!(read.last(Group::Valentines, 9), Some(on(2029, 2, 14)));
+        // As a version from before there were years reads it: by whom it was last.
+        assert_eq!(inner(&document)["valentines"]["9"]["by"], json!("shepherd"));
     }
 
     #[test]
@@ -867,16 +1253,20 @@ mod tests {
         assert_eq!(read.last(Valentines, 29), Some(1_801_600_000));
         assert_eq!(read.last(Valentines, 28), None);
         // Which pet gave it is kept as well, the last one that did.
-        assert_eq!(read.by_the_shepherd(), None);
+        assert_eq!(read.by_the_shepherd(2027), None);
         let mut given = settings.clone();
         for shepherd in [false, true] {
             write_given(&mut given, 29, 1_833_000_000, shepherd).unwrap();
             let read = Achievements::from_json(given.get("achievements"));
-            assert_eq!(read.by_the_shepherd(), Some(shepherd));
+            assert_eq!(read.by_the_shepherd(2028), Some(shepherd));
+            assert_eq!(read.by_the_shepherd(2027), None);
         }
         let after = unpack(given["achievements"].as_str().unwrap()).unwrap();
         let own = json!({
-            "29": { "t": 1_801_500_000, "n": 4, "l": 1_833_000_000, "by": "shepherd" },
+            "29": { "t": 1_801_500_000, "n": 4, "l": 1_833_000_000, "by": "shepherd", "y": {
+                "2027": { "t": 1_801_500_000, "n": 2 },
+                "2028": { "t": 1_833_000_000, "n": 2, "by": "shepherd" },
+            } },
         });
         assert_eq!(after["valentines"], own);
         // Of a gift it is not: the winter's records are what they were.

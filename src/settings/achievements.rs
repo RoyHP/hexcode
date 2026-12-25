@@ -6,6 +6,11 @@
 //! `valentine::sweets`). `GROUPS` is all there is of each: another
 //! goes at the end of that. Valentine's is not shown until it has come once.
 //!
+//! Each begins again every year, with its season (see `achievements::year_of`):
+//! its heading says of which year it is, this one's at first, and where there is
+//! anything of another, the arrows beside that go there and back. The groups of
+//! one season, the gifts and the cookies, turn together.
+//!
 //! A page of its own rather than a part of the settings: the settings
 //! already fill an ordinary window, and a grid of forty-odd places there
 //! would shrink every switch to make room for it. It is reached by its tab
@@ -219,6 +224,8 @@ pub struct Shelf {
     pub large: Option<(Spot, Option<usize>)>,
     /// Whether the pet's own valentine is the shepherd's.
     pub dog: bool,
+    /// The year it is of, of the first group there is on it.
+    pub year: u64,
 }
 
 /// How far the filling in of a place on a card is.
@@ -233,19 +240,22 @@ pub enum Lit {
 }
 
 impl Shelf {
-    /// One group alone, with all in it that has been had but those `missing`
-    /// (which of the group they are): the ones still on their way to it.
+    /// One group alone, with all in it that has been had in the year being filled
+    /// at `now` but those `missing` (which of the group they are): the ones still
+    /// on their way to it.
     pub fn small(
         kept: achievements::Group,
         had: &Achievements,
+        now: u64,
         missing: &[usize],
         lit: Option<(usize, Lit)>,
     ) -> Option<Shelf> {
         let nth = group_of(kept)?;
         let group = &GROUPS[nth];
+        let year = achievements::year_of(kept.season(), now);
         let has = |index: usize| {
             let number = u64::from((group.thing)(index).number);
-            had.has(kept, number) && !missing.contains(&index)
+            had.has_in(kept, year, number) && !missing.contains(&index)
         };
         Some(Shelf {
             grid: Spot {
@@ -260,16 +270,17 @@ impl Shelf {
             focus: None,
             hover: None,
             large: None,
-            dog: had.by_the_shepherd().unwrap_or_default(),
+            dog: had.by_the_shepherd(year).unwrap_or_default(),
+            year,
         })
     }
 
-    /// What its group is called, how many of it have been had, and how many
-    /// there are.
-    pub fn heading(&self) -> (&'static str, usize, usize) {
+    /// What its group is called, with the year, how many of it have been had, and
+    /// how many there are.
+    pub fn heading(&self) -> (String, usize, usize) {
         let had = self.had.iter().filter(|had| **had).count();
         let title = thing(self.first).map_or("", |(group, _)| group.title);
-        (title, had, self.had.len())
+        (format!("{title} {}", self.year), had, self.had.len())
     }
 
     /// Where the place of one is in the picture of the grid (counted from
@@ -347,18 +358,96 @@ impl Settings {
         GROUPS.len() - usize::from(!self.valentines)
     }
 
-    /// Whether a thing has been had, as the file says.
-    fn had(&self, index: usize) -> bool {
-        thing(index).is_some_and(|(group, thing)| {
-            let had = &self.config.achievements;
-            had.has(group.kept, u64::from(thing.number))
-        })
+    /// The years a season's groups can be shown of: this one's, and any other in
+    /// which anything of it was had, the first of them first.
+    fn years(&self, season: Season) -> Vec<u64> {
+        let mut years = self.config.achievements.years(season);
+        let now = achievements::year_of(season, self.today);
+        if let Err(at) = years.binary_search(&now) {
+            years.insert(at, now);
+        }
+        years
     }
 
-    /// Whether the pet's own valentine is the shepherd's: whose it was that was
-    /// had last, or where the file does not say, whose it would be now.
+    /// The year they are shown of: this one's, until another is turned to.
+    fn year(&self, season: Season) -> u64 {
+        let turned = self.years_shown[season as usize];
+        turned.unwrap_or_else(|| achievements::year_of(season, self.today))
+    }
+
+    /// The year before the one a season's groups are shown of, or after it, if
+    /// they can be shown of one.
+    fn other_year(&self, season: Season, later: bool) -> Option<u64> {
+        let (now, years) = (self.year(season), self.years(season));
+        if later {
+            years.into_iter().find(|year| *year > now)
+        } else {
+            years.into_iter().rfind(|year| *year < now)
+        }
+    }
+
+    /// Whether what is under one of the arrows can be had: there is a year there.
+    pub(super) fn turns(&self, group: usize, later: bool) -> bool {
+        self.other_year(GROUPS[group].kept.season(), later)
+            .is_some()
+    }
+
+    /// Show a season's groups of the year before or after. At the last there is
+    /// that way, the focus goes to the other arrow.
+    pub(super) fn turn_year(&mut self, group: usize, later: bool) {
+        let season = GROUPS[group].kept.season();
+        if let Some(year) = self.other_year(season, later) {
+            self.years_shown[season as usize] = Some(year);
+            self.hover = None;
+        }
+        self.focus = if self.turns(group, later) {
+            Item::Year { group, later }
+        } else {
+            self.year_item(group, !later)
+                .unwrap_or(Item::Thing(first_of(group)))
+        };
+    }
+
+    /// The arrow beside a group's year, if it goes anywhere.
+    fn year_item(&self, group: usize, later: bool) -> Option<Item> {
+        self.turns(group, later)
+            .then_some(Item::Year { group, later })
+    }
+
+    /// Whichever of the two there is, the one to the years before first.
+    fn any_year_item(&self, group: usize) -> Option<Item> {
+        self.year_item(group, false).or(self.year_item(group, true))
+    }
+
+    /// What is had of a thing in the year its group is shown of.
+    fn record(&self, index: usize) -> Option<&achievements::Record> {
+        let (group, thing) = thing(index)?;
+        let year = self.year(group.kept.season());
+        let had = &self.config.achievements;
+        had.get_in(group.kept, year, u64::from(thing.number))
+    }
+
+    /// Whether a thing has been had in the year shown, as the file says.
+    fn had(&self, index: usize) -> bool {
+        self.record(index).is_some()
+    }
+
+    /// What is said of a thing not had: not yet, or not in a year gone by.
+    fn not_had(&self, group: &Group) -> String {
+        let season = group.kept.season();
+        let year = self.year(season);
+        if year == achievements::year_of(season, self.today) {
+            format!("not {} yet", group.done)
+        } else {
+            format!("not {} in {year}", group.done)
+        }
+    }
+
+    /// Whether the pet's own valentine is the shepherd's: whose it was in the year
+    /// shown, or where the file does not say, whose it would be now.
     fn by_the_shepherd(&self) -> bool {
-        let given = self.config.achievements.by_the_shepherd();
+        let year = self.year(Season::Valentines);
+        let given = self.config.achievements.by_the_shepherd(year);
         given.unwrap_or(self.config.shepherd)
     }
 
@@ -389,6 +478,8 @@ impl Settings {
     /// same key turns back.
     pub(super) fn turn_to(&mut self, page: Page) {
         self.page = page;
+        self.years_shown = [None; Season::ALL.len()];
+        self.today = achievements::now();
         self.hover = None;
         self.focus = match page {
             Page::Settings => Item::Page(Page::Achievements),
@@ -399,6 +490,7 @@ impl Settings {
     /// What has been had, as the file says now.
     pub fn achieved(&mut self, had: Achievements) {
         self.config.achievements = had;
+        self.today = achievements::now();
         self.valentines |= self.config.knows_of_valentines();
     }
 
@@ -433,14 +525,33 @@ impl Settings {
 
     /// Every stop on this page, in the order Tab takes.
     pub(super) fn gift_order(&self) -> Vec<Item> {
+        let of = |group: usize| {
+            let years = [false, true].into_iter();
+            let years = years.filter_map(move |later| self.year_item(group, later));
+            let first = first_of(group);
+            years.chain((first..first + GROUPS[group].count).map(Item::Thing))
+        };
         std::iter::once(Item::Page(Page::Settings))
-            .chain((0..things(self.groups())).map(Item::Thing))
+            .chain((0..self.groups()).flat_map(of))
             .collect()
     }
 
-    /// Up or down: from row to row of a grid and from one grid to the next, the
-    /// tab above them all.
+    /// Up or down: from row to row of a grid and from one grid to the next, by the
+    /// arrows beside its year if there are any, and the tab above them all.
     pub(super) fn step_gifts(&mut self, down: bool) {
+        // (The way down into a group from what is over it: its year, or its
+        // first row.)
+        if let Item::Year { group, .. } = self.focus {
+            self.focus = match (down, group) {
+                (true, _) => Item::Thing(first_of(group)),
+                (false, 0) => Item::Page(Page::Settings),
+                (false, _) => {
+                    let above = GROUPS[group - 1].count - 1;
+                    Item::Thing(first_of(group - 1) + above / ACROSS * ACROSS)
+                }
+            };
+            return;
+        }
         // (The place in a row of a group that is under or over one, or the last
         // there is in that row.)
         let in_row = |group: usize, row: usize, column: usize| {
@@ -458,13 +569,18 @@ impl Settings {
             (Some((group, row, column)), true) if row < last_row(group) => {
                 in_row(group, row + 1, column)
             }
-            (Some((group, _, column)), true) if group < last => in_row(group + 1, 0, column),
-            (Some((group, row, column)), false) if row > 0 => in_row(group, row - 1, column),
-            (Some((group, _, column)), false) if group > 0 => {
-                in_row(group - 1, last_row(group - 1), column)
+            (Some((group, _, column)), true) if group < last => {
+                let year = self.any_year_item(group + 1);
+                year.unwrap_or_else(|| in_row(group + 1, 0, column))
             }
+            (Some((group, row, column)), false) if row > 0 => in_row(group, row - 1, column),
+            (Some((group, _, column)), false) => match self.any_year_item(group) {
+                Some(year) => year,
+                None if group > 0 => in_row(group - 1, last_row(group - 1), column),
+                None => Item::Page(Page::Settings),
+            },
             (Some(_), _) => Item::Page(Page::Settings),
-            (None, true) => in_row(0, 0, 0),
+            (None, true) => self.any_year_item(0).unwrap_or_else(|| in_row(0, 0, 0)),
             (None, false) => in_row(last, last_row(last), 0),
         };
     }
@@ -506,6 +622,7 @@ impl Settings {
                 c.row();
             }
             let end = c.put(3, group.title, DIM, 0);
+            let end = self.year_shown(&mut c, end + 1, nth);
             let end = c.put(
                 end + 2,
                 &format!("{} of {}", self.had_count(nth), group.count),
@@ -538,8 +655,7 @@ impl Settings {
             Some((index, (group, thing))) if self.had(index) => {
                 let name = thing.name[usize::from(self.by_the_shepherd())];
                 lines.push((2, titled(name), FG, cell_flags::BOLD));
-                let had = &self.config.achievements;
-                if let Some(had) = had.get(group.kept, u64::from(thing.number)) {
+                if let Some(had) = self.record(index) {
                     let done = group.done;
                     let first = format!("first {done} {}", achievements::day(had.first));
                     lines.push((4, first, DIM, 0));
@@ -553,7 +669,7 @@ impl Settings {
             }
             Some((_, (group, _))) => {
                 lines.push((2, "?".to_owned(), FG, cell_flags::BOLD));
-                lines.push((4, format!("not {} yet", group.done), DIM, 0));
+                lines.push((4, self.not_had(group), DIM, 0));
             }
             None => lines.push((
                 2,
@@ -579,6 +695,32 @@ impl Settings {
         c
     }
 
+    /// The year a group is shown of, after its title, with an arrow either side of
+    /// it that goes to another: grey, and nothing to click, where there is none that
+    /// way. Returns the column after it.
+    fn year_shown(&self, c: &mut Canvas, from: u16, group: usize) -> u16 {
+        let year = self.year(GROUPS[group].kept.season()).to_string();
+        // (With no other year at all there is no room kept for the arrows.)
+        if self.any_year_item(group).is_none() {
+            return c.put(from, &year, FG, 0);
+        }
+        let arrow = |c: &mut Canvas, x: u16, sign: &str, later: bool| {
+            let Some(item) = self.year_item(group, later) else {
+                return c.put(x + 1, sign, MARK, 0) + 1;
+            };
+            c.put(x + 1, sign, ACCENT, 0);
+            if let Some(bg) = self.face(item) {
+                c.band(x, x + 3, bg);
+            }
+            c.hit(x..x + 3, item);
+            x + 3
+        };
+        let end = arrow(c, from, "◂", false);
+        let end = c.put(end, &year, FG, 0);
+        // (Its own room after it is part of the space before the count.)
+        arrow(c, end, "▸", true) - 1
+    }
+
     /// What the window draws over the page, while it is shown.
     pub fn shelf(&self) -> Option<Shelf> {
         if self.page != Page::Achievements {
@@ -601,6 +743,7 @@ impl Settings {
                 .shown_large()
                 .map(|index| (large_under(self.groups()), self.had(index).then_some(index))),
             dog: self.by_the_shepherd(),
+            year: self.year(GROUPS[0].kept.season()),
         })
     }
 
@@ -620,6 +763,10 @@ impl Settings {
         let mut line = describe(&self.config.achievements, self.config.shepherd);
         if self.page == Page::Achievements {
             line.push_str("; page shown");
+            for group in &GROUPS[..self.groups()] {
+                let year = self.year(group.kept.season());
+                line.push_str(&format!(", {} of {year}", group.told));
+            }
             let shown = self.shown_large();
             if let Some((index, (group, thing))) =
                 shown.and_then(|index| Some((index, thing(index)?)))
@@ -627,7 +774,7 @@ impl Settings {
                 let what = if self.had(index) {
                     thing.name[usize::from(self.by_the_shepherd())].to_owned()
                 } else {
-                    format!("not {} yet", group.done)
+                    self.not_had(group)
                 };
                 line.push_str(&format!(", showing place {} ({what})", index + 1));
             }
@@ -637,23 +784,26 @@ impl Settings {
 }
 
 /// The things had, as the file says, for diagnostics: for each group a line with
-/// how many of all there are, and which by name, in their order; and how many
-/// others were had that this version has no name for. (`shepherd` is whether
-/// that is who the pet is.)
+/// how many of all there are this year has, and which by name, in their order; how
+/// many others were had that this version has no name for; and how many other
+/// years had. (`shepherd` is whether that is who the pet is.)
 pub fn describe(had: &Achievements, shepherd: bool) -> String {
-    let dog = had.by_the_shepherd().unwrap_or(shepherd);
+    let now = achievements::now();
     let each = GROUPS.iter().map(|group| {
+        let season = group.kept.season();
+        let year = achievements::year_of(season, now);
+        let dog = had.by_the_shepherd(year).unwrap_or(shepherd);
         let things: Vec<Thing> = (0..group.count).map(group.thing).collect();
         let names: Vec<&str> = things
             .iter()
-            .filter(|thing| had.has(group.kept, u64::from(thing.number)))
+            .filter(|thing| had.has_in(group.kept, year, u64::from(thing.number)))
             .map(|thing| thing.name[usize::from(dog)])
             .collect();
         let known = |number: u64| {
             let mut things = things.iter();
             things.any(|thing| u64::from(thing.number) == number)
         };
-        let records = had.records(group.kept).iter();
+        let records = had.records_in(group.kept, year).iter();
         let unknown = records.filter(|record| !known(record.number)).count();
         let mut line = format!("{}: {} of {}", group.told, names.len(), group.count);
         if !names.is_empty() {
@@ -661,6 +811,10 @@ pub fn describe(had: &Achievements, shepherd: bool) -> String {
         }
         if unknown > 0 {
             line.push_str(&format!(" (and {unknown} this version does not know)"));
+        }
+        for other in had.years(season).into_iter().filter(|other| *other != year) {
+            let count = had.records_in(group.kept, other).len();
+            line.push_str(&format!("; {other}: {count}"));
         }
         line
     });
@@ -919,9 +1073,14 @@ mod tests {
                 None => (Cookies, COOKIES[cookie::named(id).unwrap()].number),
             };
             let had = &mut config.achievements;
-            had.had(group, u64::from(number), 1_764_950_400);
+            had.had(group, u64::from(number), achievements::now());
         }
         Settings::new(config, "~/.config/hexcode/config.json".into())
+    }
+
+    /// The year whose things are being had.
+    fn this_year(season: Season) -> u64 {
+        achievements::year_of(season, achievements::now())
     }
 
     fn press(key: Key) -> KeyInput {
@@ -964,7 +1123,7 @@ mod tests {
     fn the_gifts_have_a_page_of_their_own_with_a_place_for_each_in_a_fixed_order() {
         let mut s = with(&["kite", "bone"]);
         // One a later version has, which this one has no name for.
-        s.config.achievements.had(Gifts, 200, 0);
+        s.config.achievements.had(Gifts, 200, achievements::now());
         assert!(s.shelf().is_none());
         let settings = text_of(&mut s);
         assert!(settings.contains("Settings") && settings.contains("Achievements"));
@@ -1009,8 +1168,9 @@ mod tests {
             let found = lines.iter().position(|line| line.contains(text));
             found.unwrap_or_else(|| panic!("{text}: {page}"))
         };
-        let gifts = row(&format!("Christmas gifts  1 of {}", GIFTS.len()));
-        let cookies = row(&format!("Christmas cookies  3 of {}", COOKIES.len()));
+        let year = this_year(Season::Winter);
+        let gifts = row(&format!("Christmas gifts {year}  1 of {}", GIFTS.len()));
+        let cookies = row(&format!("Christmas cookies {year}  3 of {}", COOKIES.len()));
         let shelf = s.shelf().unwrap();
         assert_eq!(shelf.had.iter().filter(|had| **had).count(), 4);
         // Every place is under its own heading and over the next, none is on
@@ -1071,8 +1231,9 @@ mod tests {
         let cell = (8, 14);
         let page = page.shelf().unwrap();
         let whole = grid_picture(&page, cell);
+        let now = achievements::now();
         for (kept, count) in [(Gifts, GIFTS.len()), (Cookies, COOKIES.len())] {
-            let small = Shelf::small(kept, &s.config.achievements, &[], None).unwrap();
+            let small = Shelf::small(kept, &s.config.achievements, now, &[], None).unwrap();
             assert_eq!(small.heading().1, 2);
             assert_eq!(small.heading().2, count);
             // To the pixel what the page has there.
@@ -1092,9 +1253,9 @@ mod tests {
         let kite = gift::named("kite").unwrap();
         let had = &s.config.achievements;
         let lit = Some((kite, Lit::Missing));
-        let without = Shelf::small(Gifts, had, &[kite], lit).unwrap();
+        let without = Shelf::small(Gifts, had, now, &[kite], lit).unwrap();
         assert_eq!(without.heading().1, 1);
-        let all = Shelf::small(Gifts, had, &[], None).unwrap();
+        let all = Shelf::small(Gifts, had, now, &[], None).unwrap();
         let (one, two) = (grid_picture(&without, cell), grid_picture(&all, cell));
         let ((x, y, w, h), _) = all.place_in(kite, cell);
         for (at, (a, b)) in one.rgba.chunks(4).zip(two.rgba.chunks(4)).enumerate() {
@@ -1108,7 +1269,7 @@ mod tests {
         }
         assert!(one.rgba != two.rgba);
         // (Lit, and not only a question mark where the kite was.)
-        let unlit = Shelf::small(Gifts, had, &[kite], None).unwrap();
+        let unlit = Shelf::small(Gifts, had, now, &[kite], None).unwrap();
         assert!(one.rgba != grid_picture(&unlit, cell).rgba);
     }
 
@@ -1164,8 +1325,8 @@ mod tests {
             s.config.shepherd = shepherd;
             let had = &mut s.config.achievements;
             match given {
-                Some(by) => had.given(number, 1_802_600_000, by),
-                None => had.had(achievements::Group::Valentines, number, 1_802_600_000),
+                Some(by) => had.given(number, achievements::now(), by),
+                None => had.had(achievements::Group::Valentines, number, achievements::now()),
             };
             s.reveal(true);
             s.show_gifts();
@@ -1197,7 +1358,8 @@ mod tests {
         let page = text_of(&mut s);
         let lines: Vec<&str> = page.lines().collect();
         let row = |text: &str| lines.iter().position(|line| line.contains(text));
-        let heading = format!("Valentine’s sweets  0 of {}", SWEETS.len());
+        let year = this_year(Season::Valentines);
+        let heading = format!("Valentine’s sweets {year}  0 of {}", SWEETS.len());
         let (cookies, sweets) = (row("Christmas cookies").unwrap(), row(&heading).unwrap());
         assert_eq!(s.shelf().unwrap().had.len(), two + SWEETS.len());
         let mut taken = Vec::new();
@@ -1235,7 +1397,7 @@ mod tests {
         let mut config = Config::default();
         config
             .achievements
-            .had(achievements::Group::Valentines, 1, 0);
+            .had(achievements::Group::Valentines, 1, achievements::now());
         let mut s = Settings::new(config, String::new());
         s.show_gifts();
         assert!(text_of(&mut s).contains(&format!("1 of {}", SWEETS.len())));
@@ -1243,7 +1405,7 @@ mod tests {
         let mut s = with(&[]);
         s.show_gifts();
         let mut had = Achievements::default();
-        had.had(achievements::Group::Valentines, 1, 0);
+        had.had(achievements::Group::Valentines, 1, achievements::now());
         s.achieved(had);
         assert!(text_of(&mut s).contains(&format!("1 of {}", SWEETS.len())));
     }
@@ -1274,6 +1436,254 @@ mod tests {
                     assert!(drawn > 40, "{index}");
                 }
             }
+        }
+    }
+
+    /// Midday on 24 December 2028, 1 December 2027, 24 December 2026, and 14 February
+    /// 2028 and 2027.
+    const EVE_2028: u64 = 1_861_272_000;
+    const DECEMBER_2027: u64 = 1_827_662_400;
+    const EVE_2026: u64 = 1_798_113_600;
+    const FEBRUARY_2028: u64 = 1_834_142_400;
+    const FEBRUARY_2027: u64 = 1_802_606_400;
+
+    /// The page at Christmas 2028, with a kite and a bell had in 2026, a bone and
+    /// the kite twice in 2027, a snowflake now, and two valentines, of 2027 and 2028.
+    fn over_years() -> Settings {
+        let mut s = with(&[]);
+        let had = &mut s.config.achievements;
+        let gift = |id: &str| u64::from(GIFTS[gift::named(id).unwrap()].number);
+        let cookie = |id: &str| u64::from(COOKIES[cookie::named(id).unwrap()].number);
+        had.had(Gifts, gift("kite"), EVE_2026);
+        had.had(Cookies, cookie("bell"), EVE_2026);
+        had.had(Gifts, gift("bone"), DECEMBER_2027);
+        had.had(Gifts, gift("kite"), DECEMBER_2027);
+        had.had(Gifts, gift("kite"), DECEMBER_2027);
+        had.had(Cookies, cookie("snowflake"), EVE_2028);
+        let card = u64::from(SWEETS[valentine::sweets::card()].number);
+        had.given(card, FEBRUARY_2027, true);
+        had.given(card, FEBRUARY_2028, false);
+        s.achieved(s.config.achievements.clone());
+        s.show_gifts();
+        s.today = EVE_2028;
+        s
+    }
+
+    #[test]
+    fn each_year_begins_empty_and_the_ones_before_are_turned_back_to() {
+        let mut s = over_years();
+        let headed = |s: &mut Settings| {
+            let page = text_of(s);
+            let lines = page.lines().filter(|line| line.contains(" of "));
+            let lines = lines.map(|line| line.split("  ").collect::<Vec<_>>()[..4].join("  "));
+            lines.map(|line| line.trim().to_owned()).collect::<Vec<_>>()
+        };
+        let had = |s: &Settings| {
+            let shelf = s.shelf().unwrap();
+            let had = shelf.had.iter().enumerate().filter(|(_, had)| **had);
+            let names = had.map(|(index, _)| thing(index).unwrap().1.name[usize::from(shelf.dog)]);
+            names.collect::<Vec<_>>()
+        };
+        // It opens at this year, in which there is a way back and none on.
+        let page = text_of(&mut s);
+        assert!(page.contains("Christmas gifts  ◂ 2028 "), "{page}");
+        assert!(page.contains("Christmas cookies  ◂ 2028 "), "{page}");
+        assert!(page.contains("Valentine’s sweets  ◂ 2028 "), "{page}");
+        // (The way there is not is grey, and nothing to click.)
+        let goes = |s: &Settings| {
+            let years = s.hits.iter().filter_map(|hit| match hit.item {
+                Item::Year { group, later } => Some((group, later)),
+                _ => None,
+            });
+            years.collect::<Vec<_>>()
+        };
+        assert_eq!(goes(&s), [(0, false), (1, false), (2, false)]);
+        assert_eq!(headed(&mut s).len(), 3);
+        assert_eq!(had(&s), ["snowflake", "Pixel’s valentine"]);
+        let kite = gift::named("kite").unwrap();
+        assert!(s.hover(s.place_of(kite)));
+        assert!(text_of(&mut s).contains("not opened yet"));
+        // A click on the arrow by the cookies turns the gifts back with them, and
+        // not Valentine's.
+        let at = |s: &mut Settings, sign: char, group: usize| {
+            let page = text_of(s);
+            let row = usize::from(top_of(group) - HEADED);
+            let line = page.lines().nth(row).unwrap();
+            let col = line.chars().position(|ch| ch == sign);
+            (
+                col.unwrap_or_else(|| panic!("{sign}: {line}")) as u16,
+                row as u16,
+            )
+        };
+        let back = at(&mut s, '◂', 1);
+        let item = Item::Year {
+            group: 1,
+            later: false,
+        };
+        assert_eq!(s.item_at(back.0, back.1), Some(item));
+        assert_eq!(s.activate(item), Action::None);
+        let page = text_of(&mut s);
+        assert!(page.contains("Christmas gifts  ◂ 2027 ▸  2 of"), "{page}");
+        assert!(page.contains("Christmas cookies  ◂ 2027 ▸  0 of"), "{page}");
+        assert!(page.contains("Valentine’s sweets  ◂ 2028 "), "{page}");
+        assert_eq!(had(&s), ["kite", "bone", "Pixel’s valentine"]);
+        // What is said of a thing is of that year alone.
+        assert!(s.hover(s.place_of(kite)));
+        assert!(text_of(&mut s).contains("opened twice"));
+        assert!(s.hover(s.place_of(kite + 1)));
+        assert!(text_of(&mut s).contains("not opened in 2027"));
+        // Once more, to the first there is: the way back is gone, and the focus on
+        // the way on.
+        assert_eq!(s.activate(item), Action::None);
+        let page = text_of(&mut s);
+        assert!(page.contains("Christmas gifts  ◂ 2026 ▸  1 of"), "{page}");
+        assert_eq!(goes(&s), [(0, true), (1, true), (2, false)]);
+        assert_eq!(
+            s.focus,
+            Item::Year {
+                group: 1,
+                later: true
+            }
+        );
+        assert_eq!(had(&s), ["kite", "bell", "Pixel’s valentine"]);
+        // Valentine's own, in which the shepherd gave it.
+        assert_eq!(
+            s.activate(Item::Year {
+                group: 2,
+                later: false
+            }),
+            Action::None
+        );
+        assert_eq!(had(&s), ["kite", "bell", "Cosmo’s valentine"]);
+        assert!(text_of(&mut s).contains("Valentine’s sweets  ◂ 2027 ▸"));
+        // Turned away from the page and back to it, it is this year's again.
+        s.turn_to(Page::Settings);
+        s.show_gifts();
+        assert_eq!(s.years_shown, [None; Season::ALL.len()]);
+    }
+
+    #[test]
+    fn with_no_other_year_there_are_no_arrows_and_the_year_is_said() {
+        let mut s = with(&["kite"]);
+        s.show_gifts();
+        s.reveal(true);
+        let page = text_of(&mut s);
+        let (winter, valentines) = (this_year(Season::Winter), this_year(Season::Valentines));
+        assert!(
+            page.contains(&format!("Christmas gifts {winter}  1 of")),
+            "{page}"
+        );
+        assert!(
+            page.contains(&format!("Valentine’s sweets {valentines}  0 of")),
+            "{page}"
+        );
+        assert!(!page.contains('◂') && !page.contains('▸'), "{page}");
+        // Nothing to stop at, either.
+        assert!(
+            !s.gift_order()
+                .iter()
+                .any(|item| matches!(item, Item::Year { .. }))
+        );
+        // Had last winter and not yet in this one: empty now, and there to go back
+        // to, though this one's is not begun in the file.
+        let next = achievements::now() + 366 * 86_400;
+        s.today = next;
+        let page = text_of(&mut s);
+        let year = achievements::year_of(Season::Winter, next);
+        assert!(
+            page.contains(&format!("Christmas gifts  ◂ {year}")),
+            "{page}"
+        );
+        assert!(!s.shelf().unwrap().had.iter().any(|had| *had), "{page}");
+    }
+
+    #[test]
+    fn the_keys_reach_the_years_and_turn_them() {
+        let mut s = over_years();
+        let year = |s: &Settings, season: Season| s.year(season);
+        // Down from the tab is the first group's year, and on into its places; up
+        // the same way back.
+        assert_eq!(s.focus, Item::Page(Page::Settings));
+        s.key(&press(Key::ArrowDown));
+        let back = |group| Item::Year {
+            group,
+            later: false,
+        };
+        let on = |group| Item::Year { group, later: true };
+        assert_eq!(s.focus, back(0));
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Thing(0));
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, back(0));
+        // The arrows go through the years there are and stop at either end.
+        for (key, wanted, focus) in [
+            (Key::ArrowRight, 2028, back(0)),
+            (Key::ArrowLeft, 2027, back(0)),
+            (Key::ArrowRight, 2028, back(0)),
+            (Key::ArrowLeft, 2027, back(0)),
+            (Key::ArrowLeft, 2026, on(0)),
+            (Key::ArrowLeft, 2026, on(0)),
+            (Key::ArrowRight, 2027, on(0)),
+            (Key::ArrowRight, 2028, back(0)),
+        ] {
+            s.key(&press(key));
+            assert_eq!((year(&s, Season::Winter), s.focus), (wanted, focus));
+            assert_eq!(year(&s, Season::Valentines), 2028);
+        }
+        // Enter does what the arrow it is on says.
+        assert_eq!(enter(&mut s), Action::None);
+        assert_eq!((year(&s, Season::Winter), s.focus), (2027, back(0)));
+        // Tab stops at each that goes anywhere, before the places.
+        s.key(&press(Key::Tab));
+        assert_eq!(s.focus, on(0));
+        s.key(&press(Key::Tab));
+        assert_eq!(s.focus, Item::Thing(0));
+        // From group to group, the year is on the way, both ways.
+        s.focus = Item::Thing(GIFTS.len() - 1);
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, back(1));
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Thing(GIFTS.len()));
+        s.key(&press(Key::ArrowUp));
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, Item::Thing((GIFTS.len() - 1) / ACROSS * ACROSS));
+        // Every stop there is can be reached and is somewhere on the page.
+        let order = s.gift_order();
+        let _ = s.frame();
+        for item in order.iter().skip(1) {
+            assert!(s.hits.iter().any(|hit| hit.item == *item), "{item:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_with_its_year_and_arrows_has_room_on_its_line() {
+        let mut s = over_years();
+        s.years_shown = [Some(2027); Season::ALL.len()];
+        let had = &mut s.config.achievements;
+        for index in 0..things(3) {
+            let (group, thing) = thing(index).unwrap();
+            let at = if group.kept.season() == Season::Winter {
+                DECEMBER_2027
+            } else {
+                FEBRUARY_2028
+            };
+            had.had(group.kept, u64::from(thing.number), at);
+        }
+        s.years_shown[Season::Valentines as usize] = Some(2028);
+        s.today = FEBRUARY_2028 + 366 * 86_400;
+        s.config
+            .achievements
+            .had(achievements::Group::Valentines, 1, s.today);
+        let page = text_of(&mut s);
+        for (nth, group) in GROUPS.iter().enumerate() {
+            let line = page.lines().nth(usize::from(top_of(nth) - HEADED)).unwrap();
+            let count = format!("{} of {}", group.count, group.count);
+            assert!(line.contains('◂') && line.contains('▸'), "{line}");
+            assert!(
+                line.contains(&count) && line.ends_with(group.about),
+                "{line}"
+            );
+            assert!(line.chars().count() <= usize::from(COLS - 2), "{line}");
         }
     }
 

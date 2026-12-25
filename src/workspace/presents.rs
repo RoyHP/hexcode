@@ -2182,10 +2182,10 @@ pub(super) mod tests {
         let elsewhere = crate::config::Change::Opened {
             group: Gifts,
             number: 4,
-            at: 1_796_515_200,
+            at: crate::config::achievements::now(),
         };
         Config::save(&path, &elsewhere).unwrap();
-        assert!(!t.w.options.config.achievements.has(Gifts, 4));
+        assert!(!t.w.options.config.achievements.has_now(Gifts, 4));
         assert!(!open(&mut t, "rocket"));
         assert_eq!(written(4), Some(2));
         // And one this copy remembers, but which the file does not say was
@@ -2193,7 +2193,7 @@ pub(super) mod tests {
         let kite = crate::config::Change::Opened {
             group: Gifts,
             number: 6,
-            at: 1_796_515_200,
+            at: crate::config::achievements::now(),
         };
         t.w.options.config.apply(&kite);
         assert!(open(&mut t, "kite"));
@@ -2476,10 +2476,8 @@ pub(super) mod tests {
         // three times as likely as one of those.
         for gift in &santa::gift::GIFTS[10..] {
             let number = u64::from(gift.number);
-            t.w.options
-                .config
-                .achievements
-                .had(Gifts, number, 1_798_000_000);
+            let now = crate::config::achievements::now();
+            t.w.options.config.achievements.had(Gifts, number, now);
         }
         let more = 30.0 / (30.0 + (all - 10) as f64);
         assert!((new(&t) - more).abs() < 0.02, "{} {more}", new(&t));
@@ -2489,10 +2487,8 @@ pub(super) mod tests {
             .filter(|gift| gift.number != 5)
         {
             let number = u64::from(gift.number);
-            t.w.options
-                .config
-                .achievements
-                .had(Gifts, number, 1_798_000_000);
+            let now = crate::config::achievements::now();
+            t.w.options.config.achievements.had(Gifts, number, now);
         }
         let mut counts = vec![0; all];
         for seed in 0..20_000u64 {

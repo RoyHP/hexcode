@@ -463,7 +463,7 @@ fn glinting(
 /// The words over the places: the heading, how many have been had and of how
 /// many, each a label of its own.
 struct Words {
-    said: (&'static str, usize, usize),
+    said: (String, usize, usize),
     title: Label,
     had: Label,
     of: Label,
@@ -768,7 +768,8 @@ impl Workspace {
     /// The card for one whose time has come, if there is a place for it.
     fn new_card(&self, first: &Filler, now: Instant) -> Option<Card> {
         let kept = first.kept;
-        let shelf = Shelf::small(kept, &self.options.config.achievements, &[], None)?;
+        let had = &self.options.config.achievements;
+        let shelf = Shelf::small(kept, had, achievements::now(), &[], None)?;
         let (never, words) = self.kept_from_a_card(now);
         let edge = (APART * self.scale).round();
         let gift = (
@@ -856,7 +857,7 @@ impl Workspace {
             (None, None) => None,
         };
         let had = &self.options.config.achievements;
-        let Some(shelf) = Shelf::small(card.kept, had, &missing, lit) else {
+        let Some(shelf) = Shelf::small(card.kept, had, achievements::now(), &missing, lit) else {
             return santa::Next::Nothing;
         };
         let cell = card.cell;
@@ -1036,10 +1037,10 @@ impl Workspace {
                     grid,
                 )
             };
-            let (title, had, all) = said;
+            let (title, had, all) = said.clone();
             card.words = Some(Words {
                 said,
-                title: label(title.to_owned(), NoteStyle::plain(TITLE)),
+                title: label(title, NoteStyle::plain(TITLE)),
                 had: label(had.to_string(), NoteStyle::bold(COUNT)),
                 of: label(format!(" of {all}"), NoteStyle::bold(COUNT)),
             });
@@ -1102,7 +1103,10 @@ impl Workspace {
         let now = Instant::now();
         let state = &self.gift.unwrapping;
         let each = state.cards.iter().map(|card| {
-            let (title, had, all) = card.shelf.as_ref().map_or(("", 0, 0), Shelf::heading);
+            let (title, had, all) = card
+                .shelf
+                .as_ref()
+                .map_or((String::new(), 0, 0), Shelf::heading);
             let (at, size) = (card.at / card.scale, card.size / card.scale);
             let mut line = format!(
                 "{title} {had} of {all} at={:.0},{:.0} size={:.0}x{:.0}",

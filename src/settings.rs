@@ -223,6 +223,12 @@ enum Item {
     Page(Page),
     /// The place of something on the page of things had.
     Thing(usize),
+    /// An arrow beside the year a group of them is shown of: to the year before
+    /// it, or after.
+    Year {
+        group: usize,
+        later: bool,
+    },
     /// The terminals' theme: it opens the page of them.
     Theme,
     /// A theme on that page (by its place in the list), to keep it.
@@ -306,6 +312,11 @@ pub struct Settings {
     valentines: bool,
     /// Which page is shown: the settings, or what has been had.
     page: Page,
+    /// Which year's each season's things are shown there, if another than this
+    /// one's was turned to; and what this one's goes by: now, in seconds since
+    /// 1970.
+    years_shown: [Option<u64>; Season::ALL.len()],
+    today: u64,
     /// Whether the keys moved the focus since the pointer last moved: then
     /// what is shown larger is where the focus is, not the pointer.
     keyed: bool,
@@ -493,6 +504,8 @@ impl Settings {
             costume: None,
             now: None,
             page: Page::Settings,
+            years_shown: [None; Season::ALL.len()],
+            today: crate::config::achievements::now(),
             keyed: false,
             themes: None,
             editor: None,
@@ -1048,6 +1061,10 @@ impl Settings {
                 self.focus = item;
                 Action::None
             }
+            Item::Year { group, later } => {
+                self.turn_year(group, later);
+                Action::None
+            }
             Item::Theme => {
                 self.open_themes();
                 Action::None
@@ -1165,6 +1182,13 @@ impl Settings {
 
     /// Move the focus along its row.
     fn sideways(&mut self, right: bool) {
+        // (Beside a year, they go to the one before and the one after.)
+        if let Item::Year { group, .. } = self.focus {
+            if self.turns(group, right) {
+                self.turn_year(group, right);
+            }
+            return;
+        }
         self.focus = match (self.focus, right) {
             // A machine has its plan between its name and its removal.
             (Item::Entry(Section::Machines, index), true) => Item::Plan(index),

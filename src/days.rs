@@ -128,6 +128,12 @@ impl Date {
 /// The month and the day of the month of a day so many days after the
 /// first of January 1970, by the calendar we keep now, before 1970 too.
 fn month_and_day(days: i64) -> (u32, u32) {
+    let (_, month, day) = year_month_and_day(days);
+    (month, day)
+}
+
+/// The same with the year.
+pub fn year_month_and_day(days: i64) -> (i64, u32, u32) {
     // From March, so that the day a leap year has more is the last.
     let since_march = days + 719_468;
     let of_era = since_march.rem_euclid(146_097);
@@ -136,7 +142,8 @@ fn month_and_day(days: i64) -> (u32, u32) {
     let month = (5 * of_year + 2) / 153;
     let day = of_year - (153 * month + 2) / 5 + 1;
     let month = if month < 10 { month + 3 } else { month - 9 };
-    (month as u32, day as u32)
+    let year = year + since_march.div_euclid(146_097) * 400 + i64::from(month <= 2);
+    (year, month as u32, day as u32)
 }
 
 /// The calendar and clock of this Mac at a second since 1970, as

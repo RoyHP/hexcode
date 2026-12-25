@@ -930,7 +930,8 @@ mod tests {
             let said = d.w.describe_unwrapping();
             assert!(said.contains(&format!("gift={name}-valentine")), "{said}");
             let had = &d.w.options.config.achievements;
-            assert_eq!(had.by_the_shepherd(), Some(shepherd));
+            let year = achievements::year_of(Group::Valentines.season(), achievements::now());
+            assert_eq!(had.by_the_shepherd(year), Some(shepherd));
             assert!(d.w.card_given());
             d.w.gift.unwrapping = Default::default();
         }

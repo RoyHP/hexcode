@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.3 (2026-12-24)
+  - New: what you collect is kept by the year, and begins again with every season: Christmas's on 1 November, Valentine's on 1 February. The year stands beside each heading under "Achievements" in the settings, and arrows there go back to the years before. All you have so far is Christmas 2026's.
+
 0.17.2 (2026-12-24)
   - Changed, in the winter theme: on the 24th and 25th the sleigh comes every five minutes again, and not every ten. It leaves no more presents while five lie there unopened.
 

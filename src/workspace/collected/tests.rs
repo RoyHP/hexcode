@@ -2,6 +2,11 @@ use super::super::presents::ITS_OWN;
 use super::super::presents::tests::{Wintry, asks};
 use super::*;
 use crate::config::achievements::{Achievements, Group};
+
+/// The year whose collection is being filled.
+fn this_year() -> u64 {
+    achievements::year_of(crate::season::Season::Winter, achievements::now())
+}
 use crate::santa::{
     cookie::{COOKIES, eating},
     gift::{self, GIFTS, opening},
@@ -280,7 +285,7 @@ fn records(had: impl Iterator<Item = (Group, usize)>) -> Achievements {
             Group::Cookies => COOKIES[within].number,
             Group::Valentines => unreachable!("they have no card"),
         };
-        all.had(group, u64::from(number), 1_797_000_000);
+        all.had(group, u64::from(number), achievements::now());
     }
     all
 }
@@ -387,7 +392,8 @@ fn a_gift_not_had_before_is_filled_in_on_a_card_and_one_had_has_none() {
             "{held}"
         );
         assert!(!card.all_glint);
-        assert_eq!(card.words.as_ref().unwrap().said.0, "Christmas gifts");
+        let title = format!("Christmas gifts {}", this_year());
+        assert_eq!(card.words.as_ref().unwrap().said.0, title);
         // The gift itself is where it was, with its name.
         assert_eq!(t.w.gifts_rest().len(), 1);
         seen.push(held);
@@ -540,7 +546,7 @@ fn a_cookie_has_its_own_card_which_stays_when_the_cookie_is_gone() {
     let card = &t.cards()[0];
     assert_eq!(
         card.words.as_ref().unwrap().said,
-        ("Christmas cookies", 1, 24)
+        (format!("Christmas cookies {}", this_year()), 1, 24)
     );
     // By its last bite nothing was left of it: a whole one rises, first faint
     // and small.

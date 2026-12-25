@@ -2795,7 +2795,9 @@ that is filled in on it whether it `waits`, `flies` (how far), `lands` or is
 What has been had is in groups: `Group` in `src/config/achievements.rs` has the
 name each is kept under in the settings file, and `GROUPS` in
 `src/settings/achievements.rs` its heading, its things and their pictures.
-Another group is one more entry in each.
+Another group is one more entry in each. Each has a collection for every year,
+which begins with its season (`year_of`); the file keeps the years apart within
+each record, in a way versions from before there were years can still read.
 `settings:achievements` opens the page, and `settings:point:N` points at its
 Nth place, counted through all the groups.
 
