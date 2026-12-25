@@ -55,7 +55,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use super::{pace::Pace, same_host};
+use super::{delay, pace::Pace, same_host};
 use crate::protocol::Go;
 
 /// How long a link may take to be made: the eight seconds ssh gives a
@@ -528,6 +528,8 @@ struct Live {
     heard: Mutex<Instant>,
     /// How much of the sessions' output may be on its way.
     pace: Mutex<Pace>,
+    /// How long the way is, for the user to see.
+    delay: delay::Way,
 }
 
 impl Live {
@@ -635,6 +637,7 @@ pub fn ask(
             let live = Arc::new(Live {
                 heard: Mutex::new(now),
                 pace: Mutex::default(),
+                delay: delay::Way::default(),
             });
             entry.kept.push(Kept {
                 number,
@@ -939,6 +942,11 @@ impl Lease {
         if let Some(entry) = holding(&mut links(), self.number) {
             entry.place.refused(self.number, Instant::now());
         }
+    }
+
+    /// How long the way to the machine is: all on the link have it in common.
+    pub fn delay(&self) -> delay::Way {
+        self.live.delay.clone()
     }
 
     /// Have the output of a session over this channel paced with that of

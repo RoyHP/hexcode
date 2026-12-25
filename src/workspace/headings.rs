@@ -47,13 +47,15 @@ pub(super) enum HeadingText {
     /// said once, over that machine's projects.)
     Project(String),
     /// Over another machine's projects: its name, how many sessions it
-    /// has in the stack, and whether a connection to it is down.
+    /// has in the stack, whether a connection to it is down, and how long a
+    /// word takes there and back, in milliseconds, while that is known.
     /// `words`: the count is said in words where its line has room,
     /// which is when every machine's line has it (they say it alike).
     Machine {
         name: String,
         sessions: usize,
         down: bool,
+        delay: Option<u32>,
         words: bool,
     },
 }
@@ -116,8 +118,12 @@ pub(super) fn heading_cells(text: &HeadingText, cols: usize) -> Vec<Cell> {
             name,
             sessions,
             down,
+            delay,
             words,
-        } => return sections::cells(&sections::line(name, *sessions, cols, *words), *down),
+        } => {
+            let line = sections::line(name, *sessions, *delay, cols, *words);
+            return sections::cells(&line, *down);
+        }
     };
     let room = cols.saturating_sub(HEADING_BUTTON_CELLS);
     let mut cells = Vec::new();
@@ -176,6 +182,17 @@ impl Workspace {
         sections::is_down(sessions.iter().map(|&id| self.slot(id)?.unlinked()))
     }
 
+    /// How long a word takes to the machine these sessions are on and back, as
+    /// far as any of them can tell. (They are on one connection, and say the
+    /// same.) While a connection is down nothing is said of it.
+    pub(super) fn delay_of(&self, sessions: &[SessionId]) -> Option<u32> {
+        if self.any_down(sessions) {
+            return None;
+        }
+        let mut slots = sessions.iter().filter_map(|&id| self.slot(id));
+        slots.find_map(|slot| slot.session.delay())
+    }
+
     /// How many cells a machine's line has: it has no star before it,
     /// and the whole width of the column.
     pub(super) fn machine_cols(&self) -> usize {
@@ -225,8 +242,8 @@ impl Workspace {
         ))
     }
 
-    /// The thin rule across a machine's heading, from its chip to the
-    /// count of its sessions, in the chip's colour. None where there is
+    /// The thin rule across a machine's heading, from its chip to what is
+    /// said at its end, in the chip's colour. None where there is
     /// no room for one that would be seen.
     pub(super) fn heading_rule_params(&self, index: usize) -> Option<TileParams> {
         let heading = self.headings.get(index)?;
@@ -238,10 +255,10 @@ impl Workspace {
         let cell = self.term.cell_metrics().width as f32 * l.heading_scale;
         // (With little between the two, it keeps less clear of them, so
         // that there is still something of it.)
-        let between = line.count_at.saturating_sub(line.chip_cells());
+        let between = line.said_at().saturating_sub(line.chip_cells());
         let gap = (cell * if between < 3 { 0.5 } else { 0.8 }).round();
         let left = (l.preview_left + line.chip_cells() as f32 * cell + gap).round();
-        let right = (l.preview_left + line.count_at as f32 * cell - gap).round();
+        let right = (l.preview_left + line.said_at() as f32 * cell - gap).round();
         if right - left < cell * 0.75 {
             return None;
         }

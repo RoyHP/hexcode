@@ -6,8 +6,9 @@
 //! config's, which is the machines view's); a machine that is not listed
 //! any more comes after those that are, in the order they were opened. A
 //! section starts with a line of its own: the machine's name on its chip
-//! (amber while a connection to it is down), a thin rule, how many
-//! sessions it has, and a button that opens the new-session panel on that
+//! (amber while a connection to it is down), a thin rule, how long a word
+//! takes there and back (see `remote::delay`: once for the machine, however
+//! many sessions it has), how many sessions it has, and a button that opens the new-session panel on that
 //! machine (a machine that is not listed any more has no such button).
 //! Under it are that machine's projects, each under its heading as on
 //! this Mac, which no longer needs to name the machine. A session opened
@@ -354,6 +355,12 @@ pub(super) struct Line {
     /// that starts at.
     pub count: String,
     pub count_at: usize,
+    /// How long a word takes there and back, as it is said before that, what
+    /// stands between the two, and whether it is so long that it is felt in
+    /// typing.
+    pub delay: String,
+    pub between: &'static str,
+    pub slow: bool,
     /// There is room for the button at the end of the line.
     pub button: bool,
 }
@@ -362,6 +369,33 @@ impl Line {
     /// How many cells the chip takes.
     pub fn chip_cells(&self) -> usize {
         cells_of(&self.chip)
+    }
+
+    /// The cell the delay starts at, or where there is none, the count.
+    pub fn said_at(&self) -> usize {
+        match self.delay.len() {
+            0 => self.count_at,
+            delay => self.count_at - self.between.chars().count() - delay,
+        }
+    }
+}
+
+/// What stands between the delay and the count, where there is room and where
+/// there is little.
+const BETWEEN: [&str; 2] = [" · ", "·"];
+/// How many cells are kept for the delay and that before a count in words: for one
+/// as long as it is ever said, whether one is known or not, so that the count is
+/// not now in words and now a number.
+const DELAY_CELLS: usize = 6 + 3;
+/// From how many milliseconds on typing there is felt to be slow.
+const SLOW: u32 = 50;
+
+/// How long a word takes, in no more than six letters: "28 ms", "1.2 s".
+fn delay_words(ms: u32) -> String {
+    match ms {
+        0..1000 => format!("{ms} ms"),
+        1000..9950 => format!("{:.1} s", f64::from(ms) / 1000.0),
+        _ => format!("{} s", (ms.saturating_add(500) / 1000).min(999)),
     }
 }
 
@@ -410,18 +444,25 @@ pub(super) fn has_words(name: &str, sessions: usize, cols: usize) -> bool {
         .checked_ilog10()
         .map_or(1, |digits| digits as usize + 1)
         + if sessions == 1 { 8 } else { 9 };
-    cells_of(name) + 2 + RULE_CELLS + words <= room
+    cells_of(name) + 2 + RULE_CELLS + DELAY_CELLS + words <= room
 }
 
 /// A machine's line in `cols` cells, the last of which are its button's.
 /// The count is at the end, before the button, and the rule (which is
-/// not made of cells) is drawn between the two. As the stack narrows,
-/// the count is said as a number alone, then the name is cut short, then
-/// the count goes, and then the button: the name, however little of it,
-/// is the last thing there. `words` is whether the count may be said in
+/// not made of cells) is drawn between the two; the delay, in milliseconds, is
+/// said before the count while one is known. As the stack narrows,
+/// the count is said as a number alone, then the delay closer to it, then the
+/// delay goes, then the name is cut short, then the count goes, and then the button: the name, however
+/// little of it, is the last thing there. `words` is whether the count may be said in
 /// words: the machines' lines in one stack say it alike, so it is, when
 /// every one of them has the room.
-pub(super) fn line(name: &str, sessions: usize, cols: usize, words: bool) -> Line {
+pub(super) fn line(
+    name: &str,
+    sessions: usize,
+    delay: Option<u32>,
+    cols: usize,
+    words: bool,
+) -> Line {
     let room = cols.saturating_sub(HEADING_BUTTON_CELLS);
     let whole = cells_of(name) + 2;
     let number = sessions.to_string();
@@ -440,15 +481,38 @@ pub(super) fn line(name: &str, sessions: usize, cols: usize, words: bool) -> Lin
             chip: cut,
             count: String::new(),
             count_at: cols,
+            delay: String::new(),
+            between: "",
+            slow: false,
             button: false,
         };
     } else {
         (None, String::new())
     };
+    let chip = chip.unwrap_or_default();
+    let count_at = room - count.len().min(room);
+    // (With a little of the rule before it, or it would be part of the name.)
+    let fits = |said: &str, between: &str| {
+        let least = cells_of(&chip) + 2 + said.len() + between.chars().count();
+        !count.is_empty() && least <= count_at
+    };
+    let said = delay.and_then(|ms| {
+        let said = delay_words(ms);
+        let close = said.replace(' ', "");
+        let forms = [(said, BETWEEN[0]), (close, BETWEEN[1])];
+        forms
+            .into_iter()
+            .find(|(said, between)| fits(said, between))
+    });
+    let slow = said.is_some() && delay.is_some_and(|ms| ms >= SLOW);
+    let (delay, between) = said.unwrap_or_default();
     Line {
-        chip: chip.unwrap_or_default(),
-        count_at: room - count.len().min(room),
+        chip,
+        count_at,
         count,
+        delay,
+        between,
+        slow,
         button: true,
     }
 }
@@ -470,7 +534,8 @@ pub(super) fn color(down: bool) -> [u8; 3] {
 }
 
 /// The cells of a machine's line: the chip in the line's colour, and the
-/// count in the colour of what is said quietly.
+/// delay and the count in the colour of what is said quietly; a delay that is
+/// felt in amber.
 pub(super) fn cells(line: &Line, down: bool) -> Vec<Cell> {
     let color = color(down);
     let mut cells = Vec::new();
@@ -496,19 +561,25 @@ pub(super) fn cells(line: &Line, down: bool) -> Vec<Cell> {
         });
         x += width;
     }
-    for (at, c) in line.count.chars().enumerate() {
-        if c != ' ' {
+    let mut say = |at: usize, text: &str, fg: [u8; 3]| {
+        for (at, c) in (at..).zip(text.chars()).filter(|(_, c)| *c != ' ') {
             cells.push(Cell {
-                x: (line.count_at + at) as u16,
+                x: at as u16,
                 text: CellText::Char(c),
-                fg: TITLE_COLOR,
+                fg,
                 bg: None,
                 flags: 0,
                 underline: UnderlineStyle::None,
-                underline_color: TITLE_COLOR,
+                underline_color: fg,
             });
         }
+    };
+    if !line.delay.is_empty() {
+        let color = if line.slow { CHIP_OFFLINE } else { TITLE_COLOR };
+        say(line.said_at(), &line.delay, color);
+        say(line.said_at() + line.delay.len(), line.between, TITLE_COLOR);
     }
+    say(line.count_at, &line.count, TITLE_COLOR);
     cells
 }
 
@@ -828,49 +899,52 @@ mod tests {
         assert_eq!(count_words(12), "12 sessions");
         // " mini " and the rule, and the words end where the button's
         // cells begin.
-        let wide = line("mini", 3, 24, true);
+        let wide = line("mini", 3, None, 33, true);
         assert_eq!(
             (wide.chip.as_str(), wide.count.as_str()),
             (" mini ", "3 sessions")
         );
-        assert_eq!(wide.count_at, 24 - HEADING_BUTTON_CELLS - 10);
-        assert_eq!(line("mini", 1, 24, true).count, "1 session");
+        assert_eq!(wide.count_at, 33 - HEADING_BUTTON_CELLS - 10);
+        assert_eq!(line("mini", 1, None, 33, true).count, "1 session");
         // No room for the words and a rule: the number.
-        let narrow = line("mini", 3, 17, true);
+        let narrow = line("mini", 3, None, 17, true);
         assert_eq!(
             (narrow.chip.as_str(), narrow.count.as_str()),
             (" mini ", "3")
         );
         assert_eq!(narrow.count_at, 13);
-        assert_eq!(line("studio", 4, 13, true).count, "4");
-        assert_eq!(line("studio", 12, 14, true).count, "12");
+        assert_eq!(line("studio", 4, None, 13, true).count, "4");
+        assert_eq!(line("studio", 12, None, 14, true).count, "12");
         // The words fit exactly, with the least rule there is.
         assert_eq!(
-            line("mini", 3, 6 + RULE_CELLS + 10 + 3, true).count,
+            line("mini", 3, None, 6 + RULE_CELLS + DELAY_CELLS + 10 + 3, true).count,
             "3 sessions"
         );
-        assert_eq!(line("mini", 3, 6 + RULE_CELLS + 10 + 2, true).count, "3");
-        assert!(has_words("mini", 3, 6 + RULE_CELLS + 10 + 3));
-        assert!(!has_words("mini", 3, 6 + RULE_CELLS + 10 + 2));
+        assert_eq!(
+            line("mini", 3, None, 6 + RULE_CELLS + DELAY_CELLS + 10 + 2, true).count,
+            "3"
+        );
+        assert!(has_words("mini", 3, 6 + RULE_CELLS + DELAY_CELLS + 10 + 3));
+        assert!(!has_words("mini", 3, 6 + RULE_CELLS + DELAY_CELLS + 10 + 2));
         // Where another machine's line has no room for the words, this
         // one says the number too: they say it alike.
-        let alike = line("mini", 3, 24, false);
+        let alike = line("mini", 3, None, 24, false);
         assert_eq!((alike.chip.as_str(), alike.count.as_str()), (" mini ", "3"));
         assert_eq!(alike.count_at, 24 - HEADING_BUTTON_CELLS - 1);
         // A name too long for the line is cut short, and the number
         // stays; in no room at all, the name is what is left.
-        let long = line("build-server-two", 2, 14, true);
+        let long = line("build-server-two", 2, None, 14, true);
         assert_eq!(
             (long.chip.as_str(), long.count.as_str()),
             (" build-… ", "2")
         );
         assert_eq!(long.chip_cells() + 1 + long.count.len(), 11);
-        let small = line("mini", 2, 8, true);
+        let small = line("mini", 2, None, 8, true);
         assert_eq!((small.chip.as_str(), small.count.as_str()), (" mi… ", ""));
         // With no room for any of the name beside the button, the
         // button goes and the name has the line: it is the last thing
         // there.
-        let alone = line("build-server-two", 2, 6, true);
+        let alone = line("build-server-two", 2, None, 6, true);
         assert_eq!((alone.chip.as_str(), alone.button), (" bui… ", false));
         assert_eq!(alone.count, "");
         assert!(small.button && wide.button && long.button);
@@ -879,7 +953,7 @@ mod tests {
         for cols in 0..40 {
             for name in ["m", "mini", "studio", "build-server-two", "机器"] {
                 for (sessions, words) in [(1, true), (9, false), (10, true), (123, true)] {
-                    let line = line(name, sessions, cols, words);
+                    let line = line(name, sessions, None, cols, words);
                     let what = format!("{name} {sessions} in {cols}");
                     // (Without its button, the line is all the name's.)
                     let room = if line.button {
@@ -896,14 +970,88 @@ mod tests {
                     for cell in cells(&line, false) {
                         assert!(usize::from(cell.x) < room, "{what}");
                     }
+                    // Nor is that different for how long a word takes: it is there
+                    // where there is room, and moves nothing else.
+                    for delay in [4, 28, 120, 999, 1200, 12_000, u32::MAX] {
+                        let with = super::line(name, sessions, Some(delay), cols, words);
+                        assert_eq!((&with.chip, &with.count), (&line.chip, &line.count));
+                        assert_eq!((with.count_at, with.button), (line.count_at, line.button));
+                        assert!(with.chip_cells() + 2 <= with.said_at() || with.delay.is_empty());
+                        assert!(with.delay.len() <= 6, "{what}: {}", with.delay);
+                        let mut taken: Vec<u16> = cells(&with, false).iter().map(|c| c.x).collect();
+                        taken.sort_unstable();
+                        assert!(taken.windows(2).all(|two| two[0] < two[1]), "{what}");
+                        assert!(taken.iter().all(|x| usize::from(*x) < room), "{what}");
+                    }
                 }
             }
         }
     }
 
     #[test]
+    fn how_long_a_word_takes_is_said_before_the_count_and_goes_before_the_name_is_cut() {
+        let said = |line: &Line| {
+            let mut text = vec![' '; 40];
+            for cell in cells(line, false) {
+                if let CellText::Char(c) = cell.text {
+                    text[usize::from(cell.x)] = c;
+                }
+            }
+            text.into_iter().collect::<String>().trim_end().to_owned()
+        };
+        // In a stack as wide as it is by itself, beside the number.
+        let usual = line("mini", 3, Some(28), 21, false);
+        assert_eq!(said(&usual), " mini    28 ms · 3");
+        assert_eq!((usual.said_at(), usual.slow), (9, false));
+        // With a longer name, closer to it.
+        assert_eq!(
+            said(&line("studio", 3, Some(28), 21, false)),
+            " studio     28ms·3"
+        );
+        assert_eq!(
+            said(&line("studio", 3, Some(120), 21, false)),
+            " studio    120ms·3"
+        );
+        assert_eq!(
+            said(&line("studio", 3, Some(28), 22, false)),
+            " studio   28 ms · 3"
+        );
+        // Wider, beside the words, which leave room for it known or not.
+        assert!(has_words("mini", 3, 31) && !has_words("mini", 3, 30));
+        let wide = line("mini", 3, Some(120), 31, true);
+        assert_eq!(said(&wide), " mini    120 ms · 3 sessions");
+        assert_eq!(line("mini", 3, None, 31, true).count, "3 sessions");
+        // Narrower, it goes and the rest is as it was.
+        assert_eq!(
+            said(&line("mini", 3, Some(28), 17, false)),
+            " mini   28ms·3"
+        );
+        assert_eq!(said(&line("mini", 3, Some(28), 16, false)), " mini       3");
+        for (ms, words) in [
+            (1, "1 ms"),
+            (999, "999 ms"),
+            (1000, "1.0 s"),
+            (1249, "1.2 s"),
+            (9949, "9.9 s"),
+            (9950, "10 s"),
+            (12_345, "12 s"),
+        ] {
+            assert_eq!(delay_words(ms), words);
+        }
+        // In amber from where it is felt.
+        let color = |ms: u32| {
+            let line = line("mini", 3, Some(ms), 22, false);
+            let at = line.said_at() as u16;
+            let cells = cells(&line, false);
+            cells.iter().find(|cell| cell.x == at).map(|cell| cell.fg)
+        };
+        assert_eq!(color(SLOW - 1), Some(TITLE_COLOR));
+        assert_eq!(color(SLOW), Some(CHIP_OFFLINE));
+    }
+
+    #[test]
     fn the_chip_is_blue_and_amber_while_a_connection_is_down() {
-        let line = line("mini", 2, 24, true);
+        let line = line("mini", 2, None, 33, true);
         let chip = |down: bool| -> Vec<Option<[u8; 3]>> {
             cells(&line, down).iter().map(|cell| cell.bg).collect()
         };
@@ -1186,7 +1334,7 @@ mod tests {
             let down = is_down(sessions.iter().map(|&(state, problem, ended, restarting)| {
                 Unlinked::on(Some((state, problem)), ended, restarting)
             }));
-            let line = line("mini", sessions.len(), 30, true);
+            let line = line("mini", sessions.len(), None, 39, true);
             let chip: Vec<_> = cells(&line, down)
                 .into_iter()
                 .filter_map(|cell| cell.bg)
@@ -1444,14 +1592,14 @@ mod tests {
     #[test]
     fn a_name_in_wide_letters_keeps_to_the_narrowest_lines() {
         let said = |name: &str, cols: usize| {
-            let line = line(name, 2, cols, true);
+            let line = line(name, 2, None, cols, true);
             (line.chip, line.count, line.button)
         };
         let s = |chip: &str, count: &str, button: bool| (chip.to_owned(), count.to_owned(), button);
         // Six cells of name and the chip's two: whole from thirteen
-        // cells, with the number; the words want twenty-four.
-        assert_eq!(said("工作站", 24), s(" 工作站 ", "2 sessions", true));
-        assert_eq!(said("工作站", 23), s(" 工作站 ", "2", true));
+        // cells, with the number; the words want thirty-three.
+        assert_eq!(said("工作站", 33), s(" 工作站 ", "2 sessions", true));
+        assert_eq!(said("工作站", 32), s(" 工作站 ", "2", true));
         assert_eq!(said("工作站", 13), s(" 工作站 ", "2", true));
         // Then the name is cut, at a whole letter, never through one.
         assert_eq!(said("工作站", 12), s(" 工作… ", "2", true));
@@ -1473,7 +1621,7 @@ mod tests {
         // the cells there are.
         for cols in 4..30 {
             for name in ["工作站", "mac工作站", "机", "ｗｉｄｅ", "a机b"] {
-                let line = line(name, 12, cols, true);
+                let line = line(name, 12, None, cols, true);
                 let room = if line.button { cols - 3 } else { cols };
                 assert!(!line.chip.is_empty(), "{name} in {cols}");
                 assert!(line.chip_cells() <= room, "{name} in {cols}");

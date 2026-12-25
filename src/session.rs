@@ -1097,6 +1097,15 @@ impl Session {
         }
     }
 
+    /// How long a word takes to the session's machine and back, in milliseconds,
+    /// if it is on another and that is known.
+    pub fn delay(&self) -> Option<u32> {
+        match &self.backend {
+            Backend::Remote(link) => link.delay(),
+            Backend::Local(_) => None,
+        }
+    }
+
     /// Set once the child process has gone.
     pub fn exit(&self) -> Option<Exit> {
         self.exit

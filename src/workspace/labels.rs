@@ -867,9 +867,10 @@ impl Workspace {
             if self.headings[index].machine().is_none() {
                 continue;
             }
-            let now = self.any_down(&self.headings[index].sessions);
-            if let HeadingText::Machine { down, .. } = &mut self.headings[index].text {
-                *down = now;
+            let sessions = &self.headings[index].sessions;
+            let now = (self.any_down(sessions), self.delay_of(sessions));
+            if let HeadingText::Machine { down, delay, .. } = &mut self.headings[index].text {
+                (*down, *delay) = now;
             }
         }
 
@@ -892,11 +893,13 @@ impl Workspace {
                 HeadingText::Machine {
                     name,
                     sessions,
+                    delay,
                     words,
                     ..
                 } => Some(sections::line(
                     name,
                     *sessions,
+                    *delay,
                     usize::from(grid.cols),
                     *words,
                 )),

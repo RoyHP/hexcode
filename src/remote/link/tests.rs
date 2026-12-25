@@ -281,6 +281,7 @@ fn made_up(number: u64) -> (Entry, Instant) {
     let live = Arc::new(Live {
         heard: Mutex::new(now),
         pace: Mutex::default(),
+        delay: super::delay::Way::default(),
     });
     let kept = Kept {
         number,

@@ -229,6 +229,7 @@ impl Workspace {
                         name: machine.name.clone(),
                         sessions: row.sessions.len(),
                         down: self.any_down(&row.sessions),
+                        delay: self.delay_of(&row.sessions),
                         words: roomy,
                     },
                 };

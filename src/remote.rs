@@ -11,6 +11,7 @@
 //! each has one of its own.
 
 pub mod changes;
+pub mod delay;
 pub mod fetch;
 pub mod link;
 pub mod pace;
@@ -25,7 +26,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
     },
     thread,
@@ -162,6 +163,9 @@ struct Shared {
     /// only that it is over, or could not see the program go, or had
     /// itself gone when it was next looked for.
     sees_out: AtomicBool,
+    /// How long a word takes there and back, in milliseconds (see `delay`);
+    /// naught while that is not known.
+    delay: AtomicU32,
     /// Where a request to end the session stands.
     stop: Mutex<Ask>,
     /// Whether the worker has finished, and whether the link's end was
@@ -189,6 +193,7 @@ impl Shared {
             welcomed: AtomicBool::new(false),
             behind: AtomicBool::new(false),
             sees_out: AtomicBool::new(false),
+            delay: AtomicU32::new(0),
             stop: Mutex::new(Ask::No),
             ending: Mutex::new((false, false)),
         }
@@ -2075,6 +2080,13 @@ impl RemoteLink {
         }
     }
 
+    /// How long a word takes there and back, in milliseconds, as far as that is
+    /// known: for every session on one connection to a machine it is the same.
+    pub fn delay(&self) -> Option<u32> {
+        let ms = self.shared.delay.load(Ordering::SeqCst);
+        (ms > 0).then_some(ms)
+    }
+
     /// Why the connection is down, if it is and a reason is known.
     pub fn problem(&self) -> Option<String> {
         self.shared.problem.lock().ok().and_then(|p| p.clone())
@@ -2215,6 +2227,13 @@ enum Outcome {
 impl Worker {
     fn set_state(&self, state: LinkState) {
         if self.shared.state.swap(state as u8, Ordering::SeqCst) != state as u8 {
+            (self.waker)();
+        }
+    }
+
+    fn set_delay(&self, ms: Option<u32>) {
+        let ms = ms.unwrap_or_default();
+        if self.shared.delay.swap(ms, Ordering::SeqCst) != ms {
             (self.waker)();
         }
     }
@@ -2565,6 +2584,15 @@ impl Worker {
             let _ = outgoing.send(Frame::Go(go));
             paced
         });
+        // How long the way is: as all others on the link have it, or this
+        // connection's own.
+        let delay = lease.as_ref().map(link::Lease::delay).unwrap_or_default();
+        let ping = |word: u64| {
+            Frame::Go(protocol::Go {
+                ping: Some(word),
+                ..Default::default()
+            })
+        };
         // (Said anew on each connection: nothing says that it was heard on the last.)
         if let Some(wanted) = self.last {
             let _ = outgoing.send(Frame::Last(wanted));
@@ -2588,6 +2616,12 @@ impl Worker {
             if lease.as_ref().is_some_and(link::Lease::silent) {
                 silent = true;
                 break;
+            }
+            if welcomed.is_some() {
+                if let Some(word) = delay.ask() {
+                    let _ = outgoing.send(ping(word));
+                }
+                self.set_delay(delay.shown());
             }
             // Nor is a request to end the session that nothing comes of:
             // it is asked again over another connection.
@@ -2765,6 +2799,9 @@ impl Worker {
                         if let (Some(paced), Some(word)) = (&paced, go.pong) {
                             paced.answered(word);
                         }
+                        if let Some(word) = go.pong.and_then(|word| delay.answered(word)) {
+                            let _ = outgoing.send(ping(word));
+                        }
                     }
                     Frame::Hook(notice) => {
                         if notice.seq > self.hook_seq {
@@ -2826,6 +2863,8 @@ impl Worker {
             }
         }
 
+        // (The next connection may go another way.)
+        self.set_delay(None);
         // Whatever picture was on its way over this connection is not
         // coming: whoever asked is told now.
         self.fetches.lose(&crate::pictures::Refusal::Lost);

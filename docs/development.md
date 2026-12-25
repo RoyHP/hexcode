@@ -2463,6 +2463,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/remote/link.rs` | The one ssh connection to a machine that its sessions and errands share: making it, who goes over it, what becomes of it when it hangs or goes, and that nothing of it outlives the app |
 | `src/remote/retry.rs` | When a session without a connection tries again, and how much sooner word that the machine can be reached may make that |
 | `src/remote/pace.rs` | How much of the sessions' output may be on its way over a link, so that a busy one does not hold up a key typed in another |
+| `src/remote/delay.rs` | How long a word takes to another machine and back, timed once for all its sessions, for its line in the stack |
 | `src/remote/window.rs` | How much of a film may be on its way over a link, by what that is seen to carry |
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |

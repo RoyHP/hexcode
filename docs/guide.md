@@ -23,15 +23,19 @@ to move its whole project.
 Projects on this Mac come first. After them each other Mac that has
 sessions open has a section of its own, in the order the machines are
 listed in the machines view (Cmd+M). A section starts with a line for the
-machine: its name on a chip, a thin rule, how many sessions it has
-(`3 sessions`, or just `3` on every such line where the stack is too
-narrow for the words on one of them) and a **+** that opens the
-new-session panel with that machine already chosen. The chip is blue, and
+machine: its name on a chip, a thin rule, the delay to it (`28 ms`), how many
+sessions it has (`3 sessions`, or just `3` on every such line where the stack is
+too narrow for the words on one of them) and a **+** that opens the
+new-session panel with that machine already chosen. The delay is how long a
+key you type there takes to reach that Mac and be answered, before Claude Code has
+done anything with it. It is measured every five seconds while the window can
+be seen, once for each machine however many sessions it has, and is amber from 50 ms
+on, where typing begins to feel slow. While the connection is down there is none. The chip is blue, and
 amber while a connection to the machine is down: while one of its previews
 carries the sign for no connection, that is, and not while a new session
 there is only being connected to. Where the stack is narrower still, or
-the text very large, the name is cut short with an ellipsis, then the
-count goes, and last the **+**: something of the name is always there.
+the text very large, the delay goes first, then the name is cut short with an
+ellipsis, then the count goes, and last the **+**: something of the name is always there.
 Under the line are that machine's projects, each with its heading as on
 this Mac. A machine that has been given another name in the settings is
 the same machine, and its open sessions are called by the new name: what

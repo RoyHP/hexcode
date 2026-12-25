@@ -222,9 +222,10 @@ impl Workspace {
                     (_, HeadingText::Machine { name, down, .. }) => {
                         let line = heading.line.as_ref();
                         format!(
-                            "machine {index}: {name} link={} says={:?}+{:?} sessions={}",
+                            "machine {index}: {name} link={} says={:?}+{:?}+{:?} sessions={}",
                             if *down { "down" } else { "up" },
                             line.map_or("", |line| line.chip.as_str()),
+                            line.map_or("", |line| line.delay.as_str()),
                             line.map_or("", |line| line.count.as_str()),
                             ids(&mut heading.sessions.iter().copied()),
                         )
