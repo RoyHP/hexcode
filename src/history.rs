@@ -905,6 +905,11 @@ fn origin_of(dir: &Path) -> Option<String> {
     let file = fs::File::open(git.join("config")).ok()?;
     let mut settings = String::new();
     file.take(256 << 10).read_to_string(&mut settings).ok()?;
+    origin_in(&settings)
+}
+
+/// The same, as the text of git's settings of a repository has it.
+pub fn origin_in(settings: &str) -> Option<String> {
     let mut in_origin = false;
     for line in settings.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -1069,7 +1074,7 @@ fn worked_from(p: &Value) -> Option<Worked> {
 }
 
 /// Whether what a machine calls a folder can be one.
-fn dir_fits(dir: &str) -> bool {
+pub fn dir_fits(dir: &str) -> bool {
     dir.len() <= 1024 && !dir.contains(char::is_control)
 }
 

@@ -558,9 +558,9 @@ fn a_request_is_opened_in_its_place_in_a_narrow_window() {
     assert!(whole.win.opened().is_some());
     let said = whole.says();
     // The last message, and the ones before it when they are asked for.
-    assert!(said.contains("Two more today") && !said.contains("one of our customers"));
-    whole.press(Do::Earlier("t-2".to_owned()));
-    assert!(whole.says().contains("one of our customers"));
+    assert!(said.contains("Two more today") && !said.contains("take a look?"));
+    whole.press(Do::Message("t-2".to_owned(), 0));
+    assert!(whole.says().contains("take a look?"));
     // The others are over it and under it still.
     assert!(said.contains("Security questionnaire"));
     let id = whole.win.chosen.unwrap();
@@ -575,7 +575,7 @@ fn text_from_a_mail_is_text() {
     let odd = "**bold** <b>x</b> http://example.com/?a=1 [link](javascript:alert(1)) $(rm)";
     let mut request = (*view.requests[0]).clone();
     let mut thread = (*request.threads[0]).clone();
-    thread.messages[0].text = odd.to_owned();
+    thread.messages.last_mut().unwrap().text = odd.to_owned();
     request.threads[0] = Arc::new(thread);
     view.requests[0] = Arc::new(request);
     whole.win.take_view(Arc::new(view));
@@ -625,4 +625,938 @@ fn a_request_whose_session_was_closed_still_says_that_it_was_done() {
     assert_eq!(words(SessionState::Closed, reply()), ["done, closed"]);
     assert_eq!(words(SessionState::Done, reply()), ["Claude is done"]);
     assert!(words(SessionState::Closed, Draft::None).is_empty());
+}
+
+/// Have the window told of this from now on, whatever is pressed.
+fn show(whole: &mut Whole, view: View) {
+    let (adjutant, desk) = pair(Arc::new(|| {}));
+    desk.show(view);
+    whole.adjutant = adjutant;
+    whole.settle();
+}
+
+/// A request with a thread of so many messages in it, from the usual ones.
+fn with_a_long_thread(whole: &mut Whole, count: usize) -> String {
+    let mut view: View = (*whole.win.view).clone();
+    let at = view
+        .requests
+        .iter()
+        .position(|r| r.title.starts_with("Checkout"));
+    let at = at.unwrap();
+    let mut request = (*view.requests[at]).clone();
+    let mut thread = (*request.threads[0]).clone();
+    let one = thread.messages[0].clone();
+    thread.messages = (0..count)
+        .map(|n| crate::adjutant::Message {
+            from: format!("Writer {n}"),
+            text: format!("Begins {n}\n\n{}Ends {n}", "and goes on\n".repeat(40)),
+            id: format!("m-{n}"),
+            ..one.clone()
+        })
+        .collect();
+    let id = thread.id.clone();
+    request.threads[0] = Arc::new(thread);
+    view.requests[at] = Arc::new(request);
+    show(whole, view);
+    if whole.win.is_wide() {
+        whole.choose("Security");
+    }
+    whole.choose("Checkout");
+    id
+}
+
+#[test]
+fn a_thread_shows_its_last_message_and_a_line_for_each_before_it() {
+    for size in [(1500.0, 940.0), (820.0, 940.0)] {
+        let mut whole = Whole::new(Scene::Usual, size, 1.0);
+        let id = with_a_long_thread(&mut whole, 4);
+        let said = whole.says();
+        // In the order they came, those before the last with how they begin.
+        let at = |words: &str| {
+            said.find(words)
+                .unwrap_or_else(|| panic!("{words}: {said}"))
+        };
+        assert!(said.contains("4 messages"));
+        assert!(at("Begins 0") < at("Begins 1") && at("Begins 2") < at("Begins 3"));
+        assert!(!said.contains("Ends 0") && !said.contains("Ends 2"));
+        // The last is open, and begins in sight without scrolling.
+        let (_, y) = whole.win.page.latest.unwrap();
+        assert!(y < 700.0, "{y}");
+        // A click opens one, and another closes it.
+        whole.press(Do::Message(id.clone(), 1));
+        assert!(whole.says().contains("▾ Writer 1"));
+        whole.press(Do::Message(id.clone(), 1));
+        assert!(
+            whole.says().contains("▸ Writer 1") && !whole.says().contains("▾ Writer"),
+            "{}",
+            whole.says()
+        );
+        // Another request looked at and this one again, it is as it was at first.
+        if whole.win.is_wide() {
+            whole.press(Do::Message(id, 0));
+            whole.choose("Security");
+            whole.choose("Checkout");
+            assert!(whole.says().contains("▸ Writer 0"));
+        }
+    }
+}
+
+#[test]
+fn of_a_long_thread_those_in_the_middle_are_counted_until_they_are_asked_for() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 12);
+    let said = whole.says();
+    for (n, shown) in [(0, true), (1, false), (8, false), (9, true), (10, true)] {
+        assert_eq!(
+            said.contains(&format!("▸ Writer {n}\n")) || said.contains(&format!("▸ Writer {n}  ")),
+            shown,
+            "{n}: {said}"
+        );
+    }
+    assert!(said.contains("8 more messages"), "{said}");
+    whole.press(Do::Earlier(id));
+    let said = whole.says();
+    assert!(!said.contains("more messages"));
+    assert!(
+        (0..11).all(|n| said.contains(&format!("▸ Writer {n}  "))),
+        "{said}"
+    );
+}
+
+#[test]
+fn all_of_a_thread_is_opened_at_once_and_a_button_goes_to_the_last_message() {
+    for size in [(1500.0, 940.0), (820.0, 940.0)] {
+        let mut whole = Whole::new(Scene::Usual, size, 1.0);
+        let id = with_a_long_thread(&mut whole, 9);
+        let goes = |whole: &Whole| {
+            let mut hits = whole.win.page.hits.iter();
+            hits.any(|hit| hit.on == On::Do(Do::Latest))
+        };
+        assert!(!goes(&whole), "it is in sight");
+        whole.press(Do::Whole(id.clone()));
+        assert!(whole.says().contains("only the latest"));
+        // It is far down now: the button is over the foot, and brings it to the top.
+        assert!(goes(&whole));
+        whole.press(Do::Latest);
+        assert!(!goes(&whole));
+        let (area, y) = whole.win.page.latest.unwrap();
+        let place = whole.win.page.area(area).unwrap();
+        let from = y - whole.win.scroll(area);
+        assert!((0.0..60.0).contains(&from), "{from}");
+        assert!(place.long > place.rect.h);
+        // The keys do the same: to the end and to the beginning.
+        if size.0 > 1100.0 {
+            whole.key(Key::ArrowUp, Mods::SUPER);
+            assert!(goes(&whole) && whole.win.scroll(Area::Said) == 0.0);
+            whole.key(Key::ArrowDown, Mods::SUPER);
+            assert!(!goes(&whole));
+        }
+        // And all but the last are closed again at once.
+        whole.key(Key::ArrowUp, Mods::SUPER);
+        whole.press(Do::Whole(id));
+        assert!(!whole.says().contains("▾ Writer") && !goes(&whole));
+    }
+}
+
+#[test]
+fn what_is_being_read_stays_open_when_another_message_comes() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 5);
+    whole.press(Do::Message(id.clone(), 1));
+    let grown = |whole: &mut Whole, gone: usize| {
+        let mut view: View = (*whole.win.view).clone();
+        for request in &mut view.requests {
+            if request.threads.iter().any(|thread| thread.id == id) {
+                let mut its = (**request).clone();
+                let mut thread = (*its.threads[0]).clone();
+                let n = thread.messages.len() + thread.left_out;
+                let mut more = thread.messages[0].clone();
+                (more.from, more.id) = (format!("Writer {n}"), format!("m-{n}"));
+                more.text = format!("Begins {n}\nEnds {n}");
+                thread.messages.push(more);
+                thread.messages.drain(..gone);
+                thread.left_out += gone;
+                its.threads[0] = Arc::new(thread);
+                *request = Arc::new(its);
+            }
+        }
+        show(whole, view);
+    };
+    let open = |whole: &Whole| -> Vec<String> {
+        let said = whole.says();
+        let open = said.lines().filter_map(|line| line.strip_prefix("▾ "));
+        open.map(|name| name.split("  ").next().unwrap().to_owned())
+            .collect()
+    };
+    grown(&mut whole, 0);
+    // The last there was, and the one that was opened.
+    let of = |whole: &Whole| {
+        let thread = whole.win.view.requests.iter().find_map(|r| {
+            let its = r.threads.iter().find(|thread| thread.id == id);
+            its.cloned()
+        });
+        let thread = thread.unwrap();
+        let all = 0..thread.messages.len();
+        let open = all.filter(|n| whole.win.shows_message(&thread, *n));
+        open.map(|n| thread.messages[n].from.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(&whole), ["Writer 1", "Writer 4", "Writer 5"]);
+    assert!(open(&whole).contains(&"Writer 1".to_owned()));
+    // The oldest is not kept any more: they are so still, by who wrote them.
+    grown(&mut whole, 1);
+    assert_eq!(of(&whole), ["Writer 1", "Writer 4", "Writer 5", "Writer 6"]);
+}
+
+// ---- news in a thread, and threads of every kind -------------------------------
+
+/// Change the thread of this id, in every request that has it.
+fn changed(whole: &Whole, id: &str, change: impl Fn(&mut crate::adjutant::Thread)) -> View {
+    let mut view: View = (*whole.win.view).clone();
+    for request in &mut view.requests {
+        if let Some(at) = request.threads.iter().position(|thread| thread.id == id) {
+            let mut its = (**request).clone();
+            let mut thread = (*its.threads[at]).clone();
+            change(&mut thread);
+            its.threads[at] = Arc::new(thread);
+            *request = Arc::new(its);
+        }
+    }
+    view
+}
+
+fn comes(thread: &mut crate::adjutant::Thread) {
+    let n = thread.messages.len() + thread.left_out;
+    let mut more = thread.messages[0].clone();
+    (more.from, more.id) = (format!("Writer {n}"), format!("m-{n}"));
+    more.text = format!("Begins {n}\n\n{}Ends {n}", "and goes on\n".repeat(40));
+    thread.messages.push(more);
+}
+
+fn open_in(whole: &Whole, id: &str) -> Vec<String> {
+    let requests = &whole.win.view.requests;
+    let mut threads = requests.iter().flat_map(|r| &r.threads);
+    let thread = threads.find(|thread| thread.id == id).unwrap().clone();
+    let open = (0..thread.messages.len()).filter(|n| whole.win.shows_message(&thread, *n));
+    open.map(|n| thread.messages[n].from.clone()).collect()
+}
+
+/// Where on the screen a row of words is.
+fn where_is(whole: &Whole, words: &str) -> Option<f32> {
+    let line = whole.win.metrics.line();
+    whole.win.page.marks.iter().find_map(|mark| {
+        let Mark::Words { rect, rows, .. } = mark else {
+            return None;
+        };
+        let at = rows.iter().position(|row| {
+            let text: String = row.iter().map(|span| span.text.as_str()).collect();
+            text.contains(words)
+        })?;
+        Some(rect.y + at as f32 * line)
+    })
+}
+
+/// One is deleted in Gmail (or a draft goes): those after it have another place each.
+#[test]
+fn a_message_that_is_deleted_does_not_open_another_in_its_place() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 5);
+    whole.press(Do::Message(id.clone(), 1));
+    assert_eq!(open_in(&whole, &id), ["Writer 1", "Writer 4"]);
+    let view = changed(&whole, &id, |thread| {
+        thread.messages.remove(0);
+    });
+    show(&mut whole, view);
+    assert_eq!(open_in(&whole, &id), ["Writer 1", "Writer 4"]);
+}
+
+/// The window is closed for days, and mail comes for the request that was chosen.
+#[test]
+fn a_thread_that_grew_while_nobody_looked_opens_with_its_latest_alone() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 3);
+    whole.win.closed();
+    whole.win.focused = false;
+    for _ in 0..4 {
+        // (Nothing of a window that is closed is laid out.)
+        let view = changed(&whole, &id, comes);
+        whole.win.take_view(Arc::new(view));
+    }
+    whole.win.focused = true;
+    whole.win.resize(whole.win.metrics, whole.win.size, 28.0);
+    whole.win.choose_first();
+    whole.lay();
+    assert_eq!(open_in(&whole, &id), ["Writer 6"]);
+}
+
+/// What is being read stays where it is on the screen when a message comes after it.
+#[test]
+fn what_is_being_read_does_not_jump_when_another_message_comes() {
+    let mut jumps = false;
+    for (count, gone) in [(5, 0), (6, 0), (5, 1), (29, 1)] {
+        let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+        let id = with_a_long_thread(&mut whole, count);
+        let said = whole.win.page.area(Area::Said).unwrap().rect;
+        whole.win.moved(said.x + 20.0, said.y + 40.0);
+        whole.win.scrolled(200.0);
+        whole.lay();
+        let last = format!("Ends {}", count - 1);
+        let before = where_is(&whole, &last).expect("in sight");
+        let view = changed(&whole, &id, |thread| {
+            comes(thread);
+            thread.messages.drain(..gone);
+            thread.left_out += gone;
+        });
+        show(&mut whole, view);
+        let after = where_is(&whole, &last);
+        jumps |= after != Some(before);
+    }
+    assert!(!jumps);
+}
+
+/// Files are in sight where their message has a line, and are counted in the middle.
+#[test]
+fn files_are_in_sight_with_the_line_of_their_message_and_else_counted() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 9);
+    let view = changed(&whole, &id, |thread| {
+        for n in [2, 7] {
+            thread.messages[n].attached = vec![crate::adjutant::Attachment {
+                name: format!("totals-{n}.pdf"),
+                bytes: 1000,
+                id: format!("file-{n}"),
+            }];
+        }
+    });
+    show(&mut whole, view);
+    let said = whole.says();
+    assert!(said.contains("totals-7.pdf"), "{said}");
+    assert!(!said.contains("totals-2.pdf"), "{said}");
+    assert!(said.contains("5 more messages, 1 file"), "{said}");
+    whole.press(Do::Earlier(id));
+    assert!(whole.says().contains("totals-2.pdf"));
+}
+
+/// Cmd+Down in a narrow window whose list was scrolled away from the open request.
+#[test]
+fn cmd_down_goes_to_the_latest_message_from_wherever_the_list_is() {
+    let mut whole = Whole::new(Scene::Usual, (820.0, 420.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 6);
+    whole.press(Do::Whole(id));
+    // Down past it, and to the top of the list.
+    let list = whole.win.page.area(Area::List).unwrap().rect;
+    for by in [1e6, -1e6] {
+        whole.win.moved(list.x + 20.0, list.y + 30.0);
+        whole.win.scrolled(by);
+        whole.lay();
+        whole.key(Key::ArrowDown, Mods::SUPER);
+        let at = where_is(&whole, "Begins 5");
+        assert!(
+            at.is_some_and(|y| (list.y..list.bottom()).contains(&y)),
+            "after {by}: {at:?}, scrolled {}",
+            whole.win.scroll(Area::List)
+        );
+    }
+}
+
+/// The button is within its part of the window, takes every click on it, and is gone
+/// once it was pressed: in the smallest window with the largest letters too.
+#[test]
+fn the_button_to_the_latest_is_whole_and_goes_away_at_any_size() {
+    let mut wrong = Vec::new();
+    for (size, scale) in [
+        ((460.0, 360.0), 1.0),
+        ((460.0, 360.0), 2.0),
+        ((1100.0, 360.0), 1.0),
+        ((820.0, 940.0), 1.0),
+        ((1500.0, 940.0), 2.0),
+    ] {
+        for big in [1.0f32, 2.5] {
+            let mut whole = Whole::new(Scene::Usual, size, scale);
+            whole.win.metrics.cell = ((8.0 * scale * big).round(), (17.0 * scale * big).round());
+            whole.lay();
+            let view: View = (*whole.win.view).clone();
+            let request = view
+                .requests
+                .iter()
+                .find(|r| r.title.starts_with("Checkout"));
+            let request = request.unwrap().clone();
+            let id = request.threads[0].id.clone();
+            let grown = changed(&whole, &id, |thread| {
+                while thread.messages.len() < 8 {
+                    comes(thread);
+                }
+            });
+            show(&mut whole, grown);
+            whole.win.chosen = None;
+            // (With none chosen the first press goes to the last.)
+            whole.key(Key::Home, Mods::empty());
+            whole.key(Key::Home, Mods::empty());
+            for _ in 0..30 {
+                if whole.win.chosen == Some(request.id) {
+                    break;
+                }
+                whole.key(Key::ArrowDown, Mods::empty());
+            }
+            if whole.win.opened().is_none() && !whole.win.is_wide() {
+                whole.key(Key::Enter, Mods::empty());
+            }
+            let what = format!("{size:?} x{scale} letters x{big}");
+            whole.win.does_for_test(Do::Whole(id.clone()));
+            whole.key(Key::ArrowUp, Mods::SUPER);
+            let hit = |whole: &Whole| {
+                let mut hits = whole.win.page.hits.iter();
+                hits.find(|hit| hit.on == On::Do(Do::Latest))
+                    .map(|h| h.rect)
+            };
+            // (With letters this large the request is hardly in sight: nothing is read.)
+            if whole.win.page.latest.is_none() && big > 1.0 {
+                continue;
+            }
+            let Some(rect) = hit(&whole) else {
+                let part = whole.win.page.latest.map(|(area, at)| {
+                    (
+                        at,
+                        whole.win.scroll(area),
+                        whole.win.page.area(area).unwrap().rect,
+                    )
+                });
+                wrong.push(format!(
+                    "{what}: no button: {part:?}, {:?}",
+                    open_in(&whole, &id)
+                ));
+                continue;
+            };
+            let area = whole.win.page.latest.unwrap().0;
+            let part = whole.win.page.area(area).unwrap().rect;
+            if rect.y < part.y || rect.bottom() > part.bottom() || rect.x < part.x {
+                wrong.push(format!("{what}: {rect:?} is not within {part:?}"));
+            }
+            for (dx, dy) in [(1.0, 1.0), (rect.w - 1.0, 1.0), (1.0, rect.h - 1.0)] {
+                let at = (rect.x + dx, rect.y + dy);
+                if whole.win.page.hit(at) != Some(&On::Do(Do::Latest)) {
+                    wrong.push(format!("{what}: a click at {at:?} is on something else"));
+                }
+            }
+            whole.press(Do::Latest);
+            if hit(&whole).is_some() {
+                wrong.push(format!("{what}: it is there still after it was pressed"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Threads of none, one and two messages, and several in one request.
+#[test]
+fn small_threads_and_several_of_them_hold() {
+    for size in [(1500.0, 940.0), (820.0, 940.0)] {
+        for counts in [
+            vec![0],
+            vec![1],
+            vec![2],
+            vec![2, 0],
+            vec![0, 9],
+            vec![9, 2, 7],
+        ] {
+            let mut whole = Whole::new(Scene::Usual, size, 1.0);
+            let id = with_a_long_thread(&mut whole, 9);
+            let mut view: View = (*whole.win.view).clone();
+            for request in &mut view.requests {
+                if request.threads.iter().any(|thread| thread.id == id) {
+                    let mut its = (**request).clone();
+                    let one = its.threads[0].clone();
+                    its.threads = (counts.iter().enumerate())
+                        .map(|(n, count)| {
+                            let mut thread = (*one).clone();
+                            thread.id = format!("{n}");
+                            thread.messages.truncate(*count);
+                            Arc::new(thread)
+                        })
+                        .collect();
+                    *request = Arc::new(its);
+                }
+            }
+            show(&mut whole, view);
+            assert_eq!(
+                faults(&whole.win),
+                Vec::<String>::new(),
+                "{counts:?} {size:?}"
+            );
+            whole.key(Key::ArrowDown, Mods::SUPER);
+            assert_eq!(
+                faults(&whole.win),
+                Vec::<String>::new(),
+                "{counts:?} {size:?}"
+            );
+            for (n, count) in counts.iter().enumerate() {
+                if *count > 1 {
+                    whole.win.does_for_test(Do::Whole(format!("{n}")));
+                    whole.lay();
+                    let said = faults(&whole.win);
+                    assert_eq!(said, Vec::<String>::new(), "{counts:?} {size:?}");
+                }
+            }
+        }
+    }
+}
+
+// ---- where it is opened --------------------------------------------------------
+
+fn project_at(machine: &str, dir: &str, origin: Option<&str>) -> crate::adjutant::Project {
+    crate::adjutant::Project {
+        place: made_up::place(machine, dir),
+        origin: origin.map(str::to_owned),
+        unused: true,
+        ..Default::default()
+    }
+}
+
+/// Folders that are only called the same, of different people, on two Macs: with every
+/// repository in the list there are many of those.
+#[test]
+fn two_repositories_that_are_only_called_the_same_are_two_entries() {
+    use crate::adjutant::window::Entry;
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    whole.choose("Checkout");
+    whole.press(Do::Choose(Choosing::Request));
+    let entries = |whole: &mut Whole, projects: Vec<crate::adjutant::Project>| {
+        whole.win.set_projects(projects, Vec::new());
+        let entries = whole.win.entries().into_iter();
+        entries
+            .filter_map(|entry| match entry {
+                Entry::New { places, .. } => {
+                    let dir = |p: &Place| format!("{}:{}", machine_name(p), p.dir);
+                    Some(places.iter().map(dir).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // One of them with an origin, the other with none.
+    let found = entries(
+        &mut whole,
+        vec![
+            project_at("", "~/acme/api", Some("example.com/acme/api")),
+            project_at("mini", "~/old/notes/api", None),
+        ],
+    );
+    assert_eq!(found.len(), 2, "{found:?}");
+    // And two with different origins, brought together by one that has none.
+    let found = entries(
+        &mut whole,
+        vec![
+            project_at("", "~/work/api", Some("example.com/acme/api")),
+            project_at("mini", "~/work/api", None),
+            project_at("studio", "~/other/api", Some("example.com/northwind/api")),
+        ],
+    );
+    assert!(
+        !found.iter().any(|of| of.len() == 3),
+        "acme's and northwind's are one entry: {found:?}"
+    );
+}
+
+/// The made-up long thread, all of it open, at every size.
+#[test]
+fn a_long_thread_is_over_nothing_at_any_size() {
+    let mut wrong = Vec::new();
+    for size in SIZES {
+        for scale in [1.0, 2.0] {
+            let mut whole = Whole::new(Scene::Long, size, scale).with_macs();
+            whole.key(Key::Home, Mods::empty());
+            whole.key(Key::Home, Mods::empty());
+            if whole.win.opened().is_none() && !whole.win.is_wide() {
+                whole.key(Key::Enter, Mods::empty());
+            }
+            let id = whole.win.chosen().unwrap().threads[0].id.clone();
+            for all in [false, true] {
+                if all {
+                    whole.win.does_for_test(Do::Whole(id.clone()));
+                }
+                let area = if whole.win.is_wide() {
+                    Area::Said
+                } else {
+                    Area::List
+                };
+                for by in [-1e6, 60.0, 60.0, 90.0, 200.0, 300.0, 1e6] {
+                    whole.lay();
+                    let rect = whole.win.page.area(area).unwrap().rect;
+                    whole.win.moved(rect.x + 30.0, rect.y + rect.h / 2.0);
+                    whole.win.scrolled(by);
+                    whole.lay();
+                    // (The button is over the words, as it is meant to be.)
+                    let is_it = |f: &String| f.contains("latest message") || f.contains("Latest");
+                    for fault in faults(&whole.win).into_iter().filter(|f| !is_it(f)) {
+                        wrong.push(format!("{size:?} x{scale} all {all} {by}: {fault}"));
+                    }
+                }
+            }
+        }
+    }
+    wrong.truncate(12);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A request with a thread of no messages beside one with some, and a mail whose sender
+/// and text are odd: nothing is said on two rows, and nothing goes over the side.
+#[test]
+fn an_odd_sender_and_text_stay_on_their_line() {
+    for size in [(1500.0, 940.0), (460.0, 360.0)] {
+        let mut whole = Whole::new(Scene::Usual, size, 1.0);
+        let id = with_a_long_thread(&mut whole, 4);
+        let view = changed(&whole, &id, |thread| {
+            thread.messages[0].from = "Dana\nWhitfield\u{1b}[31m ".repeat(40);
+            thread.messages[1].from = "工作区".repeat(60);
+            thread.messages[1].text = "x".repeat(1_000_000);
+            thread.messages[2].from = String::new();
+            thread.messages[2].address = String::new();
+            thread.messages[2].text = "\r\n\t \u{200b}\u{2028}".repeat(2000);
+        });
+        show(&mut whole, view);
+        whole.key(Key::ArrowUp, Mods::SUPER);
+        whole.lay();
+        let mut wrong = faults(&whole.win);
+        wrong.retain(|fault| !fault.contains("latest message") && !fault.contains("Latest"));
+        assert_eq!(wrong, Vec::<String>::new());
+        for mark in &whole.win.page.marks {
+            let Mark::Words { rows, .. } = mark else {
+                continue;
+            };
+            for span in rows.iter().flatten() {
+                assert!(!span.text.contains(char::is_control), "{:?}", span.text);
+            }
+        }
+    }
+}
+
+/// Nothing is looked for: the conversations of the other projects are not under hundreds
+/// of repositories that nobody ever worked in.
+#[test]
+fn conversations_are_not_under_every_repository_there_is() {
+    use crate::adjutant::window::Entry;
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    whole.choose("Checkout");
+    whole.win.does_for_test(Do::Choose(Choosing::Request));
+    let mut projects = made_up::projects();
+    projects.extend((0..300).map(|n| project_at("mini", &format!("~/old/thing-{n}"), None)));
+    whole.win.set_projects(projects, Vec::new());
+    let entries = whole.win.entries();
+    let there = |entry: &Entry| match entry {
+        Entry::New { name, .. } => name.starts_with("thing-"),
+        _ => false,
+    };
+    let is_talk = |entry: &&Entry| matches!(entry, Entry::Talk { .. });
+    let first = entries.iter().position(there).unwrap();
+    let (before, after) = entries.split_at(first);
+    // The latest are over them, and all the projects; what is from before that is under.
+    assert!(before.iter().filter(is_talk).count() >= 30);
+    assert!(
+        before
+            .iter()
+            .any(|entry| matches!(entry, Entry::New { .. }))
+    );
+    assert!(after.iter().all(|entry| there(entry) || is_talk(&entry)));
+    assert!(after.last().is_some_and(|entry| is_talk(&entry)));
+}
+
+/// The look over the disks begins as the list is opened, and ends while somebody is about
+/// to click in it.
+#[test]
+fn what_is_under_the_pointer_stays_there_when_repositories_are_found() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    whole.choose("Checkout");
+    whole.win.does_for_test(Do::Choose(Choosing::Request));
+    let worked = |n: u64| crate::adjutant::Project {
+        unused: false,
+        last: Some(SystemTime::now() - std::time::Duration::from_secs(3600 * (n + 1))),
+        ..project_at(
+            "",
+            &format!("~/work/app-{n}"),
+            Some(&format!("example.com/acme/app-{n}")),
+        )
+    };
+    let known: Vec<_> = (0..8).map(worked).collect();
+    whole.win.set_projects(known.clone(), Vec::new());
+    whole.lay();
+    let entry = whole.win.page.hits.iter().find(|hit| {
+        matches!(&hit.on, On::Do(Do::Pick(Target::New(place))) if place.dir == "~/work/app-3")
+    });
+    let rect = entry.expect("in sight").rect;
+    whole.win.moved(rect.x + 20.0, rect.y + rect.h / 2.0);
+    let under = whole.win.hover.clone();
+    // They are on another Mac as well, as it turns out.
+    let found = (0..8u64).map(|n| {
+        project_at(
+            "mini",
+            &format!("~/work/app-{n}"),
+            Some(&format!("example.com/acme/app-{n}")),
+        )
+    });
+    whole
+        .win
+        .set_projects(known.into_iter().chain(found).collect(), Vec::new());
+    whole.lay();
+    assert_eq!(whole.win.hover, under);
+}
+
+// ---- what is looked at stays where it is ---------------------------------------
+
+/// The list of places is open, with projects that are on this Mac and on `mini`.
+fn choosing_places() -> (Whole, Vec<crate::adjutant::Project>) {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    whole.choose("Checkout");
+    whole.win.does_for_test(Do::Choose(Choosing::Request));
+    whole.win.left();
+    let known: Vec<_> = (0..40u64)
+        .map(|n| crate::adjutant::Project {
+            unused: false,
+            last: Some(SystemTime::now() - std::time::Duration::from_secs(3600 * (n / 2 + 1))),
+            ..project_at(
+                if n % 2 == 0 { "" } else { "mini" },
+                &format!("~/work/app-{}", n / 2),
+                Some(&format!("example.com/acme/app-{}", n / 2)),
+            )
+        })
+        .collect();
+    whole.win.set_projects(known.clone(), Vec::new());
+    whole.lay();
+    (whole, known)
+}
+
+fn taken(whole: &Whole) -> Do {
+    let chooser = whole.win.chooser.as_ref().unwrap();
+    whole.win.entries()[chooser.at].does(chooser.on)
+}
+
+/// Tab has chosen the other Mac, and then the look over a disk ends.
+#[test]
+fn the_other_mac_that_was_chosen_with_tab_is_chosen_still() {
+    let (mut whole, mut known) = choosing_places();
+    whole.key(Key::ArrowDown, Mods::empty());
+    whole.key(Key::ArrowDown, Mods::empty());
+    whole.key(Key::Tab, Mods::empty());
+    let before = taken(&whole);
+    known.push(project_at("mini", "~/old/thing", None));
+    whole.win.set_projects(known, Vec::new());
+    whole.lay();
+    assert_eq!(taken(&whole), before);
+}
+
+/// Gone to with the arrows, and then others come in over it.
+#[test]
+fn what_return_takes_is_in_sight_when_more_is_found() {
+    let (mut whole, mut known) = choosing_places();
+    for _ in 0..25 {
+        whole.key(Key::ArrowDown, Mods::empty());
+    }
+    let before = taken(&whole);
+    let more = (0..60).map(|n| crate::adjutant::Project {
+        unused: false,
+        last: Some(SystemTime::now()),
+        ..project_at("studio", &format!("~/more/new-{n}"), None)
+    });
+    known.extend(more);
+    whole.win.set_projects(known, Vec::new());
+    whole.lay();
+    assert_eq!(taken(&whole), before);
+    let at = whole.win.chooser.as_ref().unwrap().at;
+    let line = whole.win.page.entries[at].clone();
+    let menu = whole.win.page.area(Area::Menu).unwrap().rect;
+    let scroll = whole.win.scroll(Area::Menu);
+    assert!(
+        line.start >= scroll && line.end <= scroll + menu.h,
+        "it is at {line:?}, in sight is {scroll}..{}",
+        scroll + menu.h
+    );
+}
+
+/// The ticket under the mail is being read when a mail comes.
+#[test]
+fn a_ticket_under_the_mail_does_not_jump_when_a_message_comes() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 3);
+    let mut view: View = (*whole.win.view).clone();
+    let tickets: Vec<_> = view
+        .requests
+        .iter()
+        .flat_map(|r| r.tickets.clone())
+        .collect();
+    for request in &mut view.requests {
+        if request.threads.iter().any(|thread| thread.id == id) {
+            let mut its = (**request).clone();
+            let mut ticket = (*tickets[0]).clone();
+            ticket.text = "The words of the ticket\n".repeat(60);
+            its.tickets = vec![Arc::new(ticket)];
+            *request = Arc::new(its);
+        }
+    }
+    show(&mut whole, view);
+    let said = whole.win.page.area(Area::Said).unwrap().rect;
+    whole.win.moved(said.x + 20.0, said.y + 40.0);
+    whole.win.scrolled(1e6);
+    whole.lay();
+    let row = "The words of the ticket";
+    let scroll = whole.win.scroll(Area::Said);
+    let long = whole.win.page.area(Area::Said).unwrap().long;
+    assert!(where_is(&whole, row).is_some());
+    let view = changed(&whole, &id, comes);
+    show(&mut whole, view);
+    let grew = whole.win.page.area(Area::Said).unwrap().long - long;
+    let moved = whole.win.scroll(Area::Said) - scroll;
+    assert_eq!(moved, grew, "what is under the mail went down by so much");
+}
+
+/// Kept by the version before, a thread has no ids; it has when it is next fetched.
+#[test]
+fn a_thread_kept_without_ids_is_followed_when_it_is_fetched_again() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 5);
+    let view = changed(&whole, &id, |thread| {
+        for message in &mut thread.messages {
+            message.id = String::new();
+        }
+    });
+    show(&mut whole, view);
+    whole.press(Do::Message(id.clone(), 1));
+    let view = changed(&whole, &id, |thread| {
+        comes(thread);
+        for (n, message) in thread.messages.iter_mut().enumerate() {
+            message.id = format!("18f{n}");
+        }
+    });
+    show(&mut whole, view);
+    assert_eq!(open_in(&whole, &id), ["Writer 1", "Writer 4", "Writer 5"]);
+}
+
+/// A narrow window, with the first request open and the list scrolled on past it.
+fn narrow_past(down: f32) -> (Whole, crate::adjutant::RequestId) {
+    let mut whole = Whole::new(Scene::Crowded, (820.0, 700.0), 1.0);
+    whole.key(Key::Home, Mods::empty());
+    whole.key(Key::Home, Mods::empty());
+    let mut view: View = (*whole.win.view).clone();
+    let first = whole.win.chosen.unwrap();
+    for request in &mut view.requests {
+        let mut its = (**request).clone();
+        if its.id == first {
+            for thread in &mut its.threads {
+                let mut one = (**thread).clone();
+                one.messages.truncate(2);
+                for message in &mut one.messages {
+                    message.text = "Short.".to_owned();
+                }
+                *thread = Arc::new(one);
+            }
+            its.section = Section::NeedsYou;
+        } else if its.section == Section::Nothing {
+            its.section = Section::Waiting;
+        }
+        *request = Arc::new(its);
+    }
+    show(&mut whole, view);
+    if whole.win.opened().is_none() {
+        whole.key(Key::Enter, Mods::empty());
+    }
+    let list = whole.win.page.area(Area::List).unwrap().rect;
+    whole.win.moved(list.x + 30.0, list.y + 60.0);
+    whole.win.scrolled(down);
+    whole.lay();
+    (whole, first)
+}
+
+fn rows_in_sight(whole: &Whole) -> Vec<crate::adjutant::RequestId> {
+    let list = whole.win.page.area(Area::List).unwrap().rect;
+    let hits = whole.win.page.hits.iter();
+    let hits = hits.filter(|hit| hit.rect.y >= list.y && hit.rect.y < list.bottom());
+    hits.filter_map(|hit| match hit.on {
+        On::Row(id) => Some(id),
+        _ => None,
+    })
+    .collect()
+}
+
+/// The open request is out of sight over what is looked at, and goes to another section
+/// (its session began, or somebody answered).
+#[test]
+fn the_list_does_not_go_after_a_request_that_is_not_in_sight() {
+    let (mut whole, first) = narrow_past(0.0);
+    let card = whole.win.page.lines.iter().find(|(id, _)| *id == first);
+    let end = card.unwrap().1.end;
+    whole.win.scrolled(end + 60.0);
+    whole.lay();
+    let before = rows_in_sight(&whole);
+    assert!(before.len() > 3 && !before.contains(&first), "{before:?}");
+    let scroll = whole.win.scroll(Area::List);
+    let mut view: View = (*whole.win.view).clone();
+    for request in &mut view.requests {
+        if request.id == first {
+            let mut its = (**request).clone();
+            its.section = Section::Waiting;
+            *request = Arc::new(its);
+        }
+    }
+    show(&mut whole, view);
+    let after = rows_in_sight(&whole);
+    let same = after.iter().filter(|id| before.contains(id)).count();
+    assert!(
+        same > 0,
+        "{} rows were in sight and none is: scrolled from {scroll} to {}",
+        before.len(),
+        whole.win.scroll(Area::List)
+    );
+}
+
+/// At the very top of the list, with a request open in it: another comes in over it.
+#[test]
+fn a_new_request_over_the_open_one_is_seen_at_the_top() {
+    let (mut whole, first) = narrow_past(0.0);
+    assert_eq!(whole.win.scroll(Area::List), 0.0);
+    let mut view: View = (*whole.win.view).clone();
+    let its = view.requests.iter().find(|r| r.id == first).unwrap();
+    let mut new = (**its).clone();
+    new.id = 99_999;
+    new.title = "Quite new".to_owned();
+    view.requests.insert(0, Arc::new(new));
+    show(&mut whole, view);
+    let list = whole.win.page.area(Area::List).unwrap().rect;
+    let row = whole.win.page.lines.iter().find(|(id, _)| *id == 99_999);
+    let row = row.unwrap().1.clone();
+    let scroll = whole.win.scroll(Area::List);
+    assert!(
+        row.start >= scroll && row.end <= scroll + list.h,
+        "scrolled to {}",
+        whole.win.scroll(Area::List)
+    );
+}
+
+/// Read to the end, closed, and opened again.
+#[test]
+fn opened_again_the_latest_message_is_there_from_its_beginning() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 5);
+    whole.press(Do::Whole(id.clone()));
+    let said = whole.win.page.area(Area::Said).unwrap().rect;
+    whole.win.moved(said.x + 20.0, said.y + 40.0);
+    whole.win.scrolled(1e6);
+    whole.lay();
+    whole.win.closed();
+    whole.win.resize(whole.win.metrics, whole.win.size, 28.0);
+    whole.win.choose_first();
+    whole.lay();
+    assert_eq!(open_in(&whole, &id), ["Writer 4"]);
+    let at = where_is(&whole, "Begins 4");
+    assert!(at.is_some_and(|y| y >= said.y), "{at:?}");
+}
+
+/// The window came back with the app, and was never clicked: it is read all the same.
+#[test]
+fn what_is_read_in_a_window_without_the_keyboard_does_not_jump() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 940.0), 1.0);
+    let id = with_a_long_thread(&mut whole, 5);
+    whole.win.closed();
+    whole.win.focused = false;
+    whole.lay();
+    let view = changed(&whole, &id, comes);
+    show(&mut whole, view);
+    assert_eq!(open_in(&whole, &id), ["Writer 4", "Writer 5"]);
 }

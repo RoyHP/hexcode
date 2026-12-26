@@ -41,6 +41,7 @@ use crate::{
     history, modes,
     protocol::{self, Frame, Hello, RemoteSpec, Size},
     pty::Waker,
+    repos::{self, Repo},
 };
 
 /// A machine reachable over SSH.
@@ -1436,6 +1437,16 @@ pub fn worked(ssh: &Path, host: &str, asked: &history::Asked) -> Result<Option<h
     let feed = Feed::Eased;
     let said = ask_agent(ssh, host, &words, feed, WORKED_DEADLINE, WORKED_MOST)?;
     Ok(said.and_then(|said| history::Answer::from_json(&said)))
+}
+
+/// Ask a machine which repositories there are on it (see `repos`). None if it cannot
+/// say.
+pub fn repositories(ssh: &Path, host: &str, roots: &[String]) -> Result<Option<Vec<Repo>>> {
+    let roots = serde_json::to_string(roots).unwrap_or_else(|_| "[]".to_owned());
+    let words = format!("list-repos {}", protocol::to_hex(roots.as_bytes()));
+    let feed = Feed::Eased;
+    let said = ask_agent(ssh, host, &words, feed, WORKED_DEADLINE, WORKED_MOST)?;
+    Ok(said.and_then(|said| repos::from_json(&said)))
 }
 
 /// Ask a machine whether a folder is there, and a conversation in it. None if it can

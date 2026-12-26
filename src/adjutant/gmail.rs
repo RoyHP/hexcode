@@ -645,6 +645,7 @@ fn letters(whole: &Value, address: &str, own: &[String]) -> Option<(Letters, boo
         messages: all[all.len().saturating_sub(MESSAGES_MOST)..]
             .iter()
             .map(|letter| Message {
+                id: letter.id.clone(),
                 from: letter.from.shown().to_owned(),
                 address: letter.from.address.clone(),
                 own: wrote(letter),

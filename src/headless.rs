@@ -774,7 +774,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // its key; adjutant:made-up has made-up machines to choose from, and
             // adjutant:press:BUTTON presses the button that `dump` calls so. (It must
             // be on: "adjutant": true in the config, and what it has to show is made
-            // up: HEXCODE_ADJUTANT=usual, nothing, unconnected or crowded.) on:adjutant
+            // up: HEXCODE_ADJUTANT=usual, nothing, unconnected, crowded or long.) on:adjutant
             // has the steps that type and point be for its window.
             "adjutant" => match arg.split_once(':').unwrap_or((arg, "")) {
                 ("open", rest) => {

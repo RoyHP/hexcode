@@ -21,6 +21,8 @@ pub enum Scene {
     Unconnected,
     /// Very many requests, and very long ones.
     Crowded,
+    /// The usual ones, with a mail thread that has gone on for a while.
+    Long,
 }
 
 impl Scene {
@@ -30,6 +32,7 @@ impl Scene {
             "nothing" => Self::Nothing,
             "unconnected" => Self::Unconnected,
             "crowded" => Self::Crowded,
+            "long" => Self::Long,
             _ => return None,
         })
     }
@@ -483,6 +486,42 @@ fn rest() -> Vec<Request> {
     tickets.chain(mail).collect()
 }
 
+fn long() -> Vec<Request> {
+    let mut all = usual();
+    let checkout = all.iter_mut().find(|r| r.title.starts_with("Checkout"));
+    if let Some(thread) = checkout.and_then(|r| r.threads.first_mut()) {
+        let thread = Arc::make_mut(thread);
+        let more = [
+            ("you", 148, "Thanks both. I'll look at it today."),
+            (
+                "Sam Ortega",
+                140,
+                "I put three more orders in the sheet, all with the 15% code.",
+            ),
+            (
+                "Dana Whitfield",
+                95,
+                "Our finance team asks whether the customers get the cent back. It is not much, \
+                 but they would like an answer for the audit.",
+            ),
+            (
+                "you",
+                90,
+                "They do: we refund it with the next payout. I'll write it down for the audit.",
+            ),
+            (
+                "Dana Whitfield",
+                40,
+                "Perfect, thank you. Then only the fix itself is left.",
+            ),
+        ];
+        let last = thread.messages.pop();
+        let more = more.map(|(from, minutes, text)| message(from, minutes, text));
+        thread.messages.extend(more.into_iter().chain(last));
+    }
+    all
+}
+
 fn crowded() -> Vec<Request> {
     let words = "the cart and the receipt are a cent apart when a gift card and a code are used \
                  together, 工作区 included, ";
@@ -576,6 +615,7 @@ pub fn projects() -> Vec<Project> {
             last: ago(minutes),
             conversations,
             stale: None,
+            unused: false,
         };
     const ABOUT: [&str; 7] = [
         "Which of our subprocessors are in the EU?",
@@ -704,10 +744,11 @@ impl Engine {
         }
         let requests = match scene {
             Scene::Usual => usual().into_iter().chain(rest()).collect(),
+            Scene::Long => long().into_iter().chain(rest()).collect(),
             Scene::Crowded => crowded(),
             _ => Vec::new(),
         };
-        if matches!(scene, Scene::Usual | Scene::Crowded) {
+        if matches!(scene, Scene::Usual | Scene::Crowded | Scene::Long) {
             view.about =
                 "I run the web shop and the billing for Acme. Dana is our biggest client, \
                           so what comes from Northwind goes first. Newsletters and invites to \

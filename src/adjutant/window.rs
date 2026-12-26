@@ -8,6 +8,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -15,11 +16,11 @@ use std::{
 
 use super::{
     Command, Conversation, Draft, Event, Linked, Order, Place, Project, Request, RequestId, Secret,
-    Section, SessionState, Target, View, Which,
+    Section, SessionState, Target, Thread, View, Which,
     colours::{Colours, Hue},
     edit::{Did, Editor},
     layout,
-    page::{Area, Choosing, Do, Field, Metrics, On, Page},
+    page::{Area, Choosing, Do, Field, Metrics, On, Page, Part},
     text,
 };
 use crate::session::{Key, KeyAction, KeyInput, Mods, is_modifier};
@@ -133,6 +134,14 @@ impl Entry {
             Entry::List { id, .. } => Do::List(id.clone()),
         }
     }
+
+    /// Whether this is what comes of choosing it, on any of its machines.
+    fn is(&self, does: &Do) -> bool {
+        match (self, does) {
+            (Entry::New { places, .. }, Do::Pick(Target::New(place))) => places.contains(place),
+            _ => self.does(0) == *does,
+        }
+    }
 }
 
 /// How many conversations are offered at once: what is looked for is looked for in
@@ -140,6 +149,8 @@ impl Entry {
 const TALKS_MOST: usize = 200;
 /// Of the project that is chosen now, this many come first.
 const TALKS_FIRST: usize = 6;
+/// And how many of the others come before the repositories nobody has worked in yet.
+const TALKS_LATELY: usize = 30;
 
 /// How the machines that sessions run on are, as far as has been heard.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -361,6 +372,8 @@ pub struct Window {
     pub machines: Vec<MachineAt>,
     /// The machine that was last chosen for a project, by the project's name.
     preferred: HashMap<String, Option<String>>,
+    /// Which of the projects are one entry to choose from (see `places::entries`).
+    grouped: Vec<Vec<usize>>,
     /// The conversations that are open in HexCode, by their machine's name; and what
     /// each is called, as far as has been heard.
     open_talks: Vec<(Option<String>, String)>,
@@ -395,8 +408,22 @@ pub struct Window {
     unsent: HashMap<RequestId, Unsent>,
     /// When a changed prompt is to be told to the engine.
     tell_at: Option<Instant>,
-    quoted: HashSet<(String, usize)>,
+    /// The messages whose quoted text is shown, by their thread and what they are known
+    /// by in it (see `Thread::mark`).
+    quoted: HashSet<(String, String)>,
+    /// So the messages before the last of a thread that are open; and the threads of
+    /// which every one has a line of its own. (Both of the chosen request: come back to,
+    /// it shows the last alone again.)
+    read: HashSet<(String, String)>,
     earlier: HashSet<String>,
+    /// The last message is to be brought to the top.
+    see_latest: bool,
+    /// Where everything was that was on screen when there was news, and the entry of a
+    /// list that was pointed at or chosen: what is looked at stays where it is.
+    held: Option<Held>,
+    held_entry: Option<(Do, f32)>,
+    /// It was laid out since it was last closed: somebody may be reading it.
+    is_read: bool,
     /// Since when each session is as it is.
     since: HashMap<RequestId, (SessionState, Option<SystemTime>)>,
     /// Requests that are being handed over, until the engine has their session; and the one
@@ -477,7 +504,13 @@ impl Window {
             unsent: HashMap::new(),
             tell_at: None,
             quoted: HashSet::new(),
+            read: HashSet::new(),
             earlier: HashSet::new(),
+            see_latest: false,
+            held: None,
+            held_entry: None,
+            is_read: false,
+            grouped: Vec::new(),
             since: HashMap::new(),
             handed: Vec::new(),
             shown: None,
@@ -494,7 +527,7 @@ impl Window {
         self.view.requests.iter().find(|r| r.id == id)
     }
 
-    fn is_wide(&self) -> bool {
+    pub fn is_wide(&self) -> bool {
         layout::is_wide(self.metrics, self.size.0)
     }
 
@@ -561,10 +594,16 @@ impl Window {
         self.prompt.touched
     }
 
-    pub fn shows_quoted(&self, thread: &str, n: usize) -> bool {
-        self.quoted.contains(&(thread.to_owned(), n))
+    pub fn shows_quoted(&self, thread: &Thread, n: usize) -> bool {
+        self.quoted.contains(&(thread.id.clone(), thread.mark(n)))
     }
 
+    /// Whether a message of a thread is open: the last one always is.
+    pub fn shows_message(&self, thread: &Thread, n: usize) -> bool {
+        n + 1 >= thread.messages.len() || self.read.contains(&(thread.id.clone(), thread.mark(n)))
+    }
+
+    /// Whether each of its messages has a line, and none is only counted.
     pub fn shows_earlier(&self, thread: &str) -> bool {
         self.earlier.contains(thread)
     }
@@ -811,6 +850,7 @@ impl Window {
     /// Lay the window out as it is now, and keep that as what is seen. Whatever
     /// is scrolled too far comes back, and what is typed at comes into sight.
     pub fn lay(&mut self, colours: &Colours, now: SystemTime) {
+        self.is_read = true;
         for _ in 0..4 {
             self.page = layout::page(self, colours, now);
             if !self.settle() {
@@ -859,6 +899,26 @@ impl Window {
             } else if caret.y - room < at.rect.y {
                 *scroll -= at.rect.y - (caret.y - room);
             }
+        }
+        if let Some(held) = self.held.take()
+            && let Some(at) = self.page.area(held.area)
+        {
+            let scroll = &mut self.scrolls[held.area as usize];
+            let seen = *scroll..*scroll + at.rect.h;
+            if let Some(by) = held.moved(&self.page, seen) {
+                *scroll += by;
+            }
+        }
+        if let Some((does, was)) = self.held_entry.take()
+            && let Some(at) = self.entries().iter().position(|entry| entry.is(&does))
+            && let Some(line) = self.page.entries.get(at)
+        {
+            self.scrolls[Area::Menu as usize] += line.start - was;
+        }
+        if std::mem::take(&mut self.see_latest)
+            && let Some((area, at)) = self.page.latest
+        {
+            self.scrolls[area as usize] = at - self.metrics.pt(18.0);
         }
         if let Some(area) = self.reveal.take() {
             self.scrolls[area as usize] = f32::MAX;
@@ -934,6 +994,7 @@ impl Window {
         {
             self.about.set(&view.about);
         }
+        self.follow_threads(&view);
         self.view = view;
         let mut acts = Vec::new();
         match self.chosen().cloned() {
@@ -1122,17 +1183,37 @@ impl Window {
         for talk in projects.iter().flat_map(|p| &p.conversations) {
             self.titles.insert(talk.id.clone(), talk.title.clone());
         }
-        // (An entry that was chosen with the arrows is that one still.)
+        // (An entry that was chosen with the arrows is that one still, and one that is
+        // pointed at is where it was.)
         let was = self.chooser.as_ref().map(|c| (c.at, c.on));
-        let was = was.and_then(|(at, on)| Some(self.entries().get(at)?.does(on)));
+        let was = was.and_then(|(at, on)| {
+            let entries = self.entries();
+            if self.held_entry.is_none() {
+                let pointed = match &self.hover {
+                    Some(On::Do(does)) => entries.iter().position(|entry| entry.is(does)),
+                    _ => None,
+                };
+                let held = pointed.unwrap_or(at);
+                let line = self.page.entries.get(held);
+                self.held_entry = line.map(|line| (entries[held].does(0), line.start));
+            }
+            Some(entries.get(at)?.does(on))
+        });
+        self.grouped = super::places::entries(&projects);
         self.projects = projects;
         self.machines = machines;
         if let Some(was) = was {
             let entries = self.entries();
-            let at = entries.iter().position(|e| e.does(0) == was);
+            let at = entries.iter().position(|entry| entry.is(&was));
+            // (And on the machine that Tab had gone to.)
+            let on = match (at.map(|at| &entries[at]), &was) {
+                (Some(Entry::New { places, .. }), Do::Pick(Target::New(place))) => {
+                    places.iter().position(|its| its == place)
+                }
+                _ => None,
+            };
             if let Some(chooser) = &mut self.chooser {
-                chooser.at = at.unwrap_or(0);
-                chooser.on = 0;
+                (chooser.at, chooser.on) = (at.unwrap_or(0), on.unwrap_or(0));
             }
         }
     }
@@ -1152,6 +1233,12 @@ impl Window {
         chooser.is_some_and(|c| c.what != Choosing::List && !c.find.text().trim().is_empty())
     }
 
+    /// The list of where a request, or an order's, may be opened is open.
+    pub fn is_choosing_a_place(&self) -> bool {
+        let chooser = self.chooser.as_ref();
+        chooser.is_some_and(|c| c.what != Choosing::List)
+    }
+
     /// Whether it cannot be reached, as far as is known: by itself, or as a session on
     /// it has it.
     pub fn is_down(&self, machine: Option<&str>) -> bool {
@@ -1162,27 +1249,14 @@ impl Window {
                     .any(|s| s.unreachable && s.place.machine.as_deref() == machine)
     }
 
-    /// The projects, those that are one on several machines together: by git's
-    /// origin where it is known of both, and otherwise by what the folder is called.
-    /// The last worked in first, and of each first the machine it is most likely
-    /// wanted on.
+    /// The projects, each with the machines it is on (see `places::entries`). The last
+    /// worked in first, and of each first the machine it is most likely wanted on.
     fn groups(&self) -> Vec<(String, Vec<&Project>)> {
-        let mut groups: Vec<(String, Vec<&Project>)> = Vec::new();
-        for project in &self.projects {
-            let name = layout::folder_of(&project.place).to_owned();
-            let one = |other: &&Project| match (&other.origin, &project.origin) {
-                (Some(one), Some(other)) => one == other,
-                _ => layout::folder_of(&other.place).eq_ignore_ascii_case(&name),
-            };
-            // (Not two of one machine: those are two folders to choose from.)
-            let group = groups.iter_mut().find(|(_, of)| {
-                of.iter().any(one) && of.iter().all(|p| p.place.machine != project.place.machine)
-            });
-            match group {
-                Some((_, of)) => of.push(project),
-                None => groups.push((name, vec![project])),
-            }
-        }
+        let of = |group: &Vec<usize>| -> Option<(String, Vec<&Project>)> {
+            let of: Vec<&Project> = group.iter().map(|at| &self.projects[*at]).collect();
+            Some((layout::folder_of(&of.first()?.place).to_owned(), of))
+        };
+        let mut groups: Vec<_> = self.grouped.iter().filter_map(of).collect();
         for (name, of) in &mut groups {
             let preferred = self.preferred.get(name);
             of.sort_by_key(|p| {
@@ -1190,7 +1264,10 @@ impl Window {
                 (!first, std::cmp::Reverse(p.last))
             });
         }
-        groups.sort_by_key(|(_, of)| std::cmp::Reverse(of.iter().map(|p| p.last).max()));
+        groups.sort_by_cached_key(|(name, of)| {
+            let last = of.iter().map(|p| p.last).max();
+            (std::cmp::Reverse(last), name.to_lowercase())
+        });
         groups
     }
 
@@ -1250,24 +1327,33 @@ impl Window {
         }
         // (The newest first, whichever project and machine it is of.)
         talks.sort_by_key(|(last, ..)| std::cmp::Reverse(*last));
-        let new = self.groups().into_iter().filter_map(|(name, of)| {
+        // (Those in which nothing was done yet are for whoever looks for them.)
+        let (mut new, mut unused) = (Vec::new(), Vec::new());
+        for (name, of) in self.groups() {
             let dirs: Vec<&str> = of.iter().map(|p| p.place.dir.as_str()).collect();
             let machines = of.iter().map(|p| layout::machine_name(&p.place));
             let all: Vec<&str> = dirs.into_iter().chain(machines).collect();
-            fits(&all).then(|| Entry::New {
-                name,
-                last: of.first().and_then(|p| p.last),
-                places: of.iter().map(|p| p.place.clone()).collect(),
-            })
-        });
+            if fits(&all) {
+                let to = match of.iter().all(|p| p.unused) {
+                    true => &mut unused,
+                    false => &mut new,
+                };
+                to.push(Entry::New {
+                    name,
+                    last: of.first().and_then(|p| p.last),
+                    places: of.iter().map(|p| p.place.clone()).collect(),
+                });
+            }
+        }
         let nowhere =
             (chooser.what == Choosing::Order && words.is_empty()).then_some(Entry::Nowhere);
         if !words.is_empty() {
             let talks = talks.into_iter().map(|(.., entry)| entry).take(TALKS_MOST);
-            return talks.chain(new).collect();
+            return talks.chain(new).chain(unused).collect();
         }
-        // Nothing is looked for: what is likely comes first, then the projects, and
-        // then whatever was talked about.
+        // Nothing is looked for: what is likely comes first, then the projects, then
+        // whatever was talked about lately, the repositories nobody has worked in yet, and
+        // what was talked about before that.
         let mut first = Vec::new();
         let mut rest = Vec::new();
         for (_, here, entry) in talks {
@@ -1278,7 +1364,9 @@ impl Window {
             }
         }
         let first = nowhere.into_iter().chain(first);
-        first.chain(new).chain(rest).collect()
+        let older = rest.split_off(rest.len().min(TALKS_LATELY));
+        let first = first.chain(new).chain(rest);
+        first.chain(unused).chain(older).collect()
     }
 
     /// What is chosen now, where something is being chosen.
@@ -1346,10 +1434,84 @@ impl Window {
     /// The window closes: nothing is on screen any more.
     pub fn closed(&mut self) -> Vec<Act> {
         let mut acts = self.flush();
+        // (Opened again, a thread shows its latest message, whatever has come by then, and
+        // from its beginning.)
+        self.read.clear();
+        self.earlier.clear();
+        self.scrolls[Area::Said as usize] = 0.0;
+        self.is_read = false;
+        self.moves();
         if self.shown.take().is_some() {
             acts.push(Act::Tell(Command::Show(0)));
         }
         acts
+    }
+
+    /// There is news while somebody may be reading. What was the last message of a thread
+    /// stays open, and what had a line of its own has it still; and what is on screen stays
+    /// where it is (see `held`).
+    fn follow_threads(&mut self, view: &View) {
+        let Some(chosen) = self.chosen().cloned().filter(|_| self.is_read) else {
+            return;
+        };
+        let Some(now) = view.requests.iter().find(|r| r.id == chosen.id) else {
+            return;
+        };
+        if self.held.is_none()
+            && let Some((area, parts)) = &self.page.parts
+        {
+            self.held = Some(Held {
+                area: *area,
+                parts: parts.clone(),
+                lines: self.page.lines.clone(),
+            });
+        }
+        for thread in &now.threads {
+            let Some(was) = chosen.threads.iter().find(|t| t.id == thread.id) else {
+                continue;
+            };
+            let count = thread.messages.len();
+            for n in 0..was.messages.len() {
+                let Some(at) = place_now(was, n, thread) else {
+                    continue;
+                };
+                let of = |mark: String| (thread.id.clone(), mark);
+                let (old, new) = (of(was.mark(n)), of(thread.mark(at)));
+                let is_last = n + 1 == was.messages.len();
+                if self.read.remove(&old) || is_last && at + 1 < count {
+                    self.read.insert(new.clone());
+                }
+                if self.quoted.remove(&old) {
+                    self.quoted.insert(new.clone());
+                }
+                // (Known by something else now: see `Thread::mark`.)
+                let held = self.held.iter_mut().flat_map(|held| &mut held.parts);
+                for part in held.filter(|part| part.thread == old.0 && part.mark == old.1) {
+                    part.mark.clone_from(&new.1);
+                }
+            }
+            if was.messages.len() <= layout::MESSAGES_LISTED && count > layout::MESSAGES_LISTED {
+                self.earlier.insert(thread.id.clone());
+            }
+        }
+    }
+
+    /// The user does something, by which things may go elsewhere: until that is laid out
+    /// nothing is known of where they are, to be held there.
+    fn moves(&mut self) {
+        (self.held, self.held_entry) = (None, None);
+        self.page.parts = None;
+    }
+
+    /// What a message of the chosen request is known by.
+    fn marked(&self, thread: String, n: usize) -> (String, String) {
+        let mut of = self
+            .chosen()
+            .into_iter()
+            .flat_map(|request| &request.threads);
+        let of = of.find(|its| its.id == thread);
+        let mark = of.map_or_else(String::new, |of| of.mark(n));
+        (thread, mark)
     }
 
     // ---- choosing ----------------------------------------------------------
@@ -1368,6 +1530,10 @@ impl Window {
         self.always = false;
         self.dragging = None;
         self.sent_update = false;
+        self.read.clear();
+        self.earlier.clear();
+        self.see_latest = false;
+        self.moves();
         self.scrolls[Area::Said as usize] = 0.0;
         self.scrolls[Area::Todo as usize] = 0.0;
     }
@@ -1510,6 +1676,7 @@ impl Window {
     // ---- what a button does ------------------------------------------------
 
     fn does(&mut self, what: Do) -> Vec<Act> {
+        self.moves();
         let tell = |command| vec![Act::Tell(command)];
         let nothing = Vec::new();
         let chosen = self.chosen().cloned();
@@ -1524,11 +1691,35 @@ impl Window {
             (Do::CheckNow, _) => tell(Command::CheckNow),
             (Do::Browse(link), _) => vec![Act::Browse(link)],
             (Do::Quoted(thread, n), _) => {
-                turn(&mut self.quoted, (thread, n));
+                let its = self.marked(thread, n);
+                turn(&mut self.quoted, its);
+                nothing
+            }
+            (Do::Message(thread, n), _) => {
+                let its = self.marked(thread, n);
+                turn(&mut self.read, its);
                 nothing
             }
             (Do::Earlier(thread), _) => {
-                turn(&mut self.earlier, thread);
+                self.earlier.insert(thread);
+                nothing
+            }
+            (Do::Whole(id), chosen) => {
+                let of = chosen.iter().flat_map(|request| &request.threads);
+                if let Some(thread) = of.into_iter().find(|thread| thread.id == id) {
+                    let all = 0..thread.messages.len();
+                    if all.clone().all(|n| self.shows_message(thread, n)) {
+                        self.read.retain(|(of, _)| *of != id);
+                        self.earlier.remove(&id);
+                    } else {
+                        self.read.extend(all.map(|n| (id.clone(), thread.mark(n))));
+                        self.earlier.insert(id);
+                    }
+                }
+                nothing
+            }
+            (Do::Latest, _) => {
+                self.see_latest = true;
                 nothing
             }
             (Do::ConnectMail, _) => {
@@ -1748,6 +1939,12 @@ impl Window {
             (Do::HandOver, Some(r)) => self.hand_over(&r),
             (Do::GoTo, Some(r)) => vec![Act::GoTo(r.id)],
         }
+    }
+
+    /// As a click on it would, wherever it is.
+    #[cfg(test)]
+    pub fn does_for_test(&mut self, what: Do) {
+        self.does(what);
     }
 
     /// Open a list to choose from, or close it if it is that one.
@@ -2106,6 +2303,7 @@ impl Window {
         if input.action == KeyAction::Release || is_modifier(input.key) {
             return Vec::new();
         }
+        self.moves();
         let press = input.action == KeyAction::Press;
         let cmd = input.mods.contains(Mods::SUPER);
         if cmd && press {
@@ -2143,6 +2341,15 @@ impl Window {
         }
         if let Some(field) = self.typed_into() {
             return self.field_key(field, input);
+        }
+        if cmd && press && self.front == Front::Requests && self.on_screen() {
+            // (As to the end and the beginning of any text.)
+            match input.key {
+                Key::ArrowDown => self.see_latest = true,
+                Key::ArrowUp if self.is_wide() => self.scrolls[Area::Said as usize] = 0.0,
+                Key::ArrowUp => self.follow_line = true,
+                _ => {}
+            }
         }
         if cmd || input.mods.intersects(Mods::CTRL | Mods::ALT) {
             return Vec::new();
@@ -2562,6 +2769,7 @@ impl Window {
 
     /// The left button went down.
     pub fn press(&mut self, extend: bool) -> Vec<Act> {
+        self.moves();
         let Some(at) = self.pointer else {
             return Vec::new();
         };
@@ -2753,6 +2961,52 @@ fn is_closed(session: &super::Linked) -> bool {
 /// Whether a request has a prompt to be typed into: no session works on it.
 pub fn has_prompt(request: &Request) -> bool {
     request.session.as_ref().is_none_or(is_closed)
+}
+
+/// Where a message of a thread is in the thread as it is now, if it is there still. (One
+/// that was kept without its id is known by which it is of them all.)
+fn place_now(was: &Thread, n: usize, now: &Thread) -> Option<usize> {
+    let message = was.messages.get(n)?;
+    match message.id.is_empty() {
+        true => {
+            let at = (was.left_out + n).checked_sub(now.left_out)?;
+            (at < now.messages.len()).then_some(at)
+        }
+        false => now.messages.iter().position(|its| its.id == message.id),
+    }
+}
+
+/// What was on screen when there was news, and where.
+struct Held {
+    area: Area,
+    parts: Vec<Part>,
+    lines: Vec<(RequestId, Range<f32>)>,
+}
+
+impl Held {
+    /// How much further down the first thing that was in sight is now: a part of the
+    /// request that is open or, where that is not in sight, a line of the list. Nothing at
+    /// the very top of the list, where what is new is to be seen.
+    fn moved(&self, now: &Page, seen: Range<f32>) -> Option<f32> {
+        if self.area == Area::List && seen.start <= 0.0 {
+            return None;
+        }
+        let in_sight = |at: &Range<f32>| at.start < seen.end && at.end > seen.start;
+        let (_, parts) = now.parts.as_ref().filter(|(area, _)| *area == self.area)?;
+        let part = self.parts.iter().filter(|part| in_sight(&part.at));
+        let part = part.into_iter().find_map(|was| {
+            let is_it = |of: &&Part| (&of.thread, &of.mark) == (&was.thread, &was.mark);
+            Some(parts.iter().find(is_it)?.at.start - was.at.start)
+        });
+        part.or_else(|| {
+            let lines = (self.lines.iter()).filter(|_| self.area == Area::List);
+            let mut lines = lines.filter(|(_, at)| in_sight(at));
+            lines.find_map(|(id, was)| {
+                let (_, at) = now.lines.iter().find(|(of, _)| of == id)?;
+                Some(at.start - was.start)
+            })
+        })
+    }
 }
 
 fn turn<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, what: T) {

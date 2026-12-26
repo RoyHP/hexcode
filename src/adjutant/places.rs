@@ -11,7 +11,7 @@
 //! that or else the one where it was last worked in. If none does the user chooses.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, SystemTime},
 };
 
@@ -25,7 +25,7 @@ use super::{
 };
 
 /// How much is kept of what the window tells.
-const PROJECTS_MOST: usize = 400;
+const PROJECTS_MOST: usize = 2_000;
 const CONVERSATIONS_MOST: usize = 100;
 const CHOSEN_MOST: usize = 200;
 /// A machine that nobody has heard of for so long is not one any more.
@@ -37,7 +37,10 @@ const OTHERS: usize = 3;
 /// It is only known that there is such a place: a favourite, or the folder of an open
 /// session. The window tells of those whether or not their machine has answered.
 fn is_only_named(project: &Project) -> bool {
-    project.last.is_none() && project.origin.is_none() && project.conversations.is_empty()
+    project.last.is_none()
+        && project.origin.is_none()
+        && project.conversations.is_empty()
+        && !project.unused
 }
 
 /// What the window told goes into what is known. A machine that it says no more of than that
@@ -46,7 +49,7 @@ fn is_only_named(project: &Project) -> bool {
 fn take(known: &mut Projects, told: Vec<Project>, now: SystemTime) {
     let mut told: Vec<Project> = told.into_iter().filter_map(clean).collect();
     // (If there are too many, what is worked in is not left out for what never was.)
-    told.sort_by_key(is_only_named);
+    told.sort_by_key(|project| (project.unused, is_only_named(project)));
     told.truncate(PROJECTS_MOST);
     let is_told = |machine: &Option<String>| {
         let mut its = told.iter().filter(|p| p.place.machine == *machine);
@@ -54,7 +57,19 @@ fn take(known: &mut Projects, told: Vec<Project>, now: SystemTime) {
     };
     let mut kept: Vec<Project> = std::mem::take(&mut known.known);
     // (This Mac is always there: what is not told of it is gone.)
-    kept.retain(|project| project.place.machine.is_some() && !is_told(&project.place.machine));
+    kept.retain(|project| project.place.machine.is_some());
+    // Of a machine that has said what was worked in there, but not yet which repositories
+    // there are besides, those that were known are there as well.
+    let looked: HashSet<Option<String>> = (told.iter().filter(|project| project.unused))
+        .map(|project| project.place.machine.clone())
+        .collect();
+    let (mut besides, mut kept): (Vec<Project>, Vec<Project>) = (kept.into_iter())
+        .filter(|project| !is_told(&project.place.machine) || project.unused)
+        .partition(|project| is_told(&project.place.machine));
+    let there: HashSet<Place> = told.iter().map(|project| project.place.clone()).collect();
+    besides.retain(|project| {
+        !looked.contains(&project.place.machine) && !there.contains(&project.place)
+    });
     for project in &mut kept {
         project.stale.get_or_insert(now);
         project
@@ -77,7 +92,10 @@ fn take(known: &mut Projects, told: Vec<Project>, now: SystemTime) {
     }
     known.known = told;
     known.known.extend(kept);
-    known.known.sort_by_key(is_only_named);
+    known.known.extend(besides);
+    known
+        .known
+        .sort_by_key(|project| (project.unused, is_only_named(project)));
     known.known.truncate(PROJECTS_MOST);
 }
 
@@ -147,39 +165,114 @@ fn grouped(known: &[Project], order: &[usize]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let (with, without): (Vec<usize>, Vec<usize>) =
         order.iter().partition(|one| known[**one].origin.is_some());
+    let mut by_origin: HashMap<&Option<String>, usize> = HashMap::new();
     for one in with {
-        let is_its = |group: &&mut Vec<usize>| known[group[0]].origin == known[one].origin;
-        match groups.iter_mut().find(is_its) {
+        let at = *by_origin.entry(&known[one].origin).or_insert(groups.len());
+        match groups.get_mut(at) {
             Some(group) => group.push(one),
             None => groups.push(vec![one]),
         }
     }
+    by_place(known, &mut groups, without, false);
+    // (The one worked in last is first again, in each and among them all.)
+    let mut place = vec![usize::MAX; known.len()];
+    for (at, one) in order.iter().enumerate() {
+        place[*one] = at;
+    }
+    for group in &mut groups {
+        group.sort_by_key(|one| place[*one]);
+    }
+    groups.sort_by_key(|group| place[group[0]]);
+    groups
+}
+
+/// Those whose origin is not known go to what is in the same place on another machine, as
+/// `same` has it, if there is no doubt of which that is. `once`: and if there is none of
+/// their own machine with it yet.
+fn by_place(known: &[Project], groups: &mut Vec<Vec<usize>>, without: Vec<usize>, once: bool) {
     // (Each folder's name is made ready once, and not for each two of them.)
-    let dirs: Vec<String> = known
-        .iter()
-        .map(|p| crate::dirs::folded(&p.place.dir))
-        .collect();
+    let dir = |one: usize| crate::dirs::folded(&known[one].place.dir);
     let machine = |one: usize| &known[one].place.machine;
-    for one in without {
-        // (As `same` has it, where one of the origins is not known.)
-        let is_its = |group: &Vec<usize>| {
-            let mut all = group.iter();
-            all.any(|other| machine(*other) != machine(one) && dirs[*other] == dirs[one])
-        };
-        let its: Vec<usize> = (0..groups.len())
-            .filter(|at| is_its(&groups[*at]))
-            .collect();
-        match its[..] {
-            [at] => groups[at].push(one),
-            _ => groups.push(vec![one]),
+    let mut at: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    if !without.is_empty() {
+        for (group, all) in groups.iter().enumerate() {
+            for one in all {
+                at.entry(dir(*one)).or_default().push((group, *one));
+            }
         }
     }
-    // (The one worked in last is first again, in each and among them all.)
-    let place = |one: &usize| order.iter().position(|its| its == one);
-    for group in &mut groups {
-        group.sort_by_key(place);
+    for one in without {
+        let there = at.entry(dir(one)).or_default();
+        let elsewhere = there.iter().filter(|(_, of)| machine(*of) != machine(one));
+        let mut its: Vec<usize> = elsewhere.map(|(group, _)| *group).collect();
+        its.dedup();
+        let free = |group: &Vec<usize>| group.iter().all(|of| machine(*of) != machine(one));
+        let group = match its[..] {
+            [group] if !once || free(&groups[group]) => {
+                groups[group].push(one);
+                group
+            }
+            _ => {
+                groups.push(vec![one]);
+                groups.len() - 1
+            }
+        };
+        there.push((group, one));
     }
-    groups.sort_by_key(|group| place(&group[0]));
+}
+
+/// What there is to choose a place from: each repository once, with the machines it is on.
+/// Of one that a machine has in several folders each of those is an entry: they are two to
+/// choose from. What is called the same is put together first. (Whichever machine was told
+/// of first: this Mac comes first here, and then the others by their names.)
+pub fn entries(known: &[Project]) -> Vec<Vec<usize>> {
+    let machine = |one: usize| &known[one].place.machine;
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut by_name: HashMap<(&str, String), Vec<usize>> = HashMap::new();
+    let mut without = Vec::new();
+    let mut order: Vec<usize> = (0..known.len()).collect();
+    order.sort_by_cached_key(|one| (machine(*one), crate::dirs::folded(&known[*one].place.dir)));
+    for one in order {
+        let project = &known[one];
+        let Some(origin) = &project.origin else {
+            without.push(one);
+            continue;
+        };
+        let name = project.place.dir.trim_end_matches('/').rsplit('/').next();
+        let name = crate::dirs::folded(name.unwrap_or_default());
+        let its = by_name.entry((origin, name)).or_default();
+        let free = |group: &&usize| {
+            groups[**group]
+                .iter()
+                .all(|of| machine(*of) != machine(one))
+        };
+        match its.iter().find(free).copied() {
+            Some(group) => groups[group].push(one),
+            None => {
+                its.push(groups.len());
+                groups.push(vec![one]);
+            }
+        }
+    }
+    let mut by_origin: HashMap<&Option<String>, Vec<usize>> = HashMap::new();
+    for group in 0..groups.len() {
+        let its = by_origin
+            .entry(&known[groups[group][0]].origin)
+            .or_default();
+        let apart = |other: &&usize| {
+            let mut all = groups[**other].iter();
+            all.all(|a| groups[group].iter().all(|b| machine(*a) != machine(*b)))
+        };
+        match its.iter().find(apart).copied() {
+            Some(other) => {
+                let more = std::mem::take(&mut groups[group]);
+                groups[other].extend(more);
+            }
+            None => its.push(group),
+        }
+    }
+    groups.retain(|group| !group.is_empty());
+    by_place(known, &mut groups, without, true);
     groups
 }
 
@@ -1082,5 +1175,129 @@ mod tests {
             assert_eq!(ago(before(secs), now()), words);
         }
         assert_eq!(ago(now() + Duration::from_secs(500), now()), "just now");
+    }
+
+    #[test]
+    fn whatever_there_is_each_is_an_entry_once_and_none_has_two_places_of_one_machine() {
+        let mut seed = 7u64;
+        let mut next = |most: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % most
+        };
+        for _ in 0..5_000 {
+            let mut known: Vec<Project> = Vec::new();
+            for _ in 0..next(9) {
+                let machine = ["", "mini", "studio"][next(3) as usize];
+                let dir = ["~/api", "~/API", "~/work/api", "~/api-fix", "~/shop"][next(5) as usize];
+                let one = place(machine, dir);
+                let same = |p: &Project| {
+                    p.place.machine == one.machine
+                        && crate::dirs::folded(&p.place.dir) == crate::dirs::folded(&one.dir)
+                };
+                if known.iter().any(same) {
+                    continue;
+                }
+                known.push(Project {
+                    place: one,
+                    origin: [None, Some("a/x".to_owned()), Some("a/y".to_owned())]
+                        [next(3) as usize]
+                        .clone(),
+                    ..Project::default()
+                });
+            }
+            let order: Vec<usize> = (0..known.len()).collect();
+            let entries = entries(&known);
+            let mut all: Vec<usize> = entries.iter().flatten().copied().collect();
+            all.sort_unstable();
+            assert_eq!(all, order, "each once");
+            for group in &entries {
+                let machines: std::collections::HashSet<_> =
+                    group.iter().map(|one| &known[*one].place.machine).collect();
+                assert_eq!(machines.len(), group.len(), "two of one machine");
+                let origins: std::collections::HashSet<_> = group
+                    .iter()
+                    .filter_map(|one| known[*one].origin.as_ref())
+                    .collect();
+                assert!(origins.len() <= 1, "two origins");
+            }
+            // The same whichever Mac is told of first.
+            let shape = |known: &[Project]| {
+                let mut all: Vec<Vec<Place>> = super::entries(known)
+                    .iter()
+                    .map(|group| {
+                        let mut of: Vec<_> =
+                            group.iter().map(|one| known[*one].place.clone()).collect();
+                        of.sort_by_key(|p| (p.machine.clone(), p.dir.clone()));
+                        of
+                    })
+                    .collect();
+                all.sort_by_key(|of| {
+                    of.iter()
+                        .map(|p| (p.machine.clone(), p.dir.clone()))
+                        .collect::<Vec<_>>()
+                });
+                all
+            };
+            let mut other = known.clone();
+            other.reverse();
+            assert_eq!(shape(&known), shape(&other));
+        }
+    }
+
+    /// Repositories with no origin on a Mac that has answered: it has answered.
+    #[test]
+    fn a_mac_with_nothing_but_new_repositories_has_answered() {
+        let mut known = Projects::default();
+        take(
+            &mut known,
+            vec![project("mini", "~/gone", DAY, vec![])],
+            now(),
+        );
+        let there = Project {
+            place: place("mini", "~/fresh"),
+            unused: true,
+            ..Project::default()
+        };
+        take(&mut known, vec![there], now());
+        let dirs: Vec<_> = known
+            .known
+            .iter()
+            .map(|p| (p.place.dir.as_str(), p.stale))
+            .collect();
+        assert_eq!(dirs, [("~/fresh", None)]);
+    }
+
+    #[test]
+    fn repositories_that_were_known_stay_until_their_mac_has_looked_again() {
+        let unused = |dir: &str| Project {
+            place: place("mini", dir),
+            origin: Some("example.com/acme/x".to_owned()),
+            unused: true,
+            ..Project::default()
+        };
+        let mut known = Projects::default();
+        let work = project("mini", "~/work", DAY, vec![]);
+        take(
+            &mut known,
+            vec![work.clone(), unused("~/a"), unused("~/b")],
+            now(),
+        );
+        let dirs = |known: &Projects| {
+            let mut dirs: Vec<_> = known.known.iter().map(|p| p.place.dir.clone()).collect();
+            dirs.sort_unstable();
+            (dirs, known.known.iter().all(|p| p.stale.is_none()))
+        };
+        // It has said what was worked in, one of them by now, and looks still.
+        let first = project("mini", "~/a", 0, vec![]);
+        take(&mut known, vec![work.clone(), first.clone()], now());
+        let all = ["~/a", "~/b", "~/work"].map(str::to_owned).to_vec();
+        assert_eq!(dirs(&known), (all, true));
+        assert!(!known.known.iter().any(|p| p.unused && p.place.dir == "~/a"));
+        // And it has looked: one is gone, and one is new.
+        take(&mut known, vec![work, first, unused("~/c")], now());
+        let all = ["~/a", "~/c", "~/work"].map(str::to_owned).to_vec();
+        assert_eq!(dirs(&known), (all, true));
     }
 }

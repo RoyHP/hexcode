@@ -4,6 +4,12 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.6 (2026-12-25)
+  - Changed, in Adjutant: a mail thread opens with its latest message, and a line for each before it, in the order they came; those in the middle of a long thread are counted in one line. Click a line to open that message, or "open all" for the whole thread. While the latest is out of sight, "↓ latest message" (Cmd+Down) goes to it, and what you are reading stays where it is when another message comes.
+  - Changed, in Adjutant: a request can be opened in any repository on any of your Macs, not only where you used Claude Code before. Each Mac looks for its own, up to three folders deep in the home folder, and leaves alone what macOS would ask about (Desktop, Documents, Downloads and the like). That takes a moment, and is done when Adjutant starts, at most once an hour while you choose, and else once a day.
+  - Changed, in Adjutant: more contrast, above all in the two columns of the request that is open: a darker ground, brighter letters, and buttons, lines and fields that stand out from it.
+  - Fixed, in Adjutant: two projects that are only called the same are two entries in the list of places, and not one.
+
 0.17.5 (2026-12-25)
   - Changed, in the winter theme: the sleigh lets one thing go at a time, a present or a cookie, and never both. Which it is goes by how many there are of each to be had: with 43 gifts and 24 cookies, about two in three are presents.
   - Changed, in the winter theme: no more than three can be there unopened at once, presents and cookies together (it was five presents and three cookies besides).

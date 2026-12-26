@@ -1856,7 +1856,8 @@ are kept in this Mac's Keychain.
   when you press a button that says so.
 - **Claude**, with an API key. Claude works out what's needed, which ticket a mail is
   about, and the prompts. For that, the text of the mail and tickets in question goes
-  to Anthropic's API, along with the names of your projects and conversations; what is
+  to Anthropic's API, along with the names of your projects and conversations, and the
+  names and folders of up to 60 repositories you haven't used Claude Code in; what is
   attached to a mail doesn't. That's billed to the key, not to a Claude plan. The cost
   this month is at the foot of the window. When it reaches the limit you set, Claude
   isn't used again until next month; the lists still work. What HexCode does by itself
@@ -1884,6 +1885,13 @@ about 1,100 points has one column, and a request opens in its place there.
 | Unassigned tickets | Only while "unassigned tickets" is on |
 | No action needed | The rest, and what you put there; it comes back when someone writes again |
 
+A mail thread opens with its latest message, and a line for each one before it, in the
+order they came: who wrote, and how it begins. Click a line to open that message, and
+again to close it; "open all" opens the whole thread. Of a long thread, the messages in
+the middle are one line, which says how many there are, and how many files they have.
+Files of the other messages stay in sight even while the message is closed. While the
+latest message is out of sight, "↓ latest message" (Cmd+Down) goes to it.
+
 If a mail looks like it's about an existing ticket, that ticket is suggested. "link"
 (L) puts the two together, "not this one" never suggests it here again, and "new
 ticket" (T) drafts one for you to change before you create it.
@@ -1896,6 +1904,18 @@ will open, and why. Click that to choose another place: a new session in a proje
 one of your conversations, on this Mac or any Mac in your settings. Type to search by
 name, title, topic, project or Mac. A project that is on several Macs is listed
 once: press Tab, or click a Mac's tag, to choose which.
+
+The list also has the repositories on each Mac that you haven't used Claude Code in yet:
+everything in your repository folders, and any git repository up to three folders deep
+in the home folder (`~/api`, `~/work/api`, `~/work/team/api`). They come after your
+projects and your latest conversations; typing a name finds one at once. Each Mac looks
+for its own when Adjutant starts, again when you open the list and an hour has gone by
+(or your repository folders have changed), and otherwise at most once a day.
+
+Desktop, Documents, Downloads, Library, Movies, Music, Pictures, cloud folders, links
+and other disks are left alone, so that macOS has nothing to ask you. If you keep
+repositories in one of those, add its folder to your repository folders. That counts for
+this Mac; on the others those folders are left alone all the same.
 
 Cmd+Return goes there and puts the prompt in Claude Code's box. **It's never sent:
 pressing Return is up to you.** If the conversation is open, HexCode goes to it; if
@@ -1943,6 +1963,7 @@ never an order, and nothing comes of it that you didn't click.
 | T | New ticket |
 | E | No action needed, or back to the list |
 | Space, Page Down / Page Up | A page down / up |
+| Cmd+Down / Cmd+Up | To the latest message of the thread / to the top |
 | Cmd+F | Find in titles, people and text |
 | Tab / Shift+Tab | The next field / the one before |
 | Esc | Leave a field, a list, a page |

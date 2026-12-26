@@ -26,6 +26,11 @@ use super::{
 /// where the font is a large one.
 const NARROW: f32 = 1100.0;
 const NARROW_CELLS: usize = 132;
+
+/// Of a thread with more messages than this, those in the middle are only counted; and
+/// how many of the last have a line of their own all the same.
+pub const MESSAGES_LISTED: usize = 6;
+const MESSAGES_LATE: usize = 3;
 /// How wide the list is: a part of the window, and in cells.
 const LIST: f32 = 0.26;
 const LIST_CELLS: (usize, usize) = (34, 54);
@@ -1043,9 +1048,10 @@ impl<'a> Frame<'a> {
         let scroll = self.win.scroll(Area::Said);
         let mut flow = self.flow(&set, said.x + pad, said.w - 2.0 * pad, scroll..scroll + h);
         flow.gap(18.0);
-        self.said(&mut flow, request, false);
+        let latest = self.said(&mut flow, request);
         flow.gap(20.0);
         self.page.take(Area::Said, said, scroll, flow);
+        self.latest_button(Area::Said, said, latest, &set);
         self.todo_column(request, todo, pad, &set);
     }
 
@@ -1091,15 +1097,47 @@ impl<'a> Frame<'a> {
 
     // ---- what was said -----------------------------------------------------
 
-    /// The mail and the tickets of a request, one after the other. `inline`: in
-    /// the narrow form, where of a conversation the last message comes first.
-    fn said(&self, flow: &mut Flow, request: &Request, inline: bool) {
+    /// The last message begins at `latest` in a part of the window that is
+    /// scrolled: while that is further down than can be seen, a button over the foot
+    /// of it goes there.
+    fn latest_button(&mut self, area: Area, place: Rect, latest: Option<f32>, set: &Set) {
+        let m = self.m;
+        self.page.latest = latest.map(|at| (area, at));
+        let seen = self.win.scroll(area) + place.h;
+        if latest.is_none_or(|at| at + 2.0 * m.line() <= seen) {
+            return;
+        }
+        let mut flow = self.flow(set, place.x, place.w, f32::MIN..f32::MAX);
+        let words = "↓ latest message";
+        let (w, h) = (flow.button_width(words), flow.button_height());
+        let at = (
+            (place.x + (place.w - w) / 2.0).round(),
+            place.bottom() - h - m.pt(14.0),
+        );
+        // (With a little of the ground round it, so that it stands off from the words
+        // it is over.)
+        let round = Rect::new(at.0, at.1, w, h).inside(-m.pt(4.0));
+        flow.marks.push(Mark::fill(round, m.pt(9.0), set.ground));
+        flow.button_at(at.0, at.1, &Button::first(words, Do::Latest), w);
+        let (marks, hits) = (flow.marks, flow.hits);
+        self.page.marks.extend(marks);
+        self.page.hits.extend(hits);
+    }
+
+    /// The mail and the tickets of a request, one after the other. Returns where the
+    /// last message of its mail begins.
+    fn said(&self, flow: &mut Flow, request: &Request) -> Option<f32> {
         let several = request.threads.len() + request.tickets.len() > 1;
+        let mut latest: Option<(Option<SystemTime>, f32)> = None;
         for (n, thread) in request.threads.iter().enumerate() {
             if n > 0 {
                 flow.gap(26.0);
             }
-            self.thread(flow, request, thread, several && n > 0, inline);
+            let begins = self.thread(flow, request, thread, several && n > 0);
+            let at = thread.messages.last().map(|message| message.at);
+            if let Some(at) = at.filter(|at| latest.is_none_or(|(was, _)| *at >= was)) {
+                latest = Some((at, begins));
+            }
         }
         for (n, ticket) in request.tickets.iter().enumerate() {
             if n > 0 || !request.threads.is_empty() {
@@ -1109,13 +1147,16 @@ impl<'a> Frame<'a> {
                 flow.marks.push(Mark::fill(rect, 0.0, flow.set.line));
                 flow.gap(18.0);
             }
+            let from = flow.y;
             self.ticket(flow, request, ticket);
+            flow.part("", ticket.id.clone(), from);
         }
         if request.threads.is_empty() {
             // (Mail has this button beside its own.)
             flow.gap(10.0);
             flow.buttons(&[self.put_away(request)]);
         }
+        latest.map(|(_, begins)| begins)
     }
 
     fn put_away(&self, request: &Request) -> Button<'static> {
@@ -1126,50 +1167,81 @@ impl<'a> Frame<'a> {
         }
     }
 
-    fn thread(
-        &self,
-        flow: &mut Flow,
-        request: &Request,
-        thread: &Thread,
-        named: bool,
-        inline: bool,
-    ) {
+    /// A thread as a mail program has it: its messages in the order they came, the
+    /// last one open and each before it a line that opens it. Returns where the last
+    /// begins.
+    fn thread(&self, flow: &mut Flow, request: &Request, thread: &Thread, named: bool) -> f32 {
         let (strong, soft) = (flow.set.strong, flow.set.soft);
         if named {
             flow.text(&thread.subject, strong, true);
             flow.gap(8.0);
         }
-        let earlier = thread.messages.len().saturating_sub(1);
-        let hides = inline && earlier > 0 && !self.win.shows_earlier(&thread.id);
-        if thread.left_out > 0 && !hides {
+        let count = thread.messages.len();
+        if count > 1 {
+            self.over_thread(flow, thread);
+            flow.gap(6.0);
+        }
+        if thread.left_out > 0 {
             let words = match thread.left_out {
                 1 => "1 earlier message is in Gmail".to_owned(),
                 n => format!("{n} earlier messages are in Gmail"),
             };
             flow.text(&words, soft, false);
-            flow.gap(12.0);
+            flow.gap(6.0);
         }
+        // (With many, those in the middle are only counted: the first says what it is
+        // about, and the last few what was said of late.)
+        let counted = if count > MESSAGES_LISTED && !self.win.shows_earlier(&thread.id) {
+            1..count - MESSAGES_LATE
+        } else {
+            0..0
+        };
+        let mut begins = flow.y;
+        let mut open_before = false;
+        let (mut skipped, mut files) = (0, 0);
         for (n, message) in thread.messages.iter().enumerate() {
-            if hides && n < earlier {
+            let open = self.win.shows_message(thread, n);
+            if !open && counted.contains(&n) {
+                skipped += 1;
+                files += message.attached.len();
                 continue;
             }
-            if n > 0 && !hides {
-                flow.gap(16.0);
+            if skipped > 0 {
+                let some =
+                    |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+                let words = match files {
+                    0 => some(skipped, "more message"),
+                    _ => some(skipped, "more message") + ", " + &some(files, "file"),
+                };
+                self.closed(flow, Do::Earlier(thread.id.clone()), &words, None);
+                (skipped, files, open_before) = (0, 0, false);
             }
-            self.message(flow, message, Some((&thread.id, n)));
+            if n > 0 && (open || open_before) {
+                flow.gap(if open && open_before { 16.0 } else { 10.0 });
+            }
+            begins = flow.y;
+            let place = Some((thread, n));
+            if open {
+                self.message(flow, message, place, n + 1 < count);
+            } else {
+                let does = Do::Message(thread.id.clone(), n);
+                self.closed(flow, does, writer(message), Some(message));
+                // (What is attached is what a session may need: it is there to be
+                // clicked all the same.)
+                if !message.attached.is_empty() {
+                    flow.gap(2.0);
+                    self.attached(flow, message, place);
+                    flow.gap(6.0);
+                }
+            }
+            flow.part(&thread.id, thread.mark(n), begins);
+            open_before = open;
         }
         if thread.messages.is_empty() {
             flow.text("This mail is empty.", soft, false);
         }
         flow.gap(14.0);
         let mut buttons = Vec::new();
-        let words = match earlier {
-            1 => "▸ 1 earlier message".to_owned(),
-            n => format!("▸ {n} earlier messages"),
-        };
-        if hides {
-            buttons.push(Button::new(&words, Do::Earlier(thread.id.clone())));
-        }
         if !thread.link.is_empty() {
             buttons.push(Button::new(
                 "open in Gmail",
@@ -1180,11 +1252,79 @@ impl<'a> Frame<'a> {
             buttons.push(self.put_away(request));
         }
         flow.buttons(&buttons);
+        begins
     }
 
-    /// Who wrote, when, and what.
-    fn message(&self, flow: &mut Flow, message: &Message, at: Option<(&String, usize)>) {
+    /// Over a thread of several messages: how many there are, and a button that opens
+    /// them all, or leaves only the last open.
+    fn over_thread(&self, flow: &mut Flow, thread: &Thread) {
+        let soft = flow.set.soft;
+        let count = thread.messages.len();
+        let all = (0..count).all(|n| self.win.shows_message(thread, n));
+        let words = if all { "only the latest" } else { "open all" };
+        let (w, h) = (flow.button_width(words), flow.button_height());
+        let x = flow.x + flow.w - w;
+        let said = format!("{} messages", count + thread.left_out);
+        let room = self.m.cols((x - flow.x - self.m.pt(12.0)).max(1.0));
+        let y = flow.y + self.m.pt(5.0);
+        flow.words(flow.x, y, vec![Span::new(said, soft)], room);
+        flow.button_at(
+            x,
+            flow.y,
+            &Button::new(words, Do::Whole(thread.id.clone())),
+            w,
+        );
+        flow.y += h;
+    }
+
+    /// A line in place of a message that is not open, or of several: who wrote, how
+    /// it begins, and when. A click opens it.
+    fn closed(&self, flow: &mut Flow, does: Do, who: &str, message: Option<&Message>) {
+        let m = self.m;
+        let (line, pad) = (m.line(), m.pt(4.0));
+        let (text_ink, soft) = (flow.set.text, flow.set.soft);
+        // (A little wider than the words, which stay in line with the others.)
+        let out = m.pt(8.0);
+        let rect = Rect::new(flow.x - out, flow.y, flow.w + 2.0 * out, line + 2.0 * pad);
+        let on = On::Do(does);
+        if flow.in_sight(rect.y, rect.h) {
+            if flow.hover == Some(&on) {
+                let behind = flow.set.button;
+                flow.marks.push(Mark::fill(rect, m.pt(6.0), behind));
+            }
+            let y = flow.y + pad;
+            let mut end = flow.x + flow.w;
+            if let Some(at) = message.and_then(|message| message.at) {
+                let when = Span::new(text::when(at, self.now), soft);
+                end = flow.words_right(end, y, when, 24) - m.pt(12.0);
+            }
+            let room = m.cols((end - flow.x).max(1.0));
+            // (Of a line that is short of room, how it begins goes first.)
+            let who = text::cut(who, (room / 2).max(12));
+            let ink = if message.is_some() { text_ink } else { soft };
+            let mut spans = vec![Span::new("▸ ", soft), Span::new(who, ink)];
+            if let Some(message) = message {
+                let begins = message.text.split_whitespace();
+                let begins = begins.take(room).collect::<Vec<_>>().join(" ");
+                spans.push(Span::new(format!("  {begins}"), soft));
+            }
+            flow.words(flow.x, y, spans, room);
+        }
+        flow.hits.push(Hit { rect, on });
+        flow.y += rect.h;
+    }
+
+    /// Who wrote, when, and what. One of those before the last `closes` again with a
+    /// click on who wrote it.
+    fn message(
+        &self,
+        flow: &mut Flow,
+        message: &Message,
+        at: Option<(&Thread, usize)>,
+        closes: bool,
+    ) {
         let (ink, soft) = (flow.set.text, flow.set.soft);
+        let top = flow.y;
         let when = message
             .at
             .map_or(String::new(), |at| text::when(at, self.now));
@@ -1196,7 +1336,15 @@ impl<'a> Frame<'a> {
         } else {
             Span::bold(writer(message), flow.set.ink(Hue::Blue))
         };
-        flow.words(flow.x, flow.y, vec![name], room);
+        let mut names = vec![name];
+        if let Some((thread, n)) = at.filter(|_| closes) {
+            names.insert(0, Span::new("▾ ", soft));
+            flow.hits.push(Hit {
+                rect: Rect::new(flow.x, top, flow.w, self.m.line()),
+                on: On::Do(Do::Message(thread.id.clone(), n)),
+            });
+        }
+        flow.words(flow.x, flow.y, names, room);
         flow.y += self.m.line();
         flow.gap(3.0);
         let said = message.text.trim_end();
@@ -1213,7 +1361,7 @@ impl<'a> Frame<'a> {
             && !message.quoted.trim().is_empty()
         {
             flow.gap(6.0);
-            let does = Do::Quoted(thread.clone(), n);
+            let does = Do::Quoted(thread.id.clone(), n);
             if self.win.shows_quoted(thread, n) {
                 flow.buttons(&[Button::new("▾ quoted text", does)]);
                 flow.gap(6.0);
@@ -1226,7 +1374,7 @@ impl<'a> Frame<'a> {
 
     /// What is attached to a message, by name and size. A click puts one with the
     /// prompt, and only then is it fetched.
-    fn attached(&self, flow: &mut Flow, message: &Message, at: Option<(&String, usize)>) {
+    fn attached(&self, flow: &mut Flow, message: &Message, at: Option<(&Thread, usize)>) {
         let chosen = self.win.chosen();
         let with = |id: &str| {
             let request = chosen.map(|r| r.id)?;
@@ -1258,7 +1406,7 @@ impl<'a> Frame<'a> {
             .map(|(file, words)| {
                 let does = match (with(&file.id), at) {
                     (Some(_), _) => Do::Detach(file.id.clone()),
-                    (None, Some((thread, n))) => Do::Attach(thread.clone(), n, file.id.clone()),
+                    (None, Some((thread, n))) => Do::Attach(thread.id.clone(), n, file.id.clone()),
                     (None, None) => Do::Detach(String::new()),
                 };
                 let on = at.is_some() && takes && file.bytes <= ATTACHED_MOST;
@@ -1322,7 +1470,7 @@ impl<'a> Frame<'a> {
             flow.text("Comments", soft, false);
             for (n, comment) in ticket.comments.iter().enumerate() {
                 flow.gap(if n == 0 { 6.0 } else { 14.0 });
-                self.message(flow, comment, None);
+                self.message(flow, comment, None, false);
             }
         }
         flow.gap(14.0);
@@ -2383,6 +2531,7 @@ impl<'a> Frame<'a> {
         let row_h = self.row_height();
         let sections = self.sections();
         let mut lines = Vec::new();
+        let mut latest = None;
         for (n, (section, count, folded, requests)) in sections.iter().enumerate() {
             if n > 0 {
                 flow.gap(10.0);
@@ -2395,7 +2544,9 @@ impl<'a> Frame<'a> {
             for request in requests {
                 let y = flow.y;
                 if opened.is_some_and(|o| o.id == request.id) {
-                    self.card(&mut flow, request);
+                    // (Of one that is under what can be seen nothing is being read.)
+                    let begins = self.card(&mut flow, request);
+                    latest = begins.filter(|_| y < flow.seen.end - 4.0 * m.line());
                     lines.push((request.id, y..flow.y));
                     flow.gap(8.0);
                     continue;
@@ -2426,11 +2577,15 @@ impl<'a> Frame<'a> {
         flow.gap(8.0);
         self.page.take(Area::List, place, scroll, flow);
         self.page.lines = lines;
+        let field = self.colours.field.clone();
+        self.latest_button(Area::List, place, latest, &field);
     }
 
-    /// A request opened in its place in the list, with the blue line round it.
-    fn card(&self, flow: &mut Flow, request: &Request) {
+    /// A request opened in its place in the list, with the blue line round it. Returns
+    /// where the last message of its mail begins.
+    fn card(&self, flow: &mut Flow, request: &Request) -> Option<f32> {
         let m = self.m;
+        let mut latest = None;
         let edge = (self.colours.outline, self.edge());
         let pane = self.colours.pane.clone();
         let over = std::mem::replace(&mut flow.set, pane);
@@ -2469,13 +2624,16 @@ impl<'a> Frame<'a> {
             flow.boxed(fill, thin, false, |flow| {
                 let field = self.colours.field.clone();
                 let over = std::mem::replace(&mut flow.set, field);
-                self.said(flow, request, true);
+                latest = self.said(flow, request);
                 flow.set = over;
             });
             flow.gap(16.0);
+            let from = flow.y;
             self.todo(flow, request);
+            flow.part("", String::new(), from);
         });
         flow.set = over;
+        latest
     }
 
     // ---- connections -------------------------------------------------------

@@ -1,7 +1,8 @@
 //! The colours of Adjutant's window: the list is on the app's own dark ground, as
 //! the stack of the main window is, and what is chosen on the ground of the theme
-//! the terminals are in. So there are two sets, each made plain enough to read on
-//! the ground it is for, whatever the theme.
+//! the terminals are in, taken halfway to black (or of a light one to white): there is
+//! much to read there, most of it small. So there are two sets, each made plain enough
+//! to read on the ground it is for, whatever the theme.
 
 use crate::theme::{Rgb, Theme, contrast};
 
@@ -9,6 +10,10 @@ use crate::theme::{Rgb, Theme, contrast};
 /// it: those to be read, and what is no letter (a line, an edge).
 pub const READ: f64 = 4.5;
 pub const SOFT: f64 = 3.0;
+/// And as far as it is to be where the grounds allow it: what is read, and what is set
+/// back beside that.
+const CLEAR: f64 = 11.0;
+const CLEAR_SOFT: f64 = 7.0;
 
 /// Behind everything: the ground of the app's windows.
 pub const GROUND: Rgb = [11, 12, 15];
@@ -123,11 +128,11 @@ fn towards(far: Rgb, colour: Rgb, behind: Rgb, least: f64) -> Rgb {
 impl Set {
     fn of(ground: Rgb, letters: Rgb) -> Self {
         let light = contrast([0; 3], ground) > contrast([255; 3], ground);
-        let strong = plain(letters, ground, READ);
+        let strong = plain(letters, ground, CLEAR + 1.0);
         let far = far_from(ground);
         // (On a ground halfway between black and white a button is made the other way,
         // or nothing could be read on it.)
-        let part = if light { 0.10 } else { 0.09 };
+        let part = if light { 0.12 } else { 0.15 };
         let button = Some(mix(ground, strong, part))
             .filter(|button| contrast(far, *button) >= READ)
             .unwrap_or_else(|| mix(ground, far.map(|c| 255 - c), part));
@@ -149,14 +154,14 @@ impl Set {
         Self {
             ground,
             strong,
-            text: on(0.86, READ),
+            text: on(0.95, CLEAR),
             // (Set back, but small, and much of it is what the user goes by.)
-            soft: on(0.52, READ),
-            line: mix(ground, strong, 0.14),
+            soft: on(0.62, CLEAR_SOFT),
+            line: mix(ground, strong, 0.30),
             button,
-            pointed: mix(ground, strong, 0.20),
+            pointed: mix(ground, strong, 0.27),
             field,
-            field_edge: mix(ground, strong, 0.20),
+            field_edge: mix(ground, strong, 0.42),
             picked: mix(field, BLUE, 0.35),
             light,
         }
@@ -227,7 +232,8 @@ impl Colours {
 
     pub fn of(theme: &Theme) -> Self {
         let around = Set::of(GROUND, [0xe8, 0xea, 0xee]);
-        let pane = Set::of(theme.background, theme.foreground);
+        let end = 255 - far_from(theme.background)[0];
+        let pane = Set::of(mix(theme.background, [end; 3], 0.5), theme.foreground);
         let field = Set::of(pane.field, theme.foreground);
         // (Seen against both grounds it runs between.)
         let outline = [BLUE, mix(BLUE, [0; 3], 0.25), mix(BLUE, [255; 3], 0.3)]
@@ -296,7 +302,9 @@ mod tests {
                     read(ink, behind, "a bar");
                 }
             }
-            assert_eq!(c.pane.ground, theme.background);
+            // (What is chosen is further from its letters than a terminal is.)
+            let far = far_from(theme.background);
+            assert!(contrast(far, c.pane.ground) >= contrast(far, theme.background));
             assert!(contrast(c.outline, GROUND) >= SOFT, "{}", theme.name);
             for pointed in [false, true] {
                 let (ink, behind) = c.first(pointed);

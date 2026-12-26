@@ -37,6 +37,7 @@ mod protocol;
 mod pty;
 mod reading;
 mod remote;
+mod repos;
 mod runners;
 mod santa;
 mod search;
@@ -169,7 +170,7 @@ Testing (no window):
                        has it) | on:adjutant | shot:adjutant:FILE |
                        window:adjutant:... (it is to be on in the config,
                        and what it has is made up: HEXCODE_ADJUTANT=usual,
-                       nothing, unconnected or crowded) |
+                       nothing, unconnected, crowded or long) |
                        pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
                        pet:winter[:N|:longest|:KIND] (KIND: any, starting,
                        light, heavy, storm, easing, deep, evening, dark,

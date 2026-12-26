@@ -623,7 +623,7 @@ fn a_long_mail_that_was_scrolled_through_is_not_kept_in_pictures() {
     let mut view = (*w.win().view).clone();
     let request = Arc::make_mut(&mut view.requests[0]);
     let thread = Arc::make_mut(&mut request.threads[0]);
-    thread.messages[0].text = (0..4300)
+    thread.messages.last_mut().unwrap().text = (0..4300)
         .map(|n| format!("The totals at checkout {n} are off with a gift card and code. "))
         .collect();
     let (window, desk) = engine::pair(Arc::new(|| {}));
@@ -2270,4 +2270,216 @@ fn what_the_window_tells_of_a_mac_that_has_not_answered_is_only_that_there_is_a_
         .map(|p| (p.place.dir.as_str(), p.last, p.stale))
         .collect();
     assert_eq!(studio, [("~/fav", None, None)]);
+}
+
+// ---- the repositories on another Mac -------------------------------------------
+
+/// One machine, `mini`, whose agent knows `list-repos`: it runs what is in `repos-does`.
+fn mini_with(name: &str) -> Option<(Alone, Place_)> {
+    let (mut w, place) = with_machines(name)?;
+    let version = remote::agent_version().unwrap();
+    let agent = place.dir.join(".local/share/hexcode");
+    program(
+        &agent.join(format!("hexcode-agent-{version}")),
+        "#!/bin/sh\necho \"$1\" >> \"$HOME/asked-six\"\ncase \"$1\" in\n\
+         list-work) [ -e \"$HOME/deaf\" ] && exit 9; cat \"$HOME/worked\";;\n\
+         list-repos) [ -e \"$HOME/repos-does\" ] || exit 2; . \"$HOME/repos-does\";;\n\
+         *) exit 2;;\nesac\n",
+    );
+    let worked = crate::history::Answer {
+        now: 1_000,
+        ..Default::default()
+    };
+    fs::write(place.dir.join("worked"), worked.to_json() + "\n").unwrap();
+    repos_do(&place, r#"echo '{"repos":[{"dir":"~/work/api"}]}'"#);
+    w.options.config.machines.truncate(1);
+    w.adjutant.as_deref_mut().unwrap().macs.for_test = true;
+    Some((w, place))
+}
+
+fn repos_do(place: &Place_, what: &str) {
+    fs::write(place.dir.join("repos-new"), format!("{what}\n")).unwrap();
+    fs::rename(place.dir.join("repos-new"), place.dir.join("repos-does")).unwrap();
+}
+
+fn times_asked(place: &Place_, what: &str) -> usize {
+    let asked = fs::read_to_string(place.dir.join("asked-six")).unwrap_or_default();
+    asked.lines().filter(|line| *line == what).count()
+}
+
+/// Ask once more, and wait for the answer to be in.
+fn look_once(w: &mut Alone, place: &Place_) {
+    let before = times_asked(place, "list-work");
+    w.look_at_macs(true);
+    w.wait("a look", |_| times_asked(place, "list-work") > before);
+    w.for_a_while();
+}
+
+/// At its start, and then once a day: not each time it could not be reached for a moment.
+#[test]
+fn a_mac_that_was_out_of_reach_for_a_moment_does_not_search_its_disk_again() {
+    let Some((mut w, place)) = mini_with("again") else {
+        return;
+    };
+    look_once(&mut w, &place);
+    assert_eq!(times_asked(&place, "list-repos"), 1);
+    look_once(&mut w, &place);
+    assert_eq!(
+        times_asked(&place, "list-repos"),
+        1,
+        "it was only just done"
+    );
+    for _ in 0..2 {
+        fs::write(place.dir.join("deaf"), "").unwrap();
+        look_once(&mut w, &place);
+        fs::remove_file(place.dir.join("deaf")).unwrap();
+        look_once(&mut w, &place);
+    }
+    assert_eq!(times_asked(&place, "list-repos"), 1, "within a few seconds");
+    drop(w);
+}
+
+/// What was worked on there is known as soon as it is told, however long the look over
+/// the disk takes.
+#[test]
+fn what_was_worked_on_is_not_kept_back_by_a_slow_search() {
+    let Some((mut w, place)) = mini_with("slow") else {
+        return;
+    };
+    let worked = crate::history::Worked {
+        dir: "~/shop/storefront".to_owned(),
+        modified: 9,
+        origin: None,
+        talks: vec![talk(ID, &place.shop(), false)],
+    };
+    let answer = crate::history::Answer {
+        now: 1_000,
+        worked: vec![crate::history::Of::Anew(Some(7), worked)],
+        more: false,
+    };
+    fs::write(place.dir.join("worked"), answer.to_json() + "\n").unwrap();
+    repos_do(&place, r#"sleep 5; echo '{"repos":[]}'"#);
+    w.look_at_macs(true);
+    w.wait("the question", |_| times_asked(&place, "list-work") == 1);
+    let since = Instant::now();
+    w.wait("the answer", |w| w.win().titles.contains_key(ID));
+    let after = since.elapsed();
+    assert!(after < Duration::from_secs(2), "it took {after:?}");
+    drop(w);
+}
+
+/// An agent from before does not know the question. It is brought up to date a moment
+/// later, when a session is connected.
+#[test]
+fn a_mac_whose_agent_was_just_brought_up_to_date_is_asked() {
+    let Some((mut w, place)) = mini_with("old") else {
+        return;
+    };
+    fs::rename(place.dir.join("repos-does"), place.dir.join("later")).unwrap();
+    look_once(&mut w, &place);
+    assert_eq!(w.repos_known("mini"), 0);
+    fs::rename(place.dir.join("later"), place.dir.join("repos-does")).unwrap();
+    // (As its session's connection has it, or the next look ten minutes later.)
+    look_once(&mut w, &place);
+    look_once(&mut w, &place);
+    assert_eq!(w.repos_known("mini"), 1, "not for a day");
+    drop(w);
+}
+
+/// The window is closed with the list open in it (Cmd+W): nobody chooses any more.
+#[test]
+fn a_list_in_a_window_that_was_closed_has_no_disk_searched_every_hour() {
+    let Some((mut w, place)) = mini_with("closed") else {
+        return;
+    };
+    look_once(&mut w, &place);
+    w.lay();
+    w.win()
+        .does_for_test(engine::page::Do::Choose(engine::page::Choosing::Request));
+    assert!(w.win().is_choosing_a_place());
+    w.close_adjutant();
+    w.for_a_while();
+    let before = times_asked(&place, "list-repos");
+    assert_eq!(before, 1);
+    for hours in 1..4 {
+        w.repos_looked_for_ago(Duration::from_secs(3601));
+        w.for_a_while();
+        let asked = times_asked(&place, "list-repos");
+        assert_eq!(asked, before, "{hours} hours later, with no window");
+    }
+    drop(w);
+}
+
+/// Nothing goes round and round: a machine that never answers, one that says nonsense,
+/// one that fails, while the list is open. This passes.
+#[test]
+fn no_loop_while_the_list_is_open() {
+    let Some((mut w, place)) = mini_with("loop") else {
+        return;
+    };
+    w.lay();
+    w.win()
+        .does_for_test(engine::page::Do::Choose(engine::page::Choosing::Request));
+    for does in ["exit 7", "echo nonsense", "exit 2"] {
+        repos_do(&place, does);
+        w.repos_looked_for_ago(Duration::from_secs(3601));
+        let (work, repos) = (
+            times_asked(&place, "list-work"),
+            times_asked(&place, "list-repos"),
+        );
+        w.look_at_macs(true);
+        for _ in 0..3 {
+            w.for_a_while();
+        }
+        let work = times_asked(&place, "list-work") - work;
+        let repos = times_asked(&place, "list-repos") - repos;
+        assert!(work <= 2 && repos <= 3, "{does}: {work} {repos}");
+    }
+    fs::write(place.dir.join("deaf"), "").unwrap();
+    let work = times_asked(&place, "list-work");
+    w.look_at_macs(true);
+    for _ in 0..3 {
+        w.for_a_while();
+    }
+    let work = times_asked(&place, "list-work") - work;
+    assert!(work <= 2, "{work}");
+    drop(w);
+}
+
+/// "If you keep repositories in one of those, add the folder to your repository folders":
+/// then it is looked into, and not only tomorrow.
+#[test]
+fn a_repository_folder_that_is_added_is_looked_into_when_the_list_is_opened() {
+    let Some((mut w, place)) = mini_with("roots") else {
+        return;
+    };
+    look_once(&mut w, &place);
+    assert_eq!(times_asked(&place, "list-repos"), 1);
+    w.options.config.repo_roots.push("~/more".to_owned());
+    w.lay();
+    w.win()
+        .does_for_test(engine::page::Do::Choose(engine::page::Choosing::Request));
+    look_once(&mut w, &place);
+    assert_eq!(times_asked(&place, "list-repos"), 2);
+    drop(w);
+}
+
+/// The folders are changed while it looks in those of before: once more, and no oftener.
+#[test]
+fn folders_changed_during_a_search_are_searched_once() {
+    let Some((mut w, place)) = mini_with("during") else {
+        return;
+    };
+    repos_do(&place, r#"sleep 2; echo '{"repos":[]}'"#);
+    w.lay();
+    w.win()
+        .does_for_test(engine::page::Do::Choose(engine::page::Choosing::Request));
+    w.look_at_macs(true);
+    w.wait("the search", |_| times_asked(&place, "list-repos") == 1);
+    w.options.config.repo_roots.push("~/more".to_owned());
+    for _ in 0..8 {
+        w.for_a_while();
+    }
+    assert_eq!(times_asked(&place, "list-repos"), 2);
+    drop(w);
 }

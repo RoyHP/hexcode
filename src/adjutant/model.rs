@@ -127,9 +127,22 @@ pub struct Thread {
     pub link: String,
 }
 
+impl Thread {
+    /// What one of its messages is known by, while others come and go around it: Gmail's
+    /// id or, of one that was kept without, which it is of all there are.
+    pub fn mark(&self, n: usize) -> String {
+        match self.messages.get(n).map(|message| message.id.as_str()) {
+            Some("") | None => format!("#{}", self.left_out + n),
+            Some(id) => id.to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Message {
+    /// Gmail's own, of a mail.
+    pub id: String,
     pub from: String,
     pub address: String,
     /// The user wrote it.
@@ -197,6 +210,8 @@ pub struct Project {
     pub conversations: Vec<Conversation>,
     /// Since when this is all that is known, its machine being out of reach.
     pub stale: Option<SystemTime>,
+    /// It is only there: nobody has worked in it with Claude Code, or named it.
+    pub unused: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

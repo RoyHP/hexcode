@@ -248,10 +248,15 @@ pub enum Do {
     Restore,
     /// A page in the browser.
     Browse(String),
-    /// What an earlier message is quoted as, by its thread and place in it; and
-    /// the messages before the last, in the narrow form.
+    /// What is quoted in a message, by its thread and its place in that.
     Quoted(String, usize),
+    /// Open one of the messages before the last, or close it again; have those that
+    /// are only counted shown, a line to each; and open or close all of a thread.
+    Message(String, usize),
     Earlier(String),
+    Whole(String),
+    /// Go to the last message.
+    Latest,
     Comment(String),
     SendComment(String),
     LeaveComment,
@@ -365,9 +370,24 @@ pub struct Page {
     pub orders: Vec<(u64, Range<f32>)>,
     /// And each entry of a list to choose from in that.
     pub entries: Vec<Range<f32>>,
+    /// Where the last message of the request that is shown begins, in the part of
+    /// the window it is in.
+    pub latest: Option<(Area, f32)>,
+    /// Where each part of it is: its messages, its tickets and what there is to do.
+    pub parts: Option<(Area, Vec<Part>)>,
     /// Everything in it that will be said otherwise by itself is so by then: in
     /// so many seconds.
     pub stale_in: Option<u64>,
+}
+
+/// A part of what is shown of a request, and where it is in its column.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// The thread of a message, and else nothing.
+    pub thread: String,
+    /// What a message is known by in its thread, or a ticket.
+    pub mark: String,
+    pub at: Range<f32>,
 }
 
 impl Page {
@@ -412,6 +432,9 @@ impl Page {
         if let Some(mut caret) = flow.caret {
             caret.y += dy;
             self.caret = Some((caret, Some(area)));
+        }
+        if !flow.parts.is_empty() {
+            self.parts = Some((area, flow.parts));
         }
         self.areas.push(AreaAt {
             area,
@@ -515,6 +538,7 @@ pub struct Flow<'a> {
     pub hits: Vec<Hit>,
     pub fields: Vec<FieldAt>,
     pub caret: Option<Rect>,
+    pub parts: Vec<Part>,
 }
 
 impl<'a> Flow<'a> {
@@ -539,11 +563,21 @@ impl<'a> Flow<'a> {
             hits: Vec::new(),
             fields: Vec::new(),
             caret: None,
+            parts: Vec::new(),
         }
     }
 
     pub fn gap(&mut self, points: f32) {
         self.y += self.m.pt(points);
+    }
+
+    /// What was put into the column since `from` is one part of it.
+    pub fn part(&mut self, thread: &str, mark: String, from: f32) {
+        self.parts.push(Part {
+            thread: thread.to_owned(),
+            mark,
+            at: from..self.y,
+        });
     }
 
     pub fn in_sight(&self, y: f32, h: f32) -> bool {

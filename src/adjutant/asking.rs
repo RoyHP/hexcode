@@ -11,13 +11,16 @@
 //! is no answer, and a text that is one is never looked up as if it were a number, a
 //! path or a name of something.
 
-use std::time::{Duration, SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Message, Order, Place, Target,
+    Message, Order, Place, Project, Target,
     mail::{bare_subject, cut, line},
     places::{self, Atlas, place_of},
     plain,
@@ -33,6 +36,7 @@ pub const WRITER: &str = "claude-sonnet-5-6";
 const SORT_MOST: usize = 16_000;
 const WRITE_MOST: usize = 30_000;
 const PLACES_MOST: usize = 60;
+const UNUSED_MOST: usize = 60;
 const TARGETS_MOST: usize = 80;
 pub const CANDIDATES: usize = 20;
 /// The longest a prompt is.
@@ -319,22 +323,59 @@ fn calendar(user: &User) -> String {
 }
 
 /// The projects there are, by number, each with the machines it is on; and for each
-/// number a place it stands for.
-fn projects(marks: &Marks, known: &Atlas) -> (String, Vec<Place>) {
-    let (mut list, mut choices) = (String::new(), Vec::new());
-    for group in known.groups().take(PLACES_MOST) {
-        choices.push(group[0].place.clone());
-        let places: Vec<String> = group.iter().take(6).map(|p| written(&p.place)).collect();
-        list += &format!("{}. {}\n", choices.len(), places.join(", also "));
-    }
-    let text = match list.is_empty() {
-        true => "There are no projects to choose from.\n\n".to_owned(),
-        false => {
-            "The projects USER works in, those worked in most lately first:\n".to_owned()
-                + &marks.block("projects", &list)
+/// number a place it stands for. Apart from them the repositories in which nothing was
+/// done yet: of those there may be hundreds, so first the ones that are named in what was
+/// `said`, and then some of every machine.
+fn projects(marks: &Marks, known: &Atlas, said: &str) -> (String, Vec<Place>) {
+    let (unused, used): (Vec<_>, Vec<_>) =
+        (known.groups()).partition(|group| group.iter().all(|project| project.unused));
+    let mut choices: Vec<Place> = Vec::new();
+    let mut list = |groups: &mut dyn Iterator<Item = Vec<&Project>>| {
+        let mut list = String::new();
+        for group in groups {
+            choices.push(group[0].place.clone());
+            let places: Vec<String> = group.iter().take(6).map(|p| written(&p.place)).collect();
+            list += &format!("{}. {}\n", choices.len(), places.join(", also "));
         }
+        list
     };
+    let used = list(&mut used.into_iter().take(PLACES_MOST));
+    let said = in_words(said);
+    let mut of_machine: HashMap<&Option<String>, usize> = HashMap::new();
+    let mut unused: Vec<(bool, usize, Vec<&Project>)> = (unused.into_iter())
+        .map(|group| {
+            let place = &group[0].place;
+            let nth = of_machine.entry(&place.machine).or_default();
+            *nth += 1;
+            let name = in_words(place.dir.rsplit('/').next().unwrap_or_default());
+            (name.trim().is_empty() || !said.contains(&name), *nth, group)
+        })
+        .collect();
+    unused.sort_by_key(|(unnamed, nth, _)| (*unnamed, *nth));
+    let unused = unused.into_iter().map(|(.., group)| group);
+    let unused = list(&mut unused.take(UNUSED_MOST));
+    let mut text = String::new();
+    if !used.is_empty() {
+        text += "The projects USER works in, those worked in most lately first:\n";
+        text += &marks.block("projects", &used);
+    }
+    if !unused.is_empty() {
+        text += "Other repositories on USER's machines, in which Claude Code was not used \
+                 yet. Each can be the project as well, by its number:\n";
+        text += &marks.block("repositories", &unused);
+    }
+    if text.is_empty() {
+        text += "There are no projects to choose from.\n\n";
+    }
     (text, choices)
+}
+
+/// A text in small letters with one space around each word, to find a name in, however
+/// that is written: `invoice-export` is there as `Invoice Export`.
+fn in_words(text: &str) -> String {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    words.fold(" ".to_owned(), |all, word| all + &word.to_lowercase() + " ")
 }
 
 /// A place in words: `storefront (~/work/storefront on mini)`.
@@ -467,22 +508,23 @@ pub enum Subject<'a> {
 /// Ask where something stands.
 pub fn sort(user: &User, subject: Subject, known: &Atlas) -> (Question, Choices) {
     let marks = Marks::new();
-    let (list, choices) = projects(&marks, known);
+    let (people, said) = match subject {
+        Subject::Mail(letters) => {
+            let said = conversation(&marks, letters, user.name(), SORT_MOST);
+            (
+                marks.block("people", &people(letters)),
+                marks.block("mail", &said),
+            )
+        }
+        Subject::Ticket(slip) => (
+            "There is no list of people for a ticket.\n\n".to_owned(),
+            marks.block("ticket", &ticket(&marks, slip, user.name(), SORT_MOST)),
+        ),
+    };
+    let (list, choices) = projects(&marks, known, &said);
     let mut about = marks.opening() + &today(user) + &calendar(user);
     about += &list.replace("USER", user.name());
-    match subject {
-        Subject::Mail(letters) => {
-            about += &marks.block("people", &people(letters));
-            about += &marks.block(
-                "mail",
-                &conversation(&marks, letters, user.name(), SORT_MOST),
-            );
-        }
-        Subject::Ticket(slip) => {
-            about += "There is no list of people for a ticket.\n\n";
-            about += &marks.block("ticket", &ticket(&marks, slip, user.name(), SORT_MOST));
-        }
-    }
+    about += &(people + &said);
     about += &format!("Where does this stand for {}?", user.name());
     let question = Question {
         model: SORTER,
@@ -639,7 +681,8 @@ pub fn write(
     tickets: &[&Slip],
 ) -> (Question, Choices) {
     let marks = Marks::new();
-    let (list, places) = projects(&marks, known);
+    let said = brief.blocks(&marks, user);
+    let (list, places) = projects(&marks, known, &said);
     let mut about = marks.opening() + &today(user) + &list.replace("USER", user.name());
     about += &conversations(&marks, likely, known, user).replace("USER", user.name());
     let mut list = String::new();
@@ -652,7 +695,7 @@ pub fn write(
         true => "There are no tickets to choose from.\n\n".to_owned(),
         false => marks.block("tickets", &list),
     };
-    about += &brief.blocks(&marks, user);
+    about += &said;
     if let Some(target) = brief.target {
         about += &format!("It is to be opened in {}.\n\n", written(place_of(target)));
     }

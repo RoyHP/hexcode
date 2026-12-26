@@ -103,6 +103,7 @@ pub struct Standin {
     pub port: u16,
     asked: Arc<Mutex<Vec<Asked>>>,
     over: Arc<AtomicBool>,
+    listens: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Standin {
@@ -115,7 +116,7 @@ impl Standin {
         );
         let answers: Arc<Answers> = Arc::new(answers);
         let (heard, ended) = (asked.clone(), over.clone());
-        std::thread::spawn(move || {
+        let listens = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if ended.load(Relaxed) {
                     return;
@@ -132,6 +133,7 @@ impl Standin {
             port,
             asked,
             over,
+            listens: Some(listens),
         }
     }
 
@@ -150,7 +152,13 @@ impl Standin {
 impl Drop for Standin {
     fn drop(&mut self) {
         self.over.store(true, Relaxed);
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        // (Gone is gone: whoever asks after this finds nobody, and not a door that is
+        // just being shut.)
+        if TcpStream::connect(("127.0.0.1", self.port)).is_ok()
+            && let Some(listens) = self.listens.take()
+        {
+            let _ = listens.join();
+        }
     }
 }
 

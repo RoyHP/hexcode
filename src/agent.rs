@@ -247,6 +247,19 @@ pub fn main() {
             let _ = writeln!(io::stdout(), "{}", list_dirs(&args[1..]));
             0
         }
+        // The repositories there are here, whether or not they were ever worked in
+        // (see `repos`), given the settings' repository folders.
+        Some("list-repos") => {
+            end_after(crate::remote::ANSWER_DEADLINE + Duration::from_secs(15));
+            let roots: Vec<String> = args
+                .get(1)
+                .and_then(|hex| protocol::from_hex(hex))
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            let said = crate::repos::to_json(&crate::repos::here(&roots, true)) + "\n";
+            let _ = send_eased(said.as_bytes(), &mut io::stdout().lock(), told_come());
+            0
+        }
         // Past conversations: the projects that have any or, given a
         // project, its conversations.
         Some("list-history") => {

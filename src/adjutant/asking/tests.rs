@@ -599,3 +599,81 @@ fn a_basis_changes_with_what_it_is_made_of_and_with_nothing_else() {
     // (Kept in files: it has to be the same for the next version.)
     assert_eq!(basis(["a"]), 4_708_286_731_854_300_418);
 }
+
+// ---- repositories nobody has worked in yet -------------------------------------
+
+fn unused_at(machine: Option<&str>, dir: &str) -> Project {
+    Project {
+        place: Place {
+            machine: machine.map(str::to_owned),
+            dir: dir.to_owned(),
+        },
+        origin: Some(format!(
+            "example.com/acme/{}",
+            dir.rsplit('/').next().unwrap()
+        )),
+        unused: true,
+        ..Project::default()
+    }
+}
+
+/// Of repositories nobody worked in, those of the first Mac leave no room for the others'.
+#[test]
+fn the_repositories_of_one_mac_do_not_crowd_out_those_of_another() {
+    let mut told: Vec<Project> = (0..220)
+        .map(|n| unused_at(None, &format!("~/archive/client-work/project-{n:03}")))
+        .collect();
+    told.push(unused_at(Some("mini"), "~/work/invoice-export"));
+    let mut known = Atlas::default();
+    known.take(told, now());
+    let mail = letters(vec![message(
+        "Dana Whitfield",
+        "The invoice-export job fails since Monday, could you look?",
+        60,
+    )]);
+    let (question, _) = sort(&user(), Subject::Mail(&mail), &known);
+    assert!(question.about.contains("invoice-export (~/work"));
+}
+
+/// The list is said to be of what the user works in, "those worked in most lately first".
+#[test]
+fn what_was_never_worked_in_is_not_said_to_be() {
+    let mut known = Atlas::default();
+    known.take(vec![unused_at(None, "~/work/never-touched")], now());
+    let mail = letters(vec![message("Dana Whitfield", "Hello?", 60)]);
+    let (question, _) = sort(&user(), Subject::Mail(&mail), &known);
+    assert!(question.about.contains("never-touched"));
+    assert!(
+        !question
+            .about
+            .contains("The projects Priya works in, those worked in most lately"),
+        "{}",
+        question.about
+    );
+}
+
+/// However many there are, what is sent with each mail has a bound.
+#[test]
+fn of_very_many_repositories_only_some_are_told_of() {
+    let mail = letters(vec![message("Dana Whitfield", "Hello?", 60)]);
+    for (count, macs) in [(60, 1), (200, 1), (200, 3), (1000, 3)] {
+        let machines = [None, Some("mini"), Some("studio")];
+        let told: Vec<Project> = (machines[..macs].iter())
+            .flat_map(|machine| {
+                (0..count).map(move |n| {
+                    let mut one = unused_at(*machine, &format!("~/work/team/project-{n:04}"));
+                    if n % 4 == 0 {
+                        one.origin = None;
+                    }
+                    one
+                })
+            })
+            .collect();
+        let mut known = Atlas::default();
+        known.take(told, now());
+        let (question, choices) = sort(&user(), Subject::Mail(&mail), &known);
+        assert_eq!(choices.projects.len(), 60);
+        let long = question.about.len();
+        assert!(long < 12_000, "{count} on {macs}: {long}");
+    }
+}
