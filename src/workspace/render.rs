@@ -1400,7 +1400,7 @@ mod tests {
                  printf '\\033]0;title %s\\a\\033[?2026h%s ' $i $i; printf 'x\\033[?2026l\\r\\n'; \
                  sleep 0.0$((n % 6 + 1)); n=$((n * 7 + 3)); n=$((n % 9973)); done; \
                  printf 'the end'; sleep 100";
-            sessions(&mut w, 5, script);
+            let ids = sessions(&mut w, 5, script);
             let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
             let mut app = Loop::new();
             let mut x = seed;
@@ -1443,6 +1443,16 @@ mod tests {
                 w.pop_in(id);
             }
             app.cover(&mut w, false);
+            // (They have all said their last, which takes a slow Mac a while.)
+            let ended = |w: &Workspace| {
+                let said = |id| w.slot(id).is_some_and(|s| s.session.title() == "title 50");
+                ids.iter().all(|id| said(*id))
+            };
+            let end = Instant::now() + Duration::from_secs(60);
+            while !ended(&w) {
+                app.run(&mut w, &to, 100);
+                assert!(Instant::now() < end, "they are not done");
+            }
             app.run(&mut w, &to, 1500);
             let left = stale(&w);
             assert!(
