@@ -1254,9 +1254,20 @@ mod tests {
         let ids = sessions(&mut w, 1, script);
         w.activate(ids[0]);
         let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
-        drawn_for(&mut w, &to, 1500);
-        let (frames, ..) = drawn_for(&mut w, &to, 1000);
-        assert!(frames >= 15, "{frames} frames in a second");
+        drawn_for(&mut w, &to, 700);
+        let end = Instant::now() + Duration::from_secs(30);
+        for _ in 0..5 {
+            let before = w.slot(ids[0]).unwrap().last_draw;
+            while w.slot(ids[0]).unwrap().last_draw == before {
+                // (The previews have just been drawn, which is nothing to it.)
+                w.previews.drawn = Some(Instant::now());
+                if w.pump() {
+                    w.render(&to).unwrap();
+                }
+                assert!(Instant::now() < end, "what it prints is not drawn");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     #[test]
@@ -1388,6 +1399,8 @@ mod tests {
         w.options.config.pet = false;
     }
 
+    /// (That a preview is drawn with no other reason for a frame, the snow's say, is for
+    /// `the_last_word_of_a_preview…`.)
     #[test]
     fn nothing_is_left_stale_whatever_is_done_to_the_window_meanwhile() {
         for (seed, cold) in [(1u32, false), (2, true)] {
@@ -1620,5 +1633,49 @@ mod tests {
         let before = slot.last_draw;
         w.render(&to).unwrap();
         assert!(w.slot(ids[0]).unwrap().last_draw > before);
+    }
+
+    /// One preview prints a last word just after all were drawn, and nothing else happens: the
+    /// wake-up that `pump` asks for is all that can have it drawn.
+    #[test]
+    fn the_last_word_of_a_preview_is_drawn_with_nothing_else_to_draw_it() {
+        let Some(mut w) = workspace() else { return };
+        w.options.config.pet = false;
+        // (Whatever month it is: the snow's frames would have it drawn.)
+        w.season.keep(None);
+        w.options.config.snow = false;
+        let first = w.stack[0];
+        let dir = std::env::temp_dir().join(format!("hexcode-last-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let there = dir.display();
+        let script = format!(
+            "printf one; until [ -e '{there}/a' ]; do sleep 0.02; done; printf ' last'; sleep 100"
+        );
+        let id = sessions(&mut w, 1, &script)[0];
+        w.activate(first);
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        let mut app = Loop::new();
+        // (Until it has its first picture, and nothing asks for a frame any more.)
+        let end = Instant::now() + Duration::from_secs(30);
+        while app.ask || app.due.is_some() || !w.slot(id).unwrap().surface.has_content() {
+            app.turn(&mut w, &to);
+            assert!(Instant::now() < end, "it never came to rest");
+        }
+        let before = w.slot(id).unwrap().last_draw;
+        std::fs::write(dir.join("a"), "").unwrap();
+        while !w.slot(id).unwrap().session.needs_frame() && w.slot(id).unwrap().last_draw == before
+        {
+            // (All were drawn a moment ago, whenever it comes.)
+            w.previews.drawn = Some(Instant::now());
+            app.turn(&mut w, &to);
+            assert!(Instant::now() < end, "it said nothing");
+        }
+        assert_eq!(w.slot(id).unwrap().last_draw, before, "it was to wait");
+        let end = Instant::now() + Duration::from_secs(5);
+        while w.slot(id).unwrap().last_draw == before {
+            app.turn(&mut w, &to);
+            assert!(Instant::now() < end, "its last word is not shown");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
