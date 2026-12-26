@@ -336,6 +336,12 @@ impl Player {
         self.sound_on
     }
 
+    /// Whether its sound is what is to be heard now: also in the moments it has nothing to
+    /// go on with, or is being moved to another place.
+    pub fn sounds(&self) -> bool {
+        self.sound_on && self.runs() && self.ended().is_none()
+    }
+
     /// Where in the film it is.
     pub fn place(&self, now: Instant) -> u64 {
         let length = self.about().map_or(0, |about| about.length).max(1);

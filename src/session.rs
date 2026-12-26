@@ -1207,6 +1207,12 @@ impl Session {
             .unwrap_or(0)
     }
 
+    /// Whether the program is in the middle of a synchronized update: what it shows is not
+    /// to be drawn until that ends (see `take_frame`).
+    pub fn holds_its_output(&self) -> bool {
+        self.mode(Mode::SYNC_OUTPUT)
+    }
+
     fn mode(&self, mode: Mode) -> bool {
         self.term.mode(mode).unwrap_or(false)
     }

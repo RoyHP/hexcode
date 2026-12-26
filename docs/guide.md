@@ -451,6 +451,16 @@ as the ordinary window it was before. Its place is kept in
 `~/.config/hexcode/window.json`; remove that file to start from the first
 size again.
 
+**HexCode > About HexCode** in the menu bar opens a small window with the
+version, the credits and a tune, "Unreal Superhero 3" by Rez & Kenët (click
+its credit for its page). The tunnel behind them is the tune itself: a lit
+hexagon is a note, and it is heard where the bright ring is. **M**, or the
+loudspeaker in the corner, turns the tune off and on, which is remembered. It
+gives way by itself to a dictation and to a video with its sound on, and
+stops when the window is closed or cannot be seen. **Esc** or **Cmd+W** closes
+the window. With **Reduce motion** on in System Settings the picture stands
+still, with all of its words there to be read.
+
 ## A session in a window of its own
 
 A session can be taken out of the app's window into a small window of its
@@ -2196,7 +2206,7 @@ alone or with how it is `said`. Each season has a row in the settings, under "Se
 it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling
-faster, bigger near you and smaller far off, driven sideways by the wind in gusts (the first storm comes within the first hour). They never cover text, and they stop while the window is covered or minimized (a
+faster, bigger near you and smaller far off, driven sideways by the wind in gusts (the first storm comes within the first hour). They never cover text, and they stop while the window is covered or minimized, and hang still while the Mac is in Low Power Mode, as do presents that float; what lies goes on lying (a
 storm that was on then is still on when the window is seen again). Some of it settles: a thin layer, a pixel or two deep, along the tops
 of the full-size windows and along the bottom of the app's window, under the sessions. After a storm it is deep: along the bottom a bank
 that rises to the windows' edge, behind the "prompts" tag and the stack's "+" button, and on a full-size window a drift
@@ -2273,7 +2283,7 @@ bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 
 half), each at a chance time, and one hour in two a gingerbread man chased by the dog. The reindeer, red-nosed and in
 a red harness with gold bells, trots in, stops, looks up at the pet, blinks, flicks an ear and breathes out into the
 cold, and gallops off with the snow flying from its hooves. Every 30 to 90 minutes
-three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. In a snowstorm, once its bank lies deep along the bottom and before the plow clears it, an arctic fox often trots in (three storms in four, so about once an hour), stops to listen to the snow with its head cocked, leaps and dives into the bank nose first until only its hind legs and tail kick out of it, throwing snow up about it, comes out shaking it off and trots on; for that second or two its tail may reach up over the bottom edge of a window. In about half of the snowstorms, too, while the bank lies deep and before the plow clears it, a small snowball rolls across (so about once in an hour and a half; in a storm with a fox, after the fox), growing as it goes, and leaves a bare track behind it that fills again as the snow falls. None of
+three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. In a snowstorm, once its bank lies deep along the bottom and before the plow clears it, a red fox often trots in (three storms in four, so about once an hour), stops to listen to the snow with its head cocked, leaps and dives into the bank nose first until only its hind legs and tail kick out of it, throwing snow up about it, comes out shaking it off and trots on; for that second or two its tail may reach up over the bottom edge of a window. In about half of the snowstorms, too, while the bank lies deep and before the plow clears it, a small snowball rolls across (so about once in an hour and a half; in a storm with a fox, after the fox), growing as it goes, and leaves a bare track behind it that fills again as the snow falls. None of
 them takes a click (a click goes to what is under it), but what flies across, while it has something to leave. All of these take turns, with one another, with what flies
 across and with the plow: only one is there at a time, and after it has gone half a minute to a minute passes before
 the next. One that falls due meanwhile is not lost: it waits for its turn (what flies across goes first, then the fox, then the snowball, then the plow

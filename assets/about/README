@@ -1,0 +1,19 @@
+unreeeal_superhero_3.xm
+
+"Unreal Superhero 3" by Rez & Kenët, 2001: a FastTracker II module (XM), the
+tune of HexCode's About screen.
+
+It is theirs, and is NOT under this repository's licence. Its author gives it
+under Creative Commons Attribution-NoDerivatives (CC BY-ND), on its page:
+
+    https://soundcloud.com/chiptune/unreal-superhero-3
+
+The licence is one of these (the page does not say which version):
+
+    https://creativecommons.org/licenses/by-nd/3.0/
+    https://creativecommons.org/licenses/by-nd/4.0/
+
+So the file is here exactly as they made it, byte for byte, and stays so: a
+test holds it to its length and its SHA-256 (src/about/tests.rs). The screen
+names them for as long as it is open. Whoever passes HexCode on passes this
+on under the same licence, with the same credit, unchanged.

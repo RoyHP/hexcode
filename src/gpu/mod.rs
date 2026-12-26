@@ -4,6 +4,7 @@
 //! content changes ([`TermRenderer`]), and every frame those textures are
 //! composited as quads in a 3D scene ([`Scene`]).
 
+pub mod about;
 mod atlas;
 pub mod scene;
 mod term;
@@ -181,12 +182,15 @@ mod tests {
         // there is, which counts; the passes `TermRenderer::draw` draws
         // into a terminal's picture, after counting, and the one
         // `Scene::draw` draws into the window, which is what decides; and
-        // the copy into the atlas when it grows, which counts. A new one
-        // anywhere must be counted, and this list changed with it.
+        // the copy into the atlas when it grows, which counts. (And the two
+        // the About screen is drawn with, into a picture no tile shows and
+        // a window that has no tiles.) A new one anywhere must be counted,
+        // and this list changed with it.
         let allowed = |path: &Path, what: &str| match (what, path.file_name()) {
             ("queue.write_texture", Some(name)) if name == "mod.rs" => 1,
             ("begin_render_pass", Some(name)) if name == "term.rs" => 2,
             ("begin_render_pass", Some(name)) if name == "scene.rs" => 1,
+            ("begin_render_pass", Some(name)) if name == "about.rs" => 1,
             ("copy_texture_to_texture", Some(name)) if name == "atlas.rs" => 1,
             _ => 0,
         };

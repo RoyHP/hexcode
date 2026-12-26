@@ -1,5 +1,15 @@
 # Third-party notices
 
+## The tune of the About screen
+
+"Unreal Superhero 3" by Rez & Kenët, 2001
+(`assets/about/unreeeal_superhero_3.xm`, built into the app as it is). It is
+not under HexCode's own licence: its author gives it under Creative Commons
+Attribution-NoDerivatives (CC BY-ND), and it is passed on here unchanged.
+
+- Source, and its licence: <https://soundcloud.com/chiptune/unreal-superhero-3>
+- The licence: <https://creativecommons.org/licenses/by-nd/3.0/> or <https://creativecommons.org/licenses/by-nd/4.0/> (the page does not say which version)
+
 ## Terminal themes
 
 HexCode's built-in terminal themes (`src/theme/themes.txt`) are taken from

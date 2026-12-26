@@ -231,7 +231,7 @@ pub fn main() {
             // And after it, what the session's arguments have to say of
             // its auto-compact window, where they say anything.
             let passed = window::passed_from(args.get(2).map(String::as_str));
-            protocol::run_status_line(&passed, |slim| send_to_daemon(&socket, slim));
+            protocol::run_status_line(&passed, &socket, |slim| send_to_daemon(&socket, slim));
             0
         }
         // Asked by a session's `pbcopy` before it hands this build what is
@@ -459,16 +459,18 @@ fn hook(socket: &str) {
         .is_some_and(|id| Path::new(&format!("{id}.last")).exists());
     if let Some(slim) = protocol::slim_hook(&payload, last) {
         send_to_daemon(socket, &slim);
+        protocol::status_forgotten(&slim, &payload);
     }
 }
 
-/// Hand an event to the session's daemon, which passes it to the app.
-pub(crate) fn send_to_daemon(socket: &str, event: &str) {
+/// Hand an event to the session's daemon, which passes it to the app. Whether it could be.
+pub(crate) fn send_to_daemon(socket: &str, event: &str) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
-        return;
+        return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.write_all(crate::whose::told(&stream, event).as_bytes());
+    let told = crate::whose::told(&stream, event);
+    stream.write_all(told.as_bytes()).is_ok()
 }
 
 // ---- a session's pbcopy --------------------------------------------------

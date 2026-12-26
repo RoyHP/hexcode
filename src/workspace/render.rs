@@ -15,16 +15,53 @@
 
 use super::*;
 
-/// Previews in the stack redraw at most this often; the active terminal
-/// redraws immediately.
-const PREVIEW_INTERVAL: Duration = Duration::from_millis(80);
-/// Frame interval while only the awaiting pulse is animating.
-const PULSE_INTERVAL: Duration = Duration::from_millis(33);
-/// The same once every glowing session has waited a while: the glow can
-/// last an hour, and drawing thirty frames a second all that time for a
-/// slow pulse is a waste of battery.
-const SLOW_PULSE_INTERVAL: Duration = Duration::from_millis(100);
-const PULSE_FRESH: Duration = Duration::from_secs(5 * 60);
+/// Previews in the stack are brought up to date together, this often at the
+/// most; the active terminal is at once. (Each by itself, as many frames a
+/// second would be drawn as all of them print at different moments: the whole
+/// window for a spinner a few pixels high.)
+pub(super) const PREVIEW_INTERVAL: Duration = Duration::from_millis(250);
+/// A frame that is drawn for something else takes them along if they are due
+/// so soon: the snow's, say, or the pulse's.
+const PREVIEW_EARLY: Duration = Duration::from_millis(50);
+/// Frame interval while only the awaiting pulse is animating: as the snow's, so
+/// that the two share their frames. The glow can last an hour, and drawing
+/// thirty frames a second for a slow pulse is a waste of battery.
+const PULSE_INTERVAL: Duration = Duration::from_millis(100);
+/// When the previews in the stack are brought up to date: all that have
+/// something new in one frame.
+#[derive(Debug, Default)]
+pub(super) struct Previews {
+    /// When they last were.
+    drawn: Option<Instant>,
+    /// Some has printed since, and waits for the next time, which is then.
+    due: Option<Instant>,
+}
+
+impl Previews {
+    /// Whether it is time, or will be so soon.
+    fn are_due(&self, now: Instant, soon: Duration) -> bool {
+        self.next(now) <= now + soon
+    }
+
+    /// When it is next time: now, if they have not been for long enough.
+    fn next(&self, now: Instant) -> Instant {
+        let next = self.drawn.map_or(now, |drawn| drawn + PREVIEW_INTERVAL);
+        next.max(now)
+    }
+
+    pub(super) fn take_due(&mut self) -> Option<Instant> {
+        self.due.take()
+    }
+
+    /// One has printed something. Whether that is to be drawn now: if not, it is
+    /// when it is time.
+    pub(super) fn printed(&mut self, now: Instant) -> bool {
+        let next = self.next(now);
+        self.due = (next > now).then_some(next);
+        self.due.is_none()
+    }
+}
+
 /// How often the countdown on the active window's border is refreshed.
 pub(super) const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const BACKGROUND: [u8; 3] = [11, 12, 15];
@@ -179,11 +216,11 @@ impl Workspace {
         self.readout.plain = usage::line(&readings, room);
         // Tiles move under a still pointer when the stack rearranges.
         let dragging = self.drag.is_some_and(|d| d.moved);
-        self.hover = if self.mouse_inside && !self.panel_open() && !dragging {
-            self.hover_at(self.mouse)
-        } else {
-            Hover::None
+        let (hover, hover_until) = match self.mouse_inside && !self.panel_open() && !dragging {
+            true => self.under_the_pointer(now),
+            false => (Hover::None, None),
         };
+        self.hover = hover;
         self.heading_shown(now);
         self.readout.shown = self.usage_shown(&readings, room);
         let counting = self.readout.shown != self.readout.plain;
@@ -194,9 +231,11 @@ impl Workspace {
         // was held back, and settles.
         animating |= self.slots.iter().any(|slot| slot.guard.stress(now) > 0.0);
         let mut pulsing = false;
-        let mut fresh_pulse = false;
         let mut deadline: Option<Instant> = None;
         let mut sooner = |t: Instant| deadline = Some(deadline.map_or(t, |d: Instant| d.min(t)));
+        if let Some(at) = hover_until {
+            sooner(at);
+        }
         // A dictation that is on is seen to: whether its session still
         // has the keyboard, and what only time brings about.
         if let Some(at) = self.tend_dictating(now) {
@@ -410,7 +449,6 @@ impl Workspace {
             // A pulse nobody can see is not worth a frame.
             animated &= !hidden;
             pulsing |= animated;
-            fresh_pulse |= animated && now.duration_since(slot.tracker.since()) < PULSE_FRESH;
             slot.glow_progress = progress;
             if intensity > 0.0 {
                 // An edge in a colour of its own is drawn at full strength,
@@ -469,24 +507,39 @@ impl Workspace {
             .iter()
             .map(|slot| self.out_of_sight(slot))
             .collect();
-        for (slot, _) in self.slots.iter_mut().zip(&hidden).filter(|(_, h)| !**h) {
+        self.previews.due = None;
+        let together = self.previews.are_due(now, PREVIEW_EARLY);
+        for (slot, hidden) in self.slots.iter_mut().zip(&hidden) {
+            // (One that has just come into sight, or has no picture yet, is not
+            // kept waiting.)
+            let new = !std::mem::replace(&mut slot.in_sight, !hidden);
+            let new = new || !slot.surface.has_content() || slot.last_draw.is_none();
+            if *hidden {
+                continue;
+            }
             // The picture of one in a window of its own is drawn there:
             // its preview here keeps the one it had.
             if !slot.session.needs_frame() || self.pops.has(slot.session.id) {
                 continue;
             }
             let is_active = panes.contains(&Some(slot.session.id));
-            if crate::popout::pace(is_active, false) == crate::popout::Pace::Preview
-                && let Some(last) = slot.last_draw
-                && now.duration_since(last) < PREVIEW_INTERVAL
-            {
-                sooner(last + PREVIEW_INTERVAL);
+            let is_preview = crate::popout::pace(is_active, false) == crate::popout::Pace::Preview;
+            if is_preview && !new && !together && !slot.owed {
+                sooner(self.previews.next(now));
                 continue;
             }
-            let Some(mut frame) = slot.session.take_frame()? else {
+            if is_preview && together {
+                self.previews.drawn = Some(now);
+            }
+            let taken = slot.session.take_frame()?;
+            slot.owed = is_preview && taken.is_none();
+            let Some(mut frame) = taken else {
                 // Held by synchronized output: more output will wake us,
                 // and the timeout guards against a stuck application.
-                sooner(now + Duration::from_millis(50));
+                sooner(match is_preview {
+                    true => now + PREVIEW_INTERVAL,
+                    false => now + Duration::from_millis(50),
+                });
                 continue;
             };
             if !self.term.accepts(&slot.surface, &frame) {
@@ -871,13 +924,7 @@ impl Workspace {
         self.callers_saw(callers_stage, before_callers);
 
         if pulsing && !animating {
-            sooner(
-                now + if fresh_pulse {
-                    PULSE_INTERVAL
-                } else {
-                    SLOW_PULSE_INTERVAL
-                },
-            );
+            sooner(now + PULSE_INTERVAL);
         }
         // The session list is written from here as well as when sessions
         // report: a change made by hand (a window closed, the layout
@@ -1098,5 +1145,470 @@ mod tests {
         // Every frame is drawn, as ever, and none more.
         let frames: Vec<(u64, bool)> = (1..=4).map(|n| (n * 16, true)).collect();
         assert_eq!(run(&frames, true), [16, 32, 48, 64]);
+    }
+
+    #[test]
+    fn previews_come_up_to_date_together_and_with_frames_that_are_drawn_anyway() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut previews = Previews::default();
+        // The first is drawn at once.
+        assert!(previews.printed(start) && previews.take_due().is_none());
+        assert!(previews.are_due(start, Duration::ZERO));
+        previews.drawn = Some(start);
+        // Others, however many and whenever, when it is time again, which is asked for once.
+        for ms in [1, 40, 80, 199] {
+            assert!(!previews.printed(at(ms)));
+            assert_eq!(previews.take_due(), Some(at(250)));
+            assert_eq!(previews.take_due(), None);
+            assert!(!previews.are_due(at(ms), PREVIEW_EARLY));
+        }
+        // A frame that is drawn a little before takes them along; none is asked for then.
+        assert!(!previews.printed(at(200)) && previews.are_due(at(200), PREVIEW_EARLY));
+        assert!(previews.printed(at(250)));
+        // The snow's ten a second have room for them with none of their own.
+        assert!(PREVIEW_INTERVAL - PREVIEW_EARLY <= PULSE_INTERVAL * 2);
+    }
+
+    use crate::workspace::dictating::tests::workspace;
+
+    /// How often the main window is drawn as the app draws it, for so long, and how often
+    /// the frame was another than the one before; and how often each session's picture was.
+    fn drawn_for(w: &mut Workspace, to: &wgpu::TextureView, ms: u64) -> (usize, usize, usize) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        let (mut frames, mut other, mut pictures) = (0, 0, 0);
+        let mut due = None;
+        while Instant::now() < end {
+            let arrived = w.pump();
+            if let Some(at) = w.previews_due() {
+                due = Some(due.map_or(at, |due: Instant| due.min(at)));
+            }
+            let now = Instant::now();
+            if arrived || due.is_some_and(|at| at <= now) {
+                let before: Vec<_> = w.slots.iter().map(|slot| slot.last_draw).collect();
+                let info = w.render(to).unwrap();
+                let after = w.slots.iter().map(|slot| slot.last_draw);
+                pictures += before
+                    .into_iter()
+                    .zip(after)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                (frames, other) = (frames + 1, other + usize::from(info.drawn));
+                due = match info.animating {
+                    true => Some(now + Duration::from_millis(16)),
+                    false => info.deadline,
+                };
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        (frames, other, pictures)
+    }
+
+    fn sessions(w: &mut Workspace, count: usize, script: &str) -> Vec<SessionId> {
+        let argv = ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
+        (0..count)
+            .map(|_| {
+                let argv = argv.clone();
+                w.spawn(Launch::Command { argv, cwd: None }).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn many_previews_that_print_all_the_time_cost_a_few_frames_a_second() {
+        for winter in [false, true] {
+            let Some(mut w) = workspace() else { return };
+            w.season.keep(winter.then_some(crate::season::Today {
+                season: crate::season::Season::Winter,
+                day: 10,
+            }));
+            w.options.config.snow = true;
+            // (Whose looks are drawn as they change.)
+            w.options.config.pet = false;
+            let first = w.stack[0];
+            // (Each at its own moments, some thirty times a second.)
+            let script = "n=0; while :; do n=$((n+1)); printf '\\r%s' $n; sleep 0.03; done";
+            let ids = sessions(&mut w, 6, script);
+            w.activate(first);
+            let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+            // (They have slid to their places and have their first pictures.)
+            drawn_for(&mut w, &to, 1500);
+            let (frames, _, pictures) = drawn_for(&mut w, &to, 2000);
+            // (Ten a second are the snow's, where it falls.)
+            let most = if winter { 30 } else { 14 };
+            let what = format!("winter {winter}: {frames} frames in two seconds");
+            assert!((6..=most).contains(&frames), "{what}");
+            // Each of them goes on being brought up to date, about four times a second.
+            let each = pictures / ids.len();
+            assert!(
+                (5..=11).contains(&each),
+                "winter {winter}: {each} each in two seconds"
+            );
+        }
+    }
+
+    #[test]
+    fn the_session_that_is_up_is_drawn_as_it_prints() {
+        let Some(mut w) = workspace() else { return };
+        let script = "n=0; while :; do n=$((n+1)); printf '\\r%s' $n; sleep 0.03; done";
+        let ids = sessions(&mut w, 1, script);
+        w.activate(ids[0]);
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        drawn_for(&mut w, &to, 1500);
+        let (frames, ..) = drawn_for(&mut w, &to, 1000);
+        assert!(frames >= 15, "{frames} frames in a second");
+    }
+
+    #[test]
+    fn a_preview_that_comes_into_sight_is_up_to_date_at_once() {
+        let Some(mut w) = workspace() else { return };
+        let ids = sessions(&mut w, 1, "echo hello; sleep 100");
+        let first = w.stack.iter().copied().find(|id| *id != ids[0]).unwrap();
+        w.activate(first);
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        drawn_for(&mut w, &to, 800);
+        // Just drawn, with all the others: something printed waits.
+        w.previews.drawn = Some(Instant::now());
+        let slot = w.slot_mut(ids[0]).unwrap();
+        slot.session.invalidate();
+        let before = slot.last_draw;
+        w.render(&to).unwrap();
+        assert_eq!(w.slot(ids[0]).unwrap().last_draw, before);
+        // Out of sight a moment ago, it does not.
+        w.slot_mut(ids[0]).unwrap().in_sight = false;
+        w.render(&to).unwrap();
+        assert!(w.slot(ids[0]).unwrap().last_draw > before);
+    }
+
+    #[test]
+    fn the_snow_hangs_still_in_low_power_mode_and_nothing_is_drawn_for_it() {
+        let Some(mut w) = workspace() else { return };
+        w.season.keep(Some(crate::season::Today {
+            season: crate::season::Season::Winter,
+            day: 10,
+        }));
+        w.options.config.snow = true;
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        w.render(&to).unwrap();
+        assert!(w.in_winter());
+        let falls = |w: &mut Workspace, now: Instant| w.let_it_snow(now).is_some();
+        let now = Instant::now();
+        assert!(falls(&mut w, now));
+        w.low_power = true;
+        let still = w.snow.clock().fallen();
+        for s in 1..20 {
+            assert!(!falls(&mut w, now + Duration::from_secs(s)));
+        }
+        assert_eq!(w.snow.clock().fallen(), still);
+        // The flakes there are stay where they are.
+        assert!(w.snowing() && !w.snow_tiles.is_empty());
+        // And fall on from there.
+        w.low_power = false;
+        let later = now + Duration::from_secs(30);
+        assert!(falls(&mut w, later) && falls(&mut w, later + Duration::from_millis(200)));
+        assert!(w.snow.clock().fallen() > still && w.snow.clock().fallen() < still + 2.0);
+    }
+
+    /// The app's loop as `app.rs` has it: a deadline that a frame overwrites and what waits
+    /// lowers, a window that is not drawn while it is covered.
+    struct Loop {
+        due: Option<Instant>,
+        ask: bool,
+        covered: bool,
+        woke: usize,
+        frames: usize,
+    }
+
+    impl Loop {
+        fn new() -> Self {
+            Loop {
+                due: None,
+                ask: true,
+                covered: false,
+                woke: 0,
+                frames: 0,
+            }
+        }
+
+        fn cover(&mut self, w: &mut Workspace, covered: bool) {
+            self.covered = covered;
+            w.set_window_visible(!covered);
+            if !covered {
+                w.forget_shown();
+                self.ask = true;
+            }
+        }
+
+        fn turn(&mut self, w: &mut Workspace, to: &wgpu::TextureView) -> Option<FrameInfo> {
+            if self.due.is_some_and(|at| at <= Instant::now()) {
+                self.due = None;
+                self.ask = true;
+                self.woke += 1;
+            }
+            self.ask |= w.pump();
+            if let Some(at) = w.previews_due() {
+                self.due = Some(self.due.map_or(at, |due| due.min(at)));
+            }
+            let mut out = None;
+            if std::mem::take(&mut self.ask) && !self.covered {
+                let info = w.render(to).unwrap();
+                self.frames += 1;
+                self.due = info.deadline;
+                self.ask = info.animating;
+                out = Some(info);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            out
+        }
+
+        fn run(&mut self, w: &mut Workspace, to: &wgpu::TextureView, ms: u64) {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                self.turn(w, to);
+            }
+        }
+    }
+
+    /// Every session that can be seen in the main window shows the last it printed.
+    fn stale(w: &Workspace) -> Vec<SessionId> {
+        w.slots
+            .iter()
+            .filter(|slot| !w.out_of_sight(slot) && !w.pops.has(slot.session.id))
+            .filter(|slot| slot.session.needs_frame() || !slot.surface.has_content())
+            .map(|slot| slot.session.id)
+            .collect()
+    }
+
+    fn winter(w: &mut Workspace) {
+        w.season.keep(Some(crate::season::Today {
+            season: crate::season::Season::Winter,
+            day: 10,
+        }));
+        w.options.config.snow = true;
+        w.options.config.pet = false;
+    }
+
+    #[test]
+    fn nothing_is_left_stale_whatever_is_done_to_the_window_meanwhile() {
+        for (seed, cold) in [(1u32, false), (2, true)] {
+            let Some(mut w) = workspace() else { return };
+            w.options.config.pet = false;
+            if cold {
+                winter(&mut w);
+            }
+            let script = "n=$$; i=0; while [ $i -lt 50 ]; do i=$((i+1)); \
+                 printf '\\033]0;title %s\\a\\033[?2026h%s ' $i $i; printf 'x\\033[?2026l\\r\\n'; \
+                 sleep 0.0$((n % 6 + 1)); n=$((n * 7 + 3)); n=$((n % 9973)); done; \
+                 printf 'the end'; sleep 100";
+            sessions(&mut w, 5, script);
+            let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+            let mut app = Loop::new();
+            let mut x = seed;
+            let mut next = |below: u32| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 16) % below
+            };
+            let end = Instant::now() + Duration::from_millis(2600);
+            let mut done = Vec::new();
+            while Instant::now() < end {
+                app.run(&mut w, &to, u64::from(next(130)));
+                let ids: Vec<_> = w.slots.iter().map(|slot| slot.session.id).collect();
+                let id = ids[next(ids.len() as u32) as usize];
+                let what = next(8);
+                done.push((what, id));
+                match what {
+                    0 | 1 => w.activate(id),
+                    2 => w.toggle_split(),
+                    3 => app.cover(&mut w, true),
+                    4 => app.cover(&mut w, false),
+                    5 => {
+                        if w.pops.has(id) {
+                            w.pop_in(id);
+                        } else {
+                            let _ = w.pop_out(id, (600, 400), 1.0, 0.0).unwrap();
+                        }
+                    }
+                    6 => {
+                        let size = [(800, 600), (1200, 700), (500, 900)][next(3) as usize];
+                        w.set_viewport(size, 1.0, 0.0).unwrap();
+                        w.forget_shown();
+                        w.set_viewport((800, 600), 1.0, 0.0).unwrap();
+                        app.ask = true;
+                    }
+                    _ => w.forget_shown(),
+                }
+                app.ask = true;
+            }
+            for id in w.popouts() {
+                w.pop_in(id);
+            }
+            app.cover(&mut w, false);
+            app.run(&mut w, &to, 1500);
+            let left = stale(&w);
+            assert!(
+                left.is_empty(),
+                "{left:?} stale, seed {seed}, after {done:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn covered_the_app_does_not_wake_for_previews() {
+        let Some(mut w) = workspace() else { return };
+        winter(&mut w);
+        let first = w.stack[0];
+        let script = "n=0; while :; do n=$((n+1)); printf '\\r%s' $n; sleep 0.02; done";
+        sessions(&mut w, 4, script);
+        w.activate(first);
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        let mut app = Loop::new();
+        app.run(&mut w, &to, 800);
+        // The system has covered it, and the app has not been told yet.
+        app.covered = true;
+        app.woke = 0;
+        app.run(&mut w, &to, 1000);
+        assert!(app.woke <= 6, "{}", app.woke);
+        app.cover(&mut w, true);
+        app.run(&mut w, &to, 50);
+        app.woke = 0;
+        app.run(&mut w, &to, 2000);
+        assert!(app.woke <= 1, "{}", app.woke);
+        // Seen again, all is up to date in a beat.
+        app.cover(&mut w, false);
+        let seen = Instant::now();
+        app.turn(&mut w, &to);
+        while w
+            .slots
+            .iter()
+            .any(|slot| slot.last_draw.is_none_or(|at| at < seen) && slot.session.id != first)
+        {
+            app.turn(&mut w, &to);
+            assert!(seen.elapsed() < Duration::from_secs(5));
+        }
+    }
+
+    /// In Low Power Mode the flakes hang, and all that lies goes on lying: it is no thaw.
+    #[test]
+    fn what_lies_goes_on_lying_in_low_power_mode_and_the_plow_drives_on() {
+        let Some(mut w) = workspace() else { return };
+        winter(&mut w);
+        w.set_viewport((1200, 800), 1.0, 28.0).unwrap();
+        w.snow.put(crate::snow::Clock::at(1, 3836.0));
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        let lies = |w: &Workspace| {
+            let all = w.describe();
+            let line = all.iter().find(|line| line.starts_with("drift:")).unwrap();
+            let drew = line.split("the last frame drew: ").nth(1);
+            drew.unwrap_or("").to_owned()
+        };
+        let lights = |w: &Workspace| {
+            let mut next = None;
+            let hang = w.strung_lights(Instant::now(), &[], &mut |at| next = Some(at));
+            (hang.len(), next.is_some())
+        };
+        w.render(&to).unwrap();
+        w.render(&to).unwrap();
+        let before = lies(&w);
+        assert!(!before.contains(" 0 of "), "{before}");
+        let (hang, asks) = lights(&w);
+        assert!(hang > 0 && !asks);
+        // (Not by way of `pump`, which asks what the system said: nothing did here.)
+        w.low_power = true;
+        for _ in 0..3 {
+            w.render(&to).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(lies(&w), before);
+        // The lights have no frames of the snow's to go by now, and ask for their own.
+        assert_eq!(lights(&w), (hang, true));
+        // A plow that is on its way when the mode comes drives on.
+        w.low_power = false;
+        w.render(&to).unwrap();
+        w.plow_command("go").unwrap();
+        w.render(&to).unwrap();
+        assert!(w.settling.plowing());
+        w.low_power = true;
+        for _ in 0..5 {
+            let info = w.render(&to).unwrap();
+            assert!(w.settling.plowing());
+            let soon = Instant::now() + Duration::from_secs(1);
+            assert!(info.animating || info.deadline.is_some_and(|at| at < soon));
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // Covered, there is none of it, as ever.
+        w.set_window_visible(false);
+        w.let_it_snow(Instant::now());
+        assert!(!crate::snow::drift::falling(w.snow.clock()));
+    }
+
+    #[test]
+    fn a_preview_caught_in_the_middle_of_an_update_is_drawn_as_soon_as_that_ends() {
+        let Some(mut w) = workspace() else { return };
+        w.options.config.pet = false;
+        let first = w.stack[0];
+        let dir = std::env::temp_dir().join(format!("hexcode-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let there = dir.display();
+        let script = format!(
+            "printf one; until [ -e '{there}/a' ]; do sleep 0.02; done; \
+             printf '\\033[?2026h two'; until [ -e '{there}/b' ]; do sleep 0.02; done; \
+             printf ' three\\033[?2026l'; sleep 100"
+        );
+        let id = sessions(&mut w, 1, &script)[0];
+        w.activate(first);
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        drawn_for(&mut w, &to, 700);
+        let holds = |w: &mut Workspace, wanted: bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                // (The previews have just been drawn, whenever this is.)
+                w.previews.drawn = Some(Instant::now());
+                let asked = w.pump();
+                if w.slot(id).unwrap().session.holds_its_output() == wanted {
+                    return asked;
+                }
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        std::fs::write(dir.join("a"), "").unwrap();
+        holds(&mut w, true);
+        let before = w.slot(id).unwrap().last_draw;
+        // Its turn comes in the middle: nothing of it is drawn.
+        w.previews.drawn = None;
+        w.render(&to).unwrap();
+        assert!(w.slot(id).unwrap().owed);
+        assert_eq!(w.slot(id).unwrap().last_draw, before);
+        // Let go, it asks for a frame there and then, and is in it.
+        std::fs::write(dir.join("b"), "").unwrap();
+        assert!(holds(&mut w, false));
+        w.render(&to).unwrap();
+        let slot = w.slot(id).unwrap();
+        assert!(!slot.owed && slot.last_draw > before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_second_pane_is_drawn_as_it_prints() {
+        let Some(mut w) = workspace() else { return };
+        w.options.config.pet = false;
+        let first = w.stack[0];
+        let ids = sessions(&mut w, 1, "echo hello; sleep 100");
+        w.activate(ids[0]);
+        if !w.split {
+            w.toggle_split();
+        }
+        w.activate(first);
+        let up = [w.active, w.second];
+        assert!(w.split && up.contains(&Some(ids[0])) && up.contains(&Some(first)));
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        drawn_for(&mut w, &to, 700);
+        // The previews have just been drawn, which is nothing to it.
+        w.previews.drawn = Some(Instant::now());
+        let slot = w.slot_mut(ids[0]).unwrap();
+        slot.session.invalidate();
+        let before = slot.last_draw;
+        w.render(&to).unwrap();
+        assert!(w.slot(ids[0]).unwrap().last_draw > before);
     }
 }

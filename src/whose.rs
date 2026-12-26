@@ -37,8 +37,9 @@ const MARK: &str = r#"{"outside":true,"#;
 pub const OUTSIDE: &str = "outside";
 
 /// For how long nothing has to have come from inside before what comes from
-/// outside counts. (A status line reports every five seconds.)
-pub const QUIET: Duration = Duration::from_secs(30);
+/// outside counts. (A status line that says nothing new reports every twenty seconds: see
+/// `protocol::STATUS_SAME_EVERY`.)
+pub const QUIET: Duration = Duration::from_secs(45);
 
 /// How far up it is looked, at the most.
 const FAR: usize = 64;
@@ -109,6 +110,24 @@ fn comes_from(whom: libc::pid_t, process: libc::pid_t) -> bool {
         }
     }
     true
+}
+
+/// The terminal of whoever runs this helper, as a number: of the Claude Code of a session one,
+/// and of one that only has its settings another (0 where there is none).
+pub fn terminal_above() -> u32 {
+    let mut at = std::process::id() as libc::pid_t;
+    for _ in 0..FAR {
+        match terminal(at) {
+            Terminal::Is(number) => return number,
+            Terminal::Unknown => return 0,
+            Terminal::None => {}
+        }
+        match parent(at).filter(|parent| *parent > 1) {
+            Some(parent) => at = parent,
+            None => return 0,
+        }
+    }
+    0
 }
 
 /// The terminal a process has, by its number. (No two that are open have the same,
@@ -376,8 +395,10 @@ mod tests {
         let mut kept = None;
         match next {
             Some(TERMINAL) => kept = Some(in_a_terminal(&rest, file.as_ref(), to.as_deref())),
-            Some(HOOK) => crate::hooks::tell(&to.unwrap(), "6", REPORT),
-            Some(AGENT) => crate::agent::send_to_daemon(to.unwrap().to_str().unwrap(), REPORT),
+            Some(HOOK) => drop(crate::hooks::tell(&to.unwrap(), "6", REPORT)),
+            Some(AGENT) => {
+                crate::agent::send_to_daemon(to.unwrap().to_str().unwrap(), REPORT);
+            }
             Some(part) => {
                 // (With nothing of the terminal's: it may be gone, and a word to
                 // it would end this.)
@@ -538,10 +559,10 @@ mod tests {
             assert!(hears(INSIDE, secs) && !hears(from("a"), secs + 3));
         }
         // Silent, it gives way; and is heard again as soon as it speaks.
-        assert!(!hears(from("a"), 144) && hears(from("a"), 145) && hears(from("a"), 150));
-        assert!(hears(INSIDE, 151) && !hears(from("a"), 152));
+        assert!(!hears(from("a"), 159) && hears(from("a"), 160) && hears(from("a"), 165));
+        assert!(hears(INSIDE, 166) && !hears(from("a"), 167));
         // One that comes late, dated before others, changes nothing of that.
-        assert!(hears(INSIDE, 10) && !hears(from("a"), 170));
+        assert!(hears(INSIDE, 10) && !hears(from("a"), 185));
         // Where nothing has ever come from inside, all there is is from outside:
         // Claude Code is run in another terminal than the session's.
         let mut never = Own::default();
@@ -555,7 +576,7 @@ mod tests {
         let at = |secs: u64| start + Duration::from_secs(secs);
         let mut own = Own::default();
         assert!(own.heeds(INSIDE, false, at(0)));
-        for secs in (30..100).step_by(5) {
+        for secs in (45..100).step_by(5) {
             assert!(own.heeds(from("a"), false, at(secs)));
             assert!(!own.heeds(from("b"), false, at(secs + 1)));
         }
@@ -566,7 +587,7 @@ mod tests {
         assert!(own.heeds(typed, false, at(100)) && own.heeds(from("b"), false, at(101)));
         assert!(!own.heeds(from("a"), false, at(102)));
         // It has ended.
-        assert!(!own.heeds(from("a"), false, at(130)) && own.heeds(from("a"), false, at(131)));
+        assert!(!own.heeds(from("a"), false, at(145)) && own.heeds(from("a"), false, at(146)));
     }
 
     #[test]

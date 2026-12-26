@@ -659,6 +659,12 @@ impl Viewer {
         }
     }
 
+    /// Whether a film is heard at this moment.
+    pub(in crate::workspace) fn sounds(&self) -> bool {
+        let player = self.open.as_ref().and_then(|o| o.reel.player.as_ref());
+        player.is_some_and(Player::sounds)
+    }
+
     /// Let the sound of films be heard, once somebody turns it on.
     pub(in crate::workspace) fn let_be_heard(&mut self, speakers: film::sound::Speakers) {
         self.speakers = Some(speakers);
@@ -900,6 +906,15 @@ mod tests {
         // Its sound, which nobody hears here.
         desk.key(Key::M, Mods::empty());
         assert!(desk.player().is_heard() && desk.about().contains("sound on"));
+        // It is what is to be heard for as long as it is not paused, moved or not.
+        for _ in 0..2 {
+            assert_eq!(desk.w.wants_quiet(), !desk.player().is_paused());
+            desk.w.mouse_button_in(Win::Main, MouseButton::Left, true);
+            desk.w.mouse_move_in(Win::Main, from.x + 9.0, y);
+            assert_eq!(desk.w.wants_quiet(), !desk.player().is_paused());
+            desk.w.mouse_button_in(Win::Main, MouseButton::Left, false);
+            desk.key(Key::Space, Mods::empty());
+        }
         assert!(desk.w.viewer.speakers.is_none());
         assert!(
             desk.said()

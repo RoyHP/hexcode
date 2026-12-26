@@ -1312,6 +1312,28 @@ fn it_hovers_by_whole_pixels_and_asks_for_few_frames_and_none_where_it_snows_or_
 }
 
 #[test]
+fn to_save_power_they_hang_still_and_ask_for_nothing_until_they_go() {
+    let now = Instant::now();
+    let ground = usual(VIEW);
+    let mut present = several(&ground, now);
+    tend(&mut present, &ground, now, now + secs(3.0));
+    let was = heights(&present, &ground, now, now + secs(3.0));
+    present.hang(true);
+    for step in 0..200 {
+        let at = now + secs(3.0) + ms(400 * step);
+        let next = tend(&mut present, &ground, now, at);
+        assert_eq!(next, Next::At(now + STAYS - FADES));
+        assert_eq!(heights(&present, &ground, now, at), was);
+    }
+    // And on from there.
+    present.hang(false);
+    let on = now + secs(90.0);
+    let next = tend(&mut present, &ground, now, on);
+    assert_eq!(heights(&present, &ground, now, on), was);
+    assert!(matches!(next, Next::At(at) if at < on + secs(2.0)));
+}
+
+#[test]
 fn it_holds_still_while_somebody_types_into_whichever_session_and_goes_on_after() {
     let now = Instant::now();
     let ground = usual(VIEW);

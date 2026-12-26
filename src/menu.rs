@@ -1,9 +1,10 @@
-//! Settings… in the app's menu in the menu bar.
+//! Settings… in the app's menu in the menu bar, and About there.
 //!
 //! winit makes the menu itself once the app has finished launching: About,
 //! Services, Hide, Quit. It is left as it is, and Settings… is put in
 //! after About, between separators, where every Mac app has it, with ⌘,
-//! beside it.
+//! beside it. About stays where it is and is called what it was, but opens
+//! the app's own screen (`crate::about`) in place of the system's panel.
 //!
 //! Chosen with the pointer, it asks the app, through its event loop, to
 //! bring the main window forward with the settings open in it
@@ -20,10 +21,10 @@
 //! when one of the app's windows has the keyboard the item hands the key
 //! straight back, the same event, to the view that would
 //! have had it, and the window does with it what it always did. Only when
-//! none of them has the keyboard (they are all put away in the Dock, or
-//! the About panel is in front) does the key do what the menu does. And
-//! should the app's windows not be known by their view, the item shows no
-//! key at all, and the key stays the windows' as it was.
+//! none of them has the keyboard (they are all put away in the Dock) does
+//! the key do what the menu does. And should the app's windows not be
+//! known by their view, the item shows no key at all, and the key stays
+//! the windows' as it was.
 //!
 //! An Edit menu goes in after the app's, with Start Dictation… and Emoji
 //! & Symbols in it. Start Dictation… is the app's own dictation
@@ -83,6 +84,8 @@ const COMMAND: usize = 1 << 20;
 
 /// How to ask the app for the settings: set once, when the item goes in.
 static ASK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// How to ask the app for its About screen.
+static ABOUT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// How to ask the app to begin a dictation, or stop the one that is on.
 static DICTATE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// Whether a dictation is on, as the app last said.
@@ -171,6 +174,14 @@ define_class!(
             chosen();
         }
 
+        /// About was chosen.
+        #[unsafe(method(openAbout:))]
+        fn open_about(&self, _sender: Option<&AnyObject>) {
+            if let Some(ask) = ABOUT.get() {
+                ask();
+            }
+        }
+
         /// Start Dictation… was chosen: the app is asked, and does it.
         #[unsafe(method(dictate:))]
         fn dictate(&self, _sender: Option<&AnyObject>) {
@@ -234,6 +245,11 @@ fn action() -> Sel {
     sel!(openSettings:)
 }
 
+/// The one About calls on it.
+fn about_action() -> Sel {
+    sel!(openAbout:)
+}
+
 /// And the one Start Dictation… calls on it.
 fn dictate_action() -> Sel {
     sel!(dictate:)
@@ -287,12 +303,16 @@ fn application(_: MainThreadMarker) -> Option<Retained<AnyObject>> {
 }
 
 /// Put Settings… into the app's menu, once; `view` is the view of the
-/// main window, and `ask` has the app open the settings (it may be
-/// called on any thread, and must only ask).
+/// main window, and `ask` has the app open the settings, `about` its
+/// About screen (they may be called on any thread, and must only ask).
 ///
 /// Called once the event loop runs and the main window is made: winit
 /// has made its menu by then.
-pub fn install(view: Option<NonNull<c_void>>, ask: impl Fn() + Send + Sync + 'static) {
+pub fn install(
+    view: Option<NonNull<c_void>>,
+    ask: impl Fn() + Send + Sync + 'static,
+    about: impl Fn() + Send + Sync + 'static,
+) {
     static DONE: AtomicBool = AtomicBool::new(false);
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -301,6 +321,7 @@ pub fn install(view: Option<NonNull<c_void>>, ask: impl Fn() + Send + Sync + 'st
         return;
     }
     let _ = ASK.set(Box::new(ask));
+    let _ = ABOUT.set(Box::new(about));
     if let Some(view) = view {
         // SAFETY: the main window's NSView, alive as long as the window,
         // which outlives this call; only its class is asked for: the one
@@ -421,6 +442,9 @@ fn put_in(mtm: MainThreadMarker) -> Result<(), &'static str> {
                 if separator {
                     Entry::Separator
                 } else if action == Some(sel!(orderFrontStandardAboutPanel:)) {
+                    // (The same item, which calls on the app from now on.)
+                    let () = msg_send![&*item, setTarget: &**target()];
+                    let () = msg_send![&*item, setAction: about_action()];
                     Entry::About
                 } else {
                     Entry::Other
@@ -694,8 +718,10 @@ mod tests {
         let this = Target::alloc().set_ivars(());
         // SAFETY: NSObject's `init` on a newly allocated subclass of it.
         let target: Retained<Target> = unsafe { msg_send![super(this), init] };
-        // SAFETY: asking an object whether it answers to a message.
-        let answers: bool = unsafe { msg_send![&*target, respondsToSelector: action()] };
-        assert!(answers);
+        for action in [action(), about_action()] {
+            // SAFETY: asking an object whether it answers to a message.
+            let answers: bool = unsafe { msg_send![&*target, respondsToSelector: action] };
+            assert!(answers);
+        }
     }
 }

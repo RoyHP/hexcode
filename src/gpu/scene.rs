@@ -197,6 +197,8 @@ struct Shown {
     viewport: (u32, u32),
     clear: [f64; 3],
     pictures: u64,
+    /// Where the snow was cut.
+    cuts: Vec<[f32; 4]>,
 }
 
 impl Shown {
@@ -207,6 +209,7 @@ impl Shown {
         viewport: (u32, u32),
         clear: [f64; 3],
         pictures: u64,
+        cuts: &[[f32; 4]],
         uniforms: &[TileUniform],
         places: &[Place],
     ) -> bool {
@@ -216,6 +219,7 @@ impl Shown {
             && self.viewport == viewport
             && self.clear == clear
             && self.pictures == pictures
+            && self.cuts == cuts
             && bytemuck::cast_slice::<_, u8>(&self.uniforms)
                 == bytemuck::cast_slice::<_, u8>(uniforms)
             && self.places == places
@@ -683,12 +687,6 @@ impl Scene {
     ) -> bool {
         let vp = Self::view_projection(viewport.0 as f32, viewport.1 as f32);
         let cuts = &cuts[..cuts.len().min(CUTS)];
-        // (Snow is cut only while flakes are in sight, and so falling: such
-        // a frame is never the one shown.)
-        let window = match window {
-            WindowKind::Main { .. } if !cuts.is_empty() => WindowKind::Main { moving: true },
-            window => window,
-        };
         let mut uniforms = self.uniforms.borrow_mut();
         let mut places = self.places.borrow_mut();
         uniforms.clear();
@@ -712,7 +710,7 @@ impl Scene {
             WindowKind::Main { moving: true } => shown.known = false,
             WindowKind::Main { moving: false } => {
                 let pictures = gpu.pictures();
-                if shown.is(viewport, clear, pictures, &uniforms, &places) {
+                if shown.is(viewport, clear, pictures, cuts, &uniforms, &places) {
                     return false;
                 }
                 keep = Some(pictures);
@@ -738,6 +736,8 @@ impl Scene {
             shown.known = true;
             std::mem::swap(&mut shown.uniforms, &mut *uniforms);
             std::mem::swap(&mut shown.places, &mut *places);
+            shown.cuts.clear();
+            shown.cuts.extend_from_slice(cuts);
             (shown.viewport, shown.clear, shown.pictures) = (viewport, clear, pictures);
         }
         drop((uniforms, places, shown));
@@ -855,6 +855,8 @@ mod tests {
         let (window, flake, other) = (0u64, 1u64, 2u64);
         let (viewport, clear) = ((100, 80), [0.1, 0.2, 0.3]);
         let vp = Scene::view_projection(100.0, 80.0);
+        // (Snow cut at two labels.)
+        let cuts = [[1.0, 2.0, 30.0, 12.0], [40.0, 2.0, 70.0, 12.0]];
         let plain = TileParams::plain(Vec3::ZERO, Vec2::ONE);
         // What a frame of these tiles is, as `Scene::draw` sees it.
         let frame = |tiles: &[(&u64, TileParams)]| -> (Vec<TileUniform>, Vec<Place>) {
@@ -873,10 +875,11 @@ mod tests {
             viewport,
             clear,
             pictures: 7,
+            cuts: cuts.to_vec(),
         };
         let is = |tiles: &[(&u64, TileParams)]| {
             let (uniforms, places) = frame(tiles);
-            shown.is(viewport, clear, 7, &uniforms, &places)
+            shown.is(viewport, clear, 7, &cuts, &uniforms, &places)
         };
         assert!(is(&tiles));
         // Nothing is the same as a frame that was not looked at, or lost.
@@ -884,14 +887,20 @@ mod tests {
             known: false,
             uniforms: uniforms.clone(),
             places: places.clone(),
+            cuts: cuts.to_vec(),
             ..shown
         };
-        assert!(!unknown.is(viewport, clear, 7, &uniforms, &places));
+        assert!(!unknown.is(viewport, clear, 7, &cuts, &uniforms, &places));
         // Any picture changed, or a new one made, and it is drawn again.
-        assert!(!shown.is(viewport, clear, 8, &uniforms, &places));
+        assert!(!shown.is(viewport, clear, 8, &cuts, &uniforms, &places));
         // So it is if the window has another size or colour behind.
-        assert!(!shown.is((100, 81), clear, 7, &uniforms, &places));
-        assert!(!shown.is(viewport, [0.1, 0.2, 0.4], 7, &uniforms, &places));
+        assert!(!shown.is((100, 81), clear, 7, &cuts, &uniforms, &places));
+        assert!(!shown.is(viewport, [0.1, 0.2, 0.4], 7, &cuts, &uniforms, &places));
+        // And if the snow is cut elsewhere, at another label or at none.
+        let elsewhere = [cuts[0], [40.0, 2.0, 71.0, 12.0]];
+        for other in [&elsewhere[..], &cuts[..1], &[]] {
+            assert!(!shown.is(viewport, clear, 7, other, &uniforms, &places));
+        }
         // Or a tile moved, by however little, or is drawn otherwise, or is
         // kept to other rows.
         let moved = TileParams {

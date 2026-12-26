@@ -4,10 +4,12 @@
 //! chance gives, and takes its turn with the others (see `turns`).
 //!
 //! It glides in without a sound along a long, shallow curve, from high at
-//! one side of the window down to the level of the windows' tops, with one
-//! slow beat of its wings on the way and none after. Over its seat it comes
-//! down with its wings up, onto the top edge of a session's window where
-//! there is room for it, as a bird does, fluffs itself out and settles. It
+//! one side of the window down to the level of the windows' tops (all but
+//! level, where those are near the top of the window: it is never so high
+//! that its wings are cut off there), with one slow beat of its wings on
+//! the way and none after. Over its seat it comes down with its wings up,
+//! onto the top edge of a session's window where there is room for it, as a
+//! bird does, fluffs itself out and settles. It
 //! sits there facing out, half a minute to a minute: it blinks now and
 //! then, slowly, its eyes half shut and then shut and half shut again; it
 //! looks over its shoulder; at least once it turns its head right round,
@@ -134,10 +136,12 @@ fn foot(frame: usize) -> (f32, f32) {
     }
 }
 
-const AIR_FOOT: (f32, f32) = (26.0, 20.0);
-/// How high in the window it is in the air at the least (the point it is
-/// placed by, in art pixels from the top): enough for its body to show.
-const LOWEST: f32 = 14.0;
+const AIR_FOOT: (f32, f32) = (26.0, 22.0);
+/// How far down the window it stays in the air (the point it is placed by,
+/// in art pixels from the top), if the edge it sits on is as far down: as
+/// far as its tallest picture there reaches up, so that none of them, its
+/// wings up, is cut off by the top of the window.
+const LOWEST: f32 = AIR_FOOT.1;
 /// How wide and high, in art pixels, is the room it takes on its edge:
 /// its widest picture sitting (ruffled), and its height.
 const SEAT: (f32, f32) = (18.0, 19.0);
@@ -312,7 +316,10 @@ fn reach(pixel: u32) -> (f32, f32) {
 fn away(from: (f32, f32), dir: f32, around: &Around, pixel: u32) -> Away {
     let size = pixel as f32;
     let width = around.viewport.0 as f32;
-    let rise = (from.0 + dir * 6.0 * size, from.1 - 9.0 * size);
+    let rise = (
+        from.0 + dir * 6.0 * size,
+        (from.1 - 9.0 * size).max(LOWEST * size).min(from.1),
+    );
     // Out of sight: all of its picture past the side, the part behind
     // the point it is placed by last.
     let (_, behind) = reach(pixel);
@@ -647,7 +654,10 @@ impl Owl {
         let width = around.viewport.0 as f32;
         let seat = (self.place, self.edge.y);
         let dir = if self.from_left { 1.0 } else { -1.0 };
-        let flare = (seat.0 - dir * 10.0 * size, seat.1 - 8.0 * size);
+        let flare = (
+            seat.0 - dir * 10.0 * size,
+            (seat.1 - 8.0 * size).max(LOWEST * size).min(seat.1),
+        );
         let (ahead, _) = reach(pixel);
         let start_x = if self.from_left {
             -ahead - size

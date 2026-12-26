@@ -1728,13 +1728,15 @@ fn only_the_app_with_a_window_lets_a_film_be_heard() {
     let sources = sources();
     let that = |words: &str| -> Vec<&str> {
         let has = sources.iter().filter(|(_, text)| text.contains(words));
-        has.map(|(file, _)| file.as_str()).collect()
+        let mut has: Vec<&str> = has.map(|(file, _)| file.as_str()).collect();
+        has.sort_unstable();
+        has
     };
     // (Put together, so that this file is none of those that have it.)
     assert_eq!(that(&["let_films", "_be_heard();"].concat()), ["app.rs"]);
     assert_eq!(
         that(&["Speaker", "::system"].concat()),
-        ["workspace/viewer.rs"]
+        ["app.rs", "workspace/viewer.rs"]
     );
     assert_eq!(
         that(&["AudioQueue", "Start("].concat()),

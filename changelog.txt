@@ -4,6 +4,15 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.8 (2026-12-26)
+  - New: About HexCode, in the HexCode menu, opens a screen of the app's own: a flight through a tunnel of hexagons that light up with the notes of "Unreal Superhero 3" by Rez & Kenët. M turns the music off and on, which is remembered; Esc closes it. It gives way to dictation and to a film's sound, stands still where "Reduce motion" is on, and draws nothing while it is closed or covered.
+  - Changed: HexCode draws its window far less often, which spares the battery. The previews in the stack are brought up to date together, about four times a second, where each had the whole window drawn at its own moments; and a preview that waits for you pulses in ten steps a second from the beginning. The session you type in is drawn at once, as before.
+  - Fixed, in the winter theme: while it snowed the window was drawn again even when nothing in it had changed.
+  - Changed: a session says how it stands every twenty seconds while nothing about it changes, and at once when something does; it was every five seconds, for every session, all day. That lets the Wi-Fi rest.
+  - Changed, in the winter theme: in Low Power Mode the falling snow and the presents that float hang still. What lies goes on lying, and all else goes on.
+  - Changed, in the winter theme: the fox, the owl, the penguins, the gingerbread man and the carol singers are drawn anew and move better. The fox is a red one now, which can be seen in the snow.
+  - Fixed: after a click on a heading's + or star in the stack, a second click a moment later could be taken for one on the same project though the pointer had been elsewhere, or the stack been scrolled, in between. The button that is lit is always the one that is clicked.
+
 0.17.7 (2026-12-25)
   - Changed: when the stack is full and previews go two to a row, two projects with one session each now share a row, so that nearly twice as many are seen before it scrolls. Their headings have only the name then; point at one for its star and its + button.
   - Changed: the session you are in stands out in the stack: its preview and title are on a blue card, where there was a thin bar beside it.

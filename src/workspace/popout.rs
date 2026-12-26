@@ -478,6 +478,16 @@ impl Pops {
         }
     }
 
+    /// A key closed the About screen, which is none of these windows: held,
+    /// it does nothing in the one that has the keyboard next.
+    pub(super) fn about_closed_by(&mut self, key: Key) {
+        let now = Instant::now();
+        self.held.moved(key, None, now);
+        if key == Key::W {
+            self.back.came(now);
+        }
+    }
+
     /// The window `from` says Cmd is down, or no longer.
     pub(super) fn cmd(&mut self, from: Win, mods: Mods) {
         self.held.cmd(from, mods.contains(Mods::SUPER));

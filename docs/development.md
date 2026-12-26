@@ -129,7 +129,9 @@ next.
 Each Claude session is started with `claude --settings <file>`, where the
 file registers a helper for Claude Code's lifecycle hooks and another as
 its status line command (which is how the title, model, cost, context use
-and cache expiry arrive), run on every change and every five seconds.
+and cache expiry arrive), run on every change and every five seconds. A report
+that says what the last one said is passed on every twenty seconds only
+(`protocol::STATUS_SAME_EVERY`).
 Claude Code does not say outright how a session is billed or whether remote
 control is on, so the helper works those out: billing from the usage windows
 only subscribers are sent and from the cache lifetime (an hour within a
@@ -2394,7 +2396,28 @@ claude=..."`.
 
 A window is drawn when something arrives for it, while something in it
 moves, and when a frame asked to be drawn again by a time
-(`FrameInfo::deadline`); not otherwise. A frame of the main window that
+(`FrameInfo::deadline`); not otherwise.
+
+What a preview in the stack prints is no such reason by itself: all of them
+are brought up to date in one frame, every `PREVIEW_INTERVAL` (250 ms) at the
+most (`Previews` in `workspace/render.rs`). `Workspace::pump` says of a
+preview's output only when that is due (`previews_due`, which the app adds to
+what it waits for), and a frame drawn for something else a little before
+(`PREVIEW_EARLY`) takes them along. Not kept waiting are the sessions that
+are up, in either pane; a preview that has no picture yet or has just come
+into sight; and one whose turn came in the middle of a synchronized update
+(`Slot::owed`), which is drawn as soon as that ends. While the window is
+covered nothing is asked for. A waiting preview's glow, the snow and the
+presents share the same frames where they can (`PULSE_INTERVAL`).
+
+In Low Power Mode (`power.rs`: the system says when it changes, and is asked
+on the main thread) the flakes hang where they are and presents that float do
+too: `snow::Air::Still`, for which it still snows, so that what lies goes on
+lying, but nothing moves and no frame is asked for. The lights along the top,
+which go by the flakes' frames otherwise, ask for their own then. `power:low`
+and `power:usual` are the steps for it offscreen.
+
+A frame of the main window that
 would come out the same as the one it shows (the same tiles drawn the
 same way, the same size and colour, and no picture changed since:
 `Gpu::pictures`) is neither drawn nor shown (`Scene::draw`). Every write
@@ -2440,10 +2463,33 @@ due by a time has had that time cleared by then, and without this
 nothing would draw the window until something else happened. A window
 that cannot be seen is not drawn, and is drawn when it is seen again.
 
+## The About screen
+
+`src/about.rs` and what is under it, drawn by `src/gpu/about.rs`: a window of
+the app's but none of the workspace's (`popout::Win`), kept by `src/app.rs`
+while it is open. It is drawn at 336 by 224 pixels, thirty times a second while
+it can be seen (half as often in Low Power Mode), and then made as large as the window. The tune
+(`assets/about`, with a README on whose it is) is a FastTracker II module,
+built in unchanged; `src/about/xm.rs` plays it, and knows what that one file
+uses and no more, as it says at its top. The speaker asks for each 40 ms of it
+as they are due (`Ring::of` in `src/pictures/film/sound.rs`), and the player
+says every tick it plays with the frame it begins at; `src/about/music.rs`
+knows from that which tick is being heard, what waits in the speaker's buffers
+taken off, and the picture goes by it. (What a loudspeaker adds that is far
+away, over Bluetooth say, is not known and not taken off.) Nothing of this is
+worked out beforehand. A test holds the file to its hash, one counts what
+flashes in every picture of the whole tune, by the rule of WCAG 2.3.1, and `cargo test measures_the_about_screen --
+--ignored --nocapture` says what a picture costs. Offscreen it is silent:
+`about:open`, `about:on:SECONDS`, `about:quiet`, `about:still`,
+`about:point:credit` and `shot:about:FILE` make pictures, `about:film:FILE:SECONDS`
+raw frames with their sound beside them as `FILE.wav`, and
+`about:tune:FILE:SECONDS` the tune alone.
+
 ## Layout of the code
 
 | Path | Role |
 | --- | --- |
+| `src/about.rs`, `src/about/` | The About screen: what is on it and how it follows the tune, its letters (`letters.rs`), the tune's player (`xm.rs`) and what is heard of it now (`music.rs`), its window (`window.rs`), pictures of it with no window (`offscreen.rs`) |
 | `src/pty.rs`, `src/session.rs` | Child process, terminal state, input, selection |
 | `src/links.rs` | Links: finding them in a terminal's text, which targets may be opened, what a click on one means |
 | `src/search.rs` | Find in the terminal: how text is matched, which cells a match covers, stepping, the find bar's field and what it says (reading the terminal and keeping the current match is in `src/session.rs`) |
@@ -2838,8 +2884,9 @@ whatever the hour, and `dump` has it in the `perch:` line.
 
 What crosses the bottom is in `src/runners.rs` (the reindeer, the
 penguins, the gingerbread man and the dog, the carol singers, the fox, the snowball), its
-pictures in `src/runners/art.rs`, and what the window keeps and draws of
-it in `src/workspace/runners.rs`. The reindeer, the penguins and the carol
+pictures in `src/runners/art.rs` (the fox's and the penguin's in files of
+their own beside it), and what the window keeps and draws of it in
+`src/workspace/runners.rs`. The reindeer, the penguins and the carol
 singers each come by a chain of their own (`CHAINS`: from one visit to the
 next a chance time in a range, 30 to 90 minutes for the singers), and a
 visit, once it has set out, is worked out from its seed and how long ago
@@ -2847,8 +2894,9 @@ that was, and from nothing else. The reindeer trots in, stops, looks up at
 the pet and gallops off, and which frame of a stride it shows goes by how
 far it has gone and not by the clock (`Gait`: how many of its pixels it goes
 on in a frame), so that a foot that is down stays where it is on the ground
-however fast it goes. Its breath while it looks up (`Breath`) and the snow it
-throws up as it gallops (`Kick`, drawn only where snow lies) are figures that
+however fast it goes; the fox's trot goes by the same. The reindeer's breath
+while it looks up (`Breath`) and the snow it throws up as it gallops
+(`Kick`, drawn only where snow lies) are figures that
 go with it; where it stops, it and its breath are clear of the tag, the
 snowman and the button, and where nothing is clear it trots on through.
 `runner:reindeer[:SEED]` sets it out. The carol singers are three figures and
@@ -2865,7 +2913,7 @@ window's last row of text and fades out over that row; it goes no higher.
 them where they are for a picture, and `dump` has them in its `runner:`
 line, with how many notes are in the air.
 
-The arctic fox and the snowball go by the storms instead, as the plow
+The red fox and the snowball go by the storms instead, as the plow
 does (`src/runners/deep.rs`): each storm of the weather has a deep spell,
 from when as much snow lies as `DEEPLY` (2.8, an ordinary fall that has
 gone on for long leaving 1: a bank of 9.6 to 11.3 of the snow's pixels on

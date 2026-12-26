@@ -93,6 +93,11 @@ pub(super) struct Slot {
     pub(super) drafting: bool,
     pub(super) handed_at: Option<Instant>,
     pub(super) last_draw: Option<Instant>,
+    /// Its preview could be seen in the last frame.
+    pub(super) in_sight: bool,
+    /// Its preview's turn came while its program held its output: it is drawn as soon as
+    /// that is let go, and not only at the next turn.
+    pub(super) owed: bool,
     pub(super) launch: Launch,
     /// Name shown under the preview, and its rendered form (rebuilt when
     /// the text or the font changes).
@@ -129,6 +134,8 @@ pub(super) struct Slot {
     pub(super) regroup: bool,
     /// A status-line update has come from it since it was opened here.
     pub(super) reported: bool,
+    /// When its last report was made, by the clock on the wall.
+    pub(super) said_at: Option<SystemTime>,
     /// Whose reports are the session's: its own Claude Code's, and not those of a
     /// conversation that was put in the background from it.
     pub(super) own: crate::whose::Own,
@@ -397,11 +404,24 @@ impl Slot {
             return changed;
         };
         // The awaiting glow counts down to when the prompt cache goes cold.
-        self.tracker.set_cache_expiry(
-            status
-                .cache_left
-                .map(|left| at + Duration::from_secs(left.min(protocol::CACHE_LEFT_MAX))),
-        );
+        // (It is told in whole seconds from the report, and so a moment earlier
+        // or later each time: that is the same one, and no reason for a frame.
+        // So is one that has gone by, however long ago.)
+        let left = status
+            .cache_left
+            .map(|left| left.min(protocol::CACHE_LEFT_MAX));
+        let expiry = left.map(|left| at + Duration::from_secs(left));
+        let is_same = |old: Instant| match (left, expiry) {
+            (Some(0), _) => old <= at,
+            (_, Some(new)) => {
+                let apart = new.max(old).duration_since(new.min(old));
+                apart < Duration::from_secs(2)
+            }
+            _ => false,
+        };
+        if !self.tracker.cache_expiry().is_some_and(is_same) {
+            self.tracker.set_cache_expiry(expiry);
+        }
         self.ledger.take(status.report());
         if let Some(rc) = status.rc {
             self.rc = rc;

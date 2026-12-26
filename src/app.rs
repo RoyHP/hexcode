@@ -27,11 +27,14 @@ use winit::{
 };
 
 use crate::{
+    about::window::{About, Act},
     clipboard, colour_panel,
     compose::{self, Tell},
     gpu::{self, Gpu},
     keymap, links, menu, notify,
+    pictures::film::sound::Speaker,
     popout::{self, Closing, Order, Win},
+    power,
     session::{Mods, MouseButton, SessionId},
     state::{Screen, WindowPlace},
     system_text,
@@ -55,6 +58,8 @@ enum UserEvent {
     Wake,
     /// Settings… was chosen from the app's menu (see `menu`).
     Settings,
+    /// About was chosen there.
+    About,
     /// The system's colour panel moved or closed (see `colour_panel`).
     ColourPanel(colour_panel::News),
     /// The system put text into a window without a key: dictation, an
@@ -143,6 +148,8 @@ struct State {
     place_saved: Option<WindowPlace>,
     place_written: Instant,
     adjutant: Kept,
+    /// The About screen, while it is open (see `about`).
+    about: Option<About>,
     /// Where the system was last told its windows for typing go in the
     /// window (see `Typing`).
     typing: Typing,
@@ -462,6 +469,7 @@ impl App {
             place_saved: remembered,
             place_written: Instant::now(),
             adjutant: Kept::default(),
+            about: None,
             typing: Typing::default(),
         })
     }
@@ -748,12 +756,60 @@ impl State {
         // (And when a place held back for the system's windows for typing
         // is to be told: see `Typing`.)
         popout::next_wake(
-            [self.deadline, self.typing.due].into_iter().chain(
+            [
+                self.deadline,
+                self.typing.due,
+                self.about.as_ref().and_then(About::wake),
+            ]
+            .into_iter()
+            .chain(
                 self.pops
                     .iter()
                     .flat_map(|(_, pop)| [pop.deadline, pop.typing.due]),
             ),
         )
+    }
+
+    /// The About screen, or have it come forward if it is open. `state` is
+    /// where small choices are kept.
+    fn open_about(&mut self, event_loop: &ActiveEventLoop, state: Option<&std::path::Path>) {
+        if let Some(about) = &self.about {
+            return about.raise();
+        }
+        let with = (&self.instance, self.workspace.gpu());
+        let state = state.filter(|_| self.workspace.remembers());
+        match About::open(event_loop, with, &self.config, Some(Speaker::system), state) {
+            Ok(about) => self.about = Some(about),
+            Err(e) => log::error!("could not open the About screen: {e:#}"),
+        }
+    }
+
+    /// Something happened in the About screen.
+    fn about_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(about) = &mut self.about else {
+            return;
+        };
+        let act = about.event(self.workspace.gpu(), event);
+        match act.unwrap_or_else(|e| {
+            log::error!("the About screen failed: {e:#}");
+            Act::Close(None)
+        }) {
+            Act::Nothing => {}
+            Act::Close(key) => {
+                self.about = None;
+                if let Some(key) = key {
+                    self.workspace.about_closed_by(key);
+                }
+            }
+            Act::Quit => event_loop.exit(),
+            Act::Settings => {
+                self.workspace.settings_from_menu();
+                // (The key may still be down, and would close them again.)
+                self.workspace.about_closed_by(crate::session::Key::Comma);
+                self.window.request_redraw();
+            }
+            Act::Open(page) => open_link(page.to_owned()),
+        }
     }
 
     /// Where a session's own window first appears: by the main window's
@@ -1355,8 +1411,12 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => None,
                 };
                 let proxy = self.proxy.clone();
-                menu::install(view, move || {
+                let ask = move || {
                     let _ = proxy.send_event(UserEvent::Settings);
+                };
+                let proxy = self.proxy.clone();
+                menu::install(view, ask, move || {
+                    let _ = proxy.send_event(UserEvent::About);
                 });
                 // Text the system puts into the windows with no key
                 // pressed (dictation, an emoji chosen) reaches them, by
@@ -1388,6 +1448,8 @@ impl ApplicationHandler<UserEvent> for App {
                 colour_panel::install(move |news| {
                     let _ = proxy.send_event(UserEvent::ColourPanel(news));
                 });
+                let wake = state.wake.clone();
+                power::watch(move || wake());
                 self.state = Some(state);
             }
             Err(e) => self.fail(event_loop, e),
@@ -1422,7 +1484,10 @@ impl ApplicationHandler<UserEvent> for App {
                     pop.window.request_redraw();
                 }
             }
-            if (state.pops.is_empty() && !for_typing) || for_main {
+            // (Nor is what the About screen woke for.)
+            let for_about = (state.about.as_ref())
+                .is_some_and(|about| popout::wake_due(about.wake(), requested_resume));
+            if (state.pops.is_empty() && !for_typing && !for_about) || for_main {
                 state.deadline = None;
                 state.window.request_redraw();
             }
@@ -1439,6 +1504,12 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(state) = &mut self.state {
                 state.workspace.settings_from_menu();
                 state.window.request_redraw();
+            }
+            return;
+        }
+        if let UserEvent::About = event {
+            if let Some(state) = &mut self.state {
+                state.open_about(event_loop, self.options.state_dir.as_deref());
             }
             return;
         }
@@ -1488,6 +1559,9 @@ impl ApplicationHandler<UserEvent> for App {
         if state.workspace.pump() {
             state.window.request_redraw();
         }
+        if let Some(at) = state.workspace.previews_due() {
+            state.deadline = Some(state.deadline.map_or(at, |due| due.min(at)));
+        }
         if let Some(text) = state.workspace.take_clipboard() {
             set_clipboard(text);
         }
@@ -1509,6 +1583,9 @@ impl ApplicationHandler<UserEvent> for App {
         let file = self.window_file();
         let adjutant = self.adjutant_file();
         let Some(state) = &mut self.state else { return };
+        if state.about.as_ref().is_some_and(|about| about.id() == id) {
+            return state.about_event(event_loop, event);
+        }
         let Some(win) = state.win_of(id) else { return };
         let mut result = Ok(());
         let moved = matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_));
@@ -1710,6 +1787,10 @@ impl ApplicationHandler<UserEvent> for App {
             state.serve_windows(event_loop, adjutant.as_deref());
             // (The Edit menu's item is named for what it would do.)
             menu::dictating(state.workspace.dictating());
+            // (The tune gives way to whatever else is heard, or listens.)
+            if let Some(about) = &mut state.about {
+                about.tend(state.workspace.wants_quiet(), Instant::now());
+            }
         }
         let deadline = self.state.as_ref().and_then(State::next_wake);
         event_loop.set_control_flow(match deadline {

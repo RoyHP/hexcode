@@ -151,8 +151,14 @@ impl Workspace {
     pub(super) fn let_it_snow(&mut self, now: Instant) -> Option<Instant> {
         let sky = self.snowing().then(|| self.sky());
         // A window that cannot be seen is left alone: the flakes hang
-        // where they are, and the weather with them.
-        let next = self.snow.tend(now, sky, self.window_visible);
+        // where they are, and the weather with them. On a Mac that is to
+        // save power they hang as well, but in sight.
+        let air = match (self.window_visible, self.low_power) {
+            (false, _) => snow::Air::Unseen,
+            (true, true) => snow::Air::Still,
+            (true, false) => snow::Air::Falls,
+        };
+        let next = self.snow.tend(now, sky, air);
         if sky.is_none() {
             self.snow_tiles.clear();
         } else if self.snow_tiles.is_empty() {

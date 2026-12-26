@@ -6,7 +6,7 @@
 //! gingerbread man running for his life with Cosmo, the shepherd dog, after
 //! him, or three carol singers with a lantern, who walk in, stop about the
 //! middle to sing a few bars (their notes float up) and walk on, or, in a
-//! storm's deep bank, an arctic fox that stops to listen to the snow and
+//! storm's deep bank, a red fox that stops to listen to the snow and
 //! dives into it nose first after what it hears, or, in a storm's bank too,
 //! a snowball that rolls along it, growing as it goes, and leaves a bare
 //! track behind it. They stand on the snow that lies there, and pass in
@@ -202,20 +202,25 @@ const SPRAY_MS: f32 = 89.0;
 const STANDS: f64 = 0.6;
 const STANDS_AT: (f32, f32) = (0.35, 0.65);
 /// What the one that stands up does, from when: it gets up, looks out of
-/// the window, looks back the way it came, and flops down again.
-const UP: [(f32, usize, bool, &str); 6] = [
+/// the window, waddling from one foot to the other, looks back the way it
+/// came, and flops down again.
+const UP: [(f32, usize, bool, &str); 7] = [
     (0.0, RISE, false, "getting up"),
     (0.15, UPRIGHT, false, "standing"),
     (0.5, OUT, false, "looking out"),
+    (0.75, OUT + 1, false, "looking out"),
     (1.0, UPRIGHT, true, "looking back"),
     (1.4, UPRIGHT, false, "standing"),
     (1.65, RISE, false, "flopping down"),
 ];
 const UP_FOR: f32 = 1.8;
-/// The penguin's frames.
-const RISE: usize = 2;
-const UPRIGHT: usize = 3;
-const OUT: usize = 4;
+/// The penguin's frames: those of its slide in the order it shows them, so
+/// that it rocks back and forward and is level between the two; and then the
+/// others (it looks out in two, a foot down in each).
+const SLIDES: [usize; 4] = [0, 1, 0, 2];
+const RISE: usize = 3;
+const UPRIGHT: usize = 4;
+const OUT: usize = 5;
 /// How many of the penguin's pixels the snow it throws up reaches under
 /// its tail.
 const SPRAY_UNDER: usize = 3;
@@ -304,6 +309,10 @@ const APART: usize = 2;
 /// so their mouths are out of step.
 struct Voice {
     shape: Shape,
+    /// How many frames its walk has. After them are those it stands in: its
+    /// mouth shut, then open, then both with its head to the left, and both
+    /// with it to the right.
+    steps: usize,
     behind: usize,
     hat: usize,
     note: usize,
@@ -316,6 +325,7 @@ struct Voice {
 const CHOIR: [Voice; 3] = [
     Voice {
         shape: Shape::Bearer,
+        steps: 4,
         behind: 0,
         hat: art::BEARER.height - 5,
         note: 2,
@@ -324,6 +334,7 @@ const CHOIR: [Voice; 3] = [
     },
     Voice {
         shape: Shape::Singer,
+        steps: 2,
         behind: art::BEARER.width + APART,
         hat: art::SINGER.height - 1,
         note: 2,
@@ -332,6 +343,7 @@ const CHOIR: [Voice; 3] = [
     },
     Voice {
         shape: Shape::Child,
+        steps: 2,
         behind: art::BEARER.width + art::SINGER.width + 2 * APART,
         hat: art::CHILD.height,
         note: 1,
@@ -344,22 +356,22 @@ const CHOIR_WIDE: usize = art::BEARER.width + art::SINGER.width + art::CHILD.wid
 /// How many of their pixels the lantern's light reaches before the one
 /// who carries it.
 const LIT: usize = art::LANTERN.0 + art::GLOW.width / 2 + 1 - art::BEARER.width;
-/// A singer's frames: the two of its walk, and the first of those it
-/// stands in (then its mouth open, then both with its head to the left,
-/// and both with it to the right).
-const STEPS: usize = 2;
-const SINGS: usize = 2;
 /// How many of a singer's notes are told apart: more than are ever in the
 /// air at once.
 const NOTES: usize = 3;
 
 /// How fast the fox trots, in points a second where the window is not
-/// wide, and how long each frame of its trot is then shown, in
-/// milliseconds. In a wide window it goes faster, so that its visit is no
-/// longer than `FOX_FOR` seconds: about as long as the reindeer's.
+/// wide. In a wide window it goes faster, so that its visit is no longer
+/// than `FOX_FOR` seconds: about as long as the reindeer's. Which frame it
+/// shows goes by how far it has gone, as the reindeer's does, so that no
+/// foot of it slides either.
 const FOX_TROT: f32 = 120.0;
-const FOX_TROT_MS: f32 = 100.0;
 const FOX_FOR: f32 = 20.0;
+const FOX_TROTS: Gait = Gait {
+    first: 0,
+    frames: 6,
+    step: 4.0,
+};
 /// Where it stops, as a share of the way across the window from the side
 /// it came in at: anywhere but near the ends.
 const FOX_STOPS: (f32, f32) = (0.28, 0.68);
@@ -453,14 +465,14 @@ const KICK: f32 = 0.2;
 const SHIVER: f32 = 0.1;
 const FLURRY: f32 = 0.15;
 const THROWN: f32 = 0.3;
-/// The fox's frames.
-const FOX_STAND: usize = 4;
-const FOX_LISTEN: usize = 5;
-const FOX_CROUCH: usize = 7;
-const FOX_LEAP: usize = 8;
-const FOX_POUNCE: usize = 9;
-const FOX_DIVE: usize = 10;
-const FOX_SHAKE: usize = 12;
+/// The fox's frames, after those of its trot.
+const FOX_STAND: usize = 6;
+const FOX_LISTEN: usize = 7;
+const FOX_CROUCH: usize = 9;
+const FOX_LEAP: usize = 10;
+const FOX_POUNCE: usize = 11;
+const FOX_DIVE: usize = 12;
+const FOX_SHAKE: usize = 14;
 
 /// How much snow lies along the bottom, on the whole, in the snow's
 /// pixels, for a snowball to come: a proper layer for it to pick up,
@@ -573,7 +585,7 @@ pub enum Shape {
     /// A note that rises from a singer, and the light of the lantern.
     Note,
     Glow,
-    /// The arctic fox, the snow it dives into, and the snow it throws up
+    /// The fox, the snow it dives into, and the snow it throws up
     /// and shakes off.
     Fox,
     Plunge,
@@ -1638,25 +1650,24 @@ impl Plan {
             shows: 1.0,
             moving,
         };
-        // (Its legs keep time with how fast it goes.)
-        let trot_ms = FOX_TROT_MS * FOX_TROT * p / 2.0 / speed;
-        let trotting = |along: f32| {
-            let frame = (since * 1000.0 / trot_ms) as usize % 4;
+        let trotting = |along: f32, frame: usize| {
             (along < self.way(shape))
                 .then(|| figure(shape, frame, along, "trotting", 0.0, true))
                 .into_iter()
                 .collect()
         };
+        let along = speed * since;
         let Some(stop) = self.stop else {
-            return trotting(speed * since);
+            return trotting(along, FOX_TROTS.after(along / p));
         };
         let into = since - stop / speed;
         if into < 0.0 {
-            return trotting(speed * since);
+            return trotting(along, FOX_TROTS.before((stop - along) / p));
         }
         let stopped = self.stopped_for();
         if into >= stopped {
-            return trotting(stop + self.leapt() + speed * (into - stopped));
+            let gone = speed * (into - stopped);
+            return trotting(stop + self.leapt() + gone, FOX_TROTS.after(gone / p));
         }
         let hunt = &HUNT;
         let now = hunt
@@ -1946,7 +1957,8 @@ impl Plan {
                 figures.push(Figure {
                     id: index,
                     shape: penguin,
-                    frame: ((since + slider.delay) * 1000.0 / WOBBLE_MS) as usize % 2,
+                    frame: SLIDES
+                        [((since + slider.delay) * 1000.0 / WOBBLE_MS) as usize % SLIDES.len()],
                     x,
                     mirrored: !self.rightward,
                     pose: "sliding",
@@ -2027,7 +2039,7 @@ impl Plan {
         let singing = song.filter(|_| still);
         // (Their legs keep time with how fast they go.)
         let walk_ms = WALK_MS * WALK * p / 2.0 / speed;
-        let step = (since * 1000.0 / walk_ms) as usize % STEPS;
+        let step = (since * 1000.0 / walk_ms) as usize;
         let mut figures = Vec::new();
         for (id, voice) in CHOIR.iter().enumerate() {
             let shape = voice.shape;
@@ -2037,8 +2049,8 @@ impl Plan {
             }
             let x = self.place(along, shape);
             let (frame, pose) = match (stood, singing) {
-                (None, _) => (step, "walking"),
-                (Some(_), None) => (SINGS, "standing"),
+                (None, _) => (step % voice.steps, "walking"),
+                (Some(_), None) => (voice.steps, "standing"),
                 (Some(_), Some(song)) => {
                     let open = (song / voice.beat).fract() < OPEN;
                     // Upright, to the left, upright, to the right.
@@ -2047,7 +2059,7 @@ impl Plan {
                         3 => 2,
                         _ => 0,
                     };
-                    (SINGS + usize::from(open) + 2 * sway, "singing")
+                    (voice.steps + usize::from(open) + 2 * sway, "singing")
                 }
             };
             if id == 0 {

@@ -55,7 +55,7 @@ pub enum When {
     Carols,
     /// A snowy owl has come after dark and landed on a window.
     Owl,
-    /// An arctic fox at the bottom of the window has dived into the snow
+    /// A red fox at the bottom of the window has dived into the snow
     /// nose first.
     Fox,
     /// A snowball is rolling along the bottom of the window, growing.
@@ -434,10 +434,10 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Owl, "Owls see in the dark. Lucky."),
     (When::Owl, "Big eyes. Bigger than mine."),
     (When::Owl, "Didn’t hear it land at all."),
-    // Fox: an arctic fox at the bottom has dived into the snow nose first.
+    // Fox: a red fox at the bottom has dived into the snow nose first.
     (When::Fox, "A fox! Listening for mice."),
     (When::Fox, "Shh. It can hear something."),
-    (When::Fox, "White fox, white snow. Sneaky."),
+    (When::Fox, "Red fox, white snow. Hard to miss."),
     (When::Fox, "Ears like that, you’d hear a lot."),
     (When::Fox, "*tiptoes, so as not to scare it*"),
     (When::Fox, "Nose first. Brave."),
@@ -868,8 +868,8 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Owl, "An owl on the window. I’ll allow it."),
     (When::Owl, "Night watch has a new member."),
     (When::Owl, "No sound at all. Good hunter."),
-    // Fox: an arctic fox at the bottom has dived into the snow nose first.
-    (When::Fox, "Woof! A white fox! Friend?"),
+    // Fox: a red fox at the bottom has dived into the snow nose first.
+    (When::Fox, "Woof! A red fox! Friend?"),
     (When::Fox, "*ears up* What did it hear?"),
     (When::Fox, "It digs with its nose. Respect."),
     (When::Fox, "I’d have found the mouse first."),

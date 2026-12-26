@@ -70,6 +70,7 @@ use std::{
 use anyhow::Result;
 use glam::{Vec2, Vec3};
 
+mod about;
 mod achievements;
 mod adjutant;
 mod adopt;
@@ -254,6 +255,9 @@ pub struct Workspace {
     /// When the main window was last drawn: not when a frame came out the
     /// same as the one it showed (see `SHOWN_AT_MOST`).
     last_drawn: Option<Instant>,
+    previews: render::Previews,
+    /// The Mac is in Low Power Mode, as of the last look.
+    low_power: bool,
     /// What the last frame said about the next one, for diagnostics.
     last_info: Option<FrameInfo>,
     mouse: Vec2,
@@ -545,6 +549,8 @@ impl Workspace {
             epoch: Instant::now(),
             last_frame: None,
             last_drawn: None,
+            previews: Default::default(),
+            low_power: false,
             last_info: None,
             mouse: Vec2::ZERO,
             mods: Mods::empty(),

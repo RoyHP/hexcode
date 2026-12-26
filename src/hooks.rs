@@ -408,25 +408,28 @@ pub fn run_helper(socket: &Path, session: &str) {
         return;
     };
     tell(socket, session, &body);
+    protocol::status_forgotten(&body, &payload);
 }
 
-/// Hand the app a session's report, with word of whose it is.
-pub(crate) fn tell(socket: &Path, session: &str, report: &str) {
+/// Hand the app a session's report, with word of whose it is. Whether it could be.
+pub(crate) fn tell(socket: &Path, session: &str, report: &str) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
-        return;
+        return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.write_all(session.as_bytes());
-    let _ = stream.write_all(b"\n");
-    let _ = stream.write_all(whose::told(&stream, report).as_bytes());
+    let told = whose::told(&stream, report);
+    [session.as_bytes(), b"\n", told.as_bytes()]
+        .iter()
+        .all(|part| stream.write_all(part).is_ok())
 }
 
 /// Entry point for `hexcode statusline <socket> <session> [<passed>]`:
 /// the status-line command of a local session. `passed` is what it was
 /// told of the session's arguments (see [`protocol::status_command`]).
 pub fn run_status_helper(socket: &Path, session: &str, passed: Option<&str>) {
-    protocol::run_status_line(&window::passed_from(passed), |slim| {
-        tell(socket, session, slim);
+    let to = format!("{} {session}", socket.display());
+    protocol::run_status_line(&window::passed_from(passed), &to, |slim| {
+        tell(socket, session, slim)
     });
 }
 

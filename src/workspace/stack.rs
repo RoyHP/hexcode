@@ -319,7 +319,7 @@ impl Workspace {
                 .iter()
                 .eq(self.headings.iter().map(|heading| &heading.key))
         {
-            self.aim.moved = Some(Instant::now());
+            self.aim.stirred();
         }
     }
 
@@ -359,9 +359,7 @@ impl Workspace {
         for host in &hosts {
             self.usage.forget(host);
         }
-        for slot in &mut self.slots {
-            slot.reported = false;
-        }
+        self.usage_again();
         self.state_dirty = true;
     }
 
@@ -485,7 +483,7 @@ impl Workspace {
             && self.scroll_stack_to(offset, false)
         {
             // (Not by the user's fingers: see `mouse::Aim`.)
-            self.aim.moved = Some(Instant::now());
+            self.aim.stirred();
         }
     }
 
@@ -600,7 +598,7 @@ impl Workspace {
             .and_then(|index| self.offset_showing(index))
             && self.scroll_stack_to(offset, false)
         {
-            self.aim.moved = Some(Instant::now());
+            self.aim.stirred();
         }
     }
 
@@ -1537,5 +1535,264 @@ mod tests {
         assert!(home(&w, first).1 == home(&w, first + 1).1);
         w.scroll.offset = w.rows.overflow();
         assert_eq!(w.offset_showing(first), w.offset_showing(first + 1));
+    }
+
+    // ---- a button clicked again, and what is meant by it ----
+
+    /// Clicks the + of the right-hand one of the first two, and does what it does.
+    fn started(w: &mut Alone, to: &wgpu::TextureView) -> (Vec2, ProjectKey, Instant) {
+        let add = w.heading_add_params(1, true).unwrap().center.truncate();
+        let own = projects(w)[1].clone();
+        w.mouse_move(add.x, add.y);
+        w.render(to).unwrap();
+        let now = Instant::now() + Duration::from_millis(300);
+        let hover = w.hover_at(add);
+        assert_eq!(w.heading_clicked(hover, now), Some(Hover::HeadingAdd(1)));
+        let argv = vec!["/bin/cat".to_owned(), "-".to_owned()];
+        let id = w.spawn(Launch::Command { argv, cwd: None }).unwrap();
+        w.slot_mut(id).unwrap().project.clone_from(&own.dir);
+        w.arrange();
+        w.render(to).unwrap();
+        (add, own, now)
+    }
+
+    fn whose(w: &Alone, hover: Option<Hover>) -> Option<ProjectKey> {
+        match hover? {
+            Hover::Heading(at) | Hover::HeadingAdd(at) | Hover::HeadingStar(at) => {
+                w.headings[at].project().cloned()
+            }
+            _ => None,
+        }
+    }
+
+    /// Another project's button, brought under the resting pointer by two fingers or the
+    /// wheel after a click on one, is that other project's.
+    #[test]
+    fn what_fingers_brought_there_after_a_click_is_what_is_clicked() {
+        for by_wheel in [false, true] {
+            let Some((mut w, _target, to)) = drawn(20) else {
+                return;
+            };
+            let (add, own, now) = started(&mut w, &to);
+            w.scroll.offset = 0.0;
+            w.retarget(Instant::now());
+            // The + of a full or right half further down, brought to the pointer.
+            let at = (3..w.headings.len())
+                .find(|&at| (w.heading_add_params(at, true).unwrap().center.x - add.x).abs() < 1.0)
+                .unwrap();
+            let by = w.heading_add_params(at, true).unwrap().center.y - add.y;
+            if by_wheel {
+                w.wheel(by / 56.0);
+            } else {
+                w.scroll(by);
+            }
+            w.render(&to).unwrap();
+            assert_eq!(w.hover, Hover::HeadingAdd(at));
+            let hover = w.hover;
+            let on = w.heading_clicked(hover, now + Duration::from_millis(1500));
+            let other = whose(&w, Some(hover));
+            assert_ne!(other, Some(own.clone()));
+            assert_eq!(
+                whose(&w, on),
+                other,
+                "by wheel: {by_wheel}: {on:?}, lit {hover:?}"
+            );
+        }
+    }
+
+    /// Whoever moves the pointer away and brings it back clicks what is there.
+    #[test]
+    fn a_pointer_that_went_away_and_came_back_clicks_what_is_lit() {
+        let Some((mut w, _target, to)) = drawn(6) else {
+            return;
+        };
+        let (add, _, now) = started(&mut w, &to);
+        w.mouse_move(add.x - 60.0, add.y + 90.0);
+        w.render(&to).unwrap();
+        w.mouse_move(add.x, add.y);
+        w.render(&to).unwrap();
+        let hover = w.hover;
+        let on = w.heading_clicked(hover, now + Duration::from_millis(1800));
+        assert_eq!(on, Some(hover), "lit is {hover:?}");
+    }
+
+    /// With the clicked project gone, clicks there are not lost for ever.
+    #[test]
+    fn clicks_are_not_lost_once_the_clicked_project_is_gone() {
+        let Some((mut w, _target, to)) = drawn(8) else {
+            return;
+        };
+        let (_, own, now) = started(&mut w, &to);
+        let gone: Vec<SessionId> = (w.stack.iter().copied())
+            .filter(|id| w.project_of(w.slot(*id).unwrap()) == own)
+            .collect();
+        w.stack.retain(|id| !gone.contains(id));
+        w.arrange();
+        w.render(&to).unwrap();
+        let hover = w.hover;
+        assert!(matches!(hover, Hover::HeadingAdd(_)), "{hover:?}");
+        let lost = (1..=6)
+            .filter(|n| {
+                w.heading_clicked(hover, now + Duration::from_secs(2 * n))
+                    .is_none()
+            })
+            .count();
+        assert!(
+            lost <= 1,
+            "{lost} of 6 clicks, two seconds apart, did nothing"
+        );
+    }
+
+    /// What is lit under the pointer is what a click is on.
+    #[test]
+    fn the_button_that_is_lit_is_the_one_that_is_clicked() {
+        let Some((mut w, _target, to)) = drawn(6) else {
+            return;
+        };
+        let (_, _, now) = started(&mut w, &to);
+        let hover = w.hover;
+        let on = w.heading_clicked(hover, now + Duration::from_millis(1500));
+        assert_eq!(
+            whose(&w, on),
+            whose(&w, Some(hover)),
+            "lit is {hover:?}, clicked {on:?}"
+        );
+    }
+
+    /// The wheel turned a moment after the stack went elsewhere by itself.
+    #[test]
+    fn the_wheel_counts_also_just_after_the_stack_moved_by_itself() {
+        let Some((mut w, _target, to)) = drawn(20) else {
+            return;
+        };
+        let (left, _) = w.rows.spans[0];
+        let y = w.rows.headings[8] - 56.0;
+        w.mouse_move(left + 6.0, y);
+        w.aim.moved = Some(Instant::now());
+        w.wheel(1.0);
+        w.render(&to).unwrap();
+        let hover = w.hover;
+        assert!(matches!(hover, Hover::Heading(_)), "{hover:?}");
+        let on = w.heading_clicked(hover, Instant::now() + Duration::from_millis(700));
+        assert_eq!(on, Some(hover));
+    }
+
+    /// A finger that slides a hair's breadth on a mouse between two clicks has brought
+    /// nothing there: nothing in the stack has moved, or by a pixel.
+    #[test]
+    fn a_touch_that_scrolls_nothing_does_not_give_the_neighbour_the_click() {
+        let mut bad = Vec::new();
+        for (count, by) in [(6, 1.0), (6, 6.0), (20, 1.0)] {
+            let Some((mut w, _target, to)) = drawn(count) else {
+                return;
+            };
+            let (_, own, now) = started(&mut w, &to);
+            let before = w.scroll.offset;
+            w.scroll(by);
+            w.render(&to).unwrap();
+            let moved = w.scroll.offset - before;
+            let hover = w.hover;
+            let on = w.heading_clicked(hover, now + Duration::from_millis(250));
+            if whose(&w, on).is_some_and(|key| key != own) {
+                bad.push(format!("{count} projects, a touch of {by}: moved {moved}, and the click is another project's: {on:?}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// How many frames a click on a button costs over the next seconds, with nothing else.
+    #[test]
+    fn a_click_costs_one_frame_later_and_no_more() {
+        let Some((mut w, _target, to)) = drawn(6) else {
+            return;
+        };
+        w.options.config.pet = false;
+        let count = |w: &mut Alone, ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            let (mut frames, mut due) = (0, Some(Instant::now()));
+            while Instant::now() < end {
+                let arrived = w.pump();
+                let now = Instant::now();
+                if arrived || due.is_some_and(|at| at <= now) {
+                    let info = w.render(&to).unwrap();
+                    frames += 1;
+                    due = match info.animating {
+                        true => Some(now + Duration::from_millis(16)),
+                        false => info.deadline,
+                    };
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            frames
+        };
+        count(&mut w, 1000);
+        let before = count(&mut w, 2800);
+        let add = w.heading_add_params(1, true).unwrap().center.truncate();
+        w.mouse_move(add.x, add.y);
+        count(&mut w, 1500);
+        let hover = w.hover;
+        assert_eq!(
+            w.heading_clicked(hover, Instant::now()),
+            Some(Hover::HeadingAdd(1))
+        );
+        let after = count(&mut w, 2800);
+        assert!(after <= before + 3, "{before} {after}");
+    }
+
+    /// The project goes out of sight as the stack scrolls to its new session by itself, and
+    /// a click there is still one on it; nothing else is lit.
+    #[test]
+    fn a_stack_that_scrolls_by_itself_keeps_the_click() {
+        let Some((mut w, _target, to)) = drawn(20) else {
+            return;
+        };
+        let (add, own, now) = started(&mut w, &to);
+        for by in [0.0, 60.0, 200.0, 5000.0] {
+            let most = w.rows.overflow();
+            w.scroll.offset = f32::min(by, most);
+            w.aim.moved = Some(Instant::now());
+            w.retarget(Instant::now());
+            w.render(&to).unwrap();
+            let hover = w.hover;
+            assert_eq!(whose(&w, Some(hover)), Some(own.clone()), "{by} {hover:?}");
+            let there = w.hover_at(add);
+            let on = w.heading_clicked(there, now + Duration::from_millis(900));
+            assert_eq!(whose(&w, on), Some(own.clone()));
+            assert!(w.drag.is_none());
+        }
+    }
+
+    #[test]
+    fn small_slips_of_a_finger_do_not_add_up_over_clicks() {
+        let Some((mut w, _target, to)) = drawn(20) else {
+            return;
+        };
+        let (_, own, now) = started(&mut w, &to);
+        for n in 1..8 {
+            w.scroll(3.0);
+            w.render(&to).unwrap();
+            let hover = w.hover;
+            let on = w.heading_clicked(hover, now + Duration::from_millis(400 * n));
+            assert_eq!(whose(&w, on), Some(own.clone()), "{n}");
+        }
+    }
+
+    /// Away while a panel is open, and back: brought to what is there.
+    #[test]
+    fn a_trip_through_a_panel_is_a_trip_too() {
+        let Some((mut w, _target, to)) = drawn(6) else {
+            return;
+        };
+        let (add, ..) = started(&mut w, &to);
+        w.aim.stirred();
+        w.open_launcher();
+        w.mouse_move(add.x + 200.0, add.y + 90.0);
+        w.launcher = None;
+        w.mouse_move(add.x, add.y);
+        w.render(&to).unwrap();
+        let hover = w.hover;
+        assert!(matches!(hover, Hover::HeadingAdd(_)), "{hover:?}");
+        let on = w.heading_clicked(hover, Instant::now() + Duration::from_millis(400));
+        assert_eq!(on, Some(hover));
     }
 }

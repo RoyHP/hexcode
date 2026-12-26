@@ -1,4 +1,4 @@
-//! When the arctic fox and the snowball come: in a storm's deep bank, and
+//! When the fox and the snowball come: in a storm's deep bank, and
 //! at no other time. A fox that came where a line of snow lay had nothing
 //! to dive into but a heap drawn on the bare ground, and a snowball had
 //! next to nothing to pick up; now they come only while a storm's bank

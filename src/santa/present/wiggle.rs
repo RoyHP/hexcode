@@ -337,6 +337,8 @@ pub(super) struct Wiggle {
     /// Whether the snow falls, and has moved in this frame (see
     /// `Present::snowed`).
     pub(super) flakes: Option<bool>,
+    /// It is to hang still where it is (see `Present::hang`).
+    pub(super) hangs: bool,
     /// For tests of all else a present does: it never moves of itself.
     calm: bool,
 }
@@ -377,6 +379,7 @@ impl Wiggle {
             held: None,
             typed: None,
             flakes: None,
+            hangs: false,
             calm: false,
         }
     }
@@ -492,6 +495,12 @@ impl Present {
     /// begin it with one in which the flakes move.
     pub fn snowed(&mut self, flakes: Option<bool>) {
         self.flakes = flakes;
+    }
+
+    /// Whether those that lie there or hover hang still where they are, to save power: they make
+    /// no moves and ask for no frame until they go.
+    pub fn hang(&mut self, hangs: bool) {
+        self.hangs = hangs;
     }
 
     /// For tests of all else they do: those there are never move of

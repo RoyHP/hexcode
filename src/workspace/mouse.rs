@@ -42,6 +42,16 @@ pub(super) struct Aim {
     shown: Option<(HeadingKey, Instant)>,
     /// The star or button that was clicked last, where, and when.
     clicked: Option<(Part, Vec2, Instant)>,
+    /// How far the user has had the stack go by under the pointer since that, or since it
+    /// went elsewhere by itself.
+    by_hand: f32,
+}
+
+impl Aim {
+    /// The headings have gone elsewhere by themselves.
+    pub(super) fn stirred(&mut self) {
+        (self.moved, self.by_hand) = (Some(Instant::now()), 0.0);
+    }
 }
 
 type Part = (HeadingKey, u8);
@@ -336,6 +346,21 @@ impl Workspace {
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.mouse = Vec2::new(x, y);
         self.mouse_inside = true;
+        // (Gone from what was clicked, or from where it was as the stack moved, and back
+        // again, it is on what is there.)
+        let gone = |at: Vec2| self.mouse.distance(at) > BROUGHT * self.scale;
+        let left = self
+            .aim
+            .clicked
+            .as_ref()
+            .is_some_and(|(_, at, _)| gone(*at));
+        let brought = gone(self.aim.at);
+        if left {
+            self.aim.clicked = None;
+        }
+        if brought {
+            self.aim.moved = None;
+        }
         // Someone is about: a pet that was asleep wakes, to be drawn so.
         let woke = self.pet_input();
         // (A bird sitting near is startled, and flies: a frame for that.)
@@ -416,8 +441,9 @@ impl Workspace {
                 leave,
             );
         }
-        let hover = self.hover_at(self.mouse);
-        self.take_aim(hover, Instant::now());
+        let now = Instant::now();
+        self.take_aim(self.hover_at(self.mouse), now);
+        let (hover, _) = self.under_the_pointer(now);
         let changed = hover != self.hover;
         self.hover = hover;
         let linked = self.point_links(hover, false);
@@ -680,23 +706,60 @@ impl Workspace {
         self.aim.shown = since.or(key.map(|key| (key, now)));
     }
 
+    /// The button that was clicked a moment ago, if the pointer has rested on it since:
+    /// wherever it has gone, a click is one on that. None if its heading is no more.
+    fn clicked_again(&self, now: Instant) -> Option<Hover> {
+        let ((key, part), at, when) = self.aim.clicked.as_ref()?;
+        let lately = now.saturating_duration_since(*when) < AGAIN;
+        if !lately || self.mouse.distance(*at) > BROUGHT * self.scale {
+            return None;
+        }
+        let index = self
+            .headings
+            .iter()
+            .position(|heading| heading.key == *key)?;
+        Some(match part {
+            1 => Hover::HeadingStar(index),
+            _ => Hover::HeadingAdd(index),
+        })
+    }
+
+    /// What the pointer is on, as it is lit and as a click takes it. And when that may be
+    /// something else, if nothing moves.
+    pub(super) fn under_the_pointer(&self, now: Instant) -> (Hover, Option<Instant>) {
+        match self.clicked_again(now) {
+            Some(again) => {
+                let when = self.aim.clicked.as_ref().map(|(.., when)| *when + AGAIN);
+                (again, when)
+            }
+            None => (self.hover_at(self.mouse), None),
+        }
+    }
+
+    /// The user has the stack go by under the pointer. What comes there is what a click is
+    /// on, once it has gone further than a finger slips between two clicks.
+    fn scroll_by_hand(&mut self, by: f32, at_once: bool) {
+        let was = self.scroll.offset;
+        self.scroll_stack_to(was + by, at_once);
+        self.aim.by_hand += self.scroll.offset - was;
+        if self.aim.by_hand.abs() > BROUGHT * self.scale {
+            (self.aim.clicked, self.aim.moved) = (None, None);
+        }
+    }
+
     /// What a click on something is a click on, where headings are about: the button that
     /// was clicked there a moment ago; nothing, if the pointer was not brought to what is
     /// there; and a heading's name, if its buttons had hardly been seen.
     pub(super) fn heading_clicked(&mut self, hover: Hover, now: Instant) -> Option<Hover> {
-        let since = |at: Instant| now.saturating_duration_since(at);
-        if let Some((part, at, when)) = self.aim.clicked.take()
-            && since(when) < AGAIN
-            && self.mouse.distance(at) <= BROUGHT * self.scale
-        {
-            let index = self.headings.iter().position(|h| h.key == part.0);
-            let is_star = part.1 == 1;
-            self.aim.clicked = Some((part, at, now));
-            return index.map(|index| match is_star {
-                true => Hover::HeadingStar(index),
-                false => Hover::HeadingAdd(index),
-            });
+        if let Some(again) = self.clicked_again(now) {
+            if let Some((.., when)) = &mut self.aim.clicked {
+                *when = now;
+            }
+            self.aim.by_hand = 0.0;
+            return Some(again);
         }
+        self.aim.clicked = None;
+        let since = |at: Instant| now.saturating_duration_since(at);
         self.take_aim(hover, now);
         let Some((index, on)) = self.part_of_heading(hover) else {
             return Some(hover);
@@ -710,6 +773,7 @@ impl Workspace {
             return Some(Hover::Heading(index));
         }
         self.aim.clicked = Some((on, self.mouse, now));
+        self.aim.by_hand = 0.0;
         Some(hover)
     }
 
@@ -812,7 +876,7 @@ impl Workspace {
                 self.drag_order = self.stack.clone();
             }
         }
-        self.hover = self.hover_at(self.mouse);
+        self.hover = self.under_the_pointer(Instant::now()).0;
         true
     }
 
@@ -1082,8 +1146,7 @@ impl Workspace {
             return;
         }
         if !self.panel_open() && self.over_stack() {
-            let step = WHEEL_STEP * self.scale;
-            self.scroll_stack_to(self.scroll.offset + notches * step, false);
+            self.scroll_by_hand(notches * WHEEL_STEP * self.scale, false);
             return;
         }
         self.scroll(notches * 3.0 * self.line_height());
@@ -1148,7 +1211,7 @@ impl Workspace {
         // Over the stack, the stack scrolls, with the fingers; a terminal
         // never does.
         if self.over_stack() {
-            self.scroll_stack_to(self.scroll.offset + pixels, true);
+            self.scroll_by_hand(pixels, true);
             return;
         }
         let mods = self.mods;

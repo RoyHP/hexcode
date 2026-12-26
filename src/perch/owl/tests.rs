@@ -345,6 +345,62 @@ fn it_glides_without_flapping_but_for_one_slow_beat_and_its_picture_never_jumps(
 }
 
 #[test]
+fn none_of_it_is_cut_off_by_the_top_of_the_window_as_it_comes_and_goes() {
+    // How many rows of its picture that have anything in them are above the
+    // top of the window.
+    let cut = |look: &Look| {
+        let rows = art::OWL[look.frame];
+        let drawn = |row: &&str| row.contains(|c| c != '.');
+        let blank = rows.iter().position(drawn).unwrap();
+        (-look.y / look.pixel as f32 - blank as f32).max(0.0)
+    };
+    // The most of it that is, over every way in and out that forty seeds
+    // give, its edge so many of its pixels down the window, at one pixel to
+    // a point and at two: in the air, going when it means to and startled.
+    let most = |edge: f32| -> f32 {
+        let mut most = 0.0f32;
+        for pixel in [2, 4] {
+            let mut around = one_window();
+            around.ground.ledges[0].y = edge * pixel as f32;
+            around.ground.taken.clear();
+            for seed in 0..40 {
+                let place = 500.0 + 45.0 * seed as f32;
+                let ledge = around.ground.ledges[0];
+                let now = Instant::now();
+                let mut owl = Owl::new(seed, &ledge, place, now, None, &around, pixel);
+                let leaves = owl.lands() + owl.stays;
+                for startled in [false, true] {
+                    if startled {
+                        let from = owl.seat_was();
+                        let leave = Leave::new(leaves, from, 1.0, true, &around, pixel);
+                        owl.off = Some(leave);
+                    }
+                    let ways = [(0.0, owl.lands()), (leaves, owl.length(&around, pixel))];
+                    for (from, to) in ways {
+                        for step in 0..((to - from) * 60.0) as usize {
+                            let time = from + step as f32 / 60.0;
+                            let now = owl.kept.began + secs(time);
+                            if let Some(look) = owl.look(now, &around, pixel) {
+                                most = most.max(cut(&look));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        most
+    };
+    // None of it, over a window whose top edge is where the first one's is,
+    // or lower down.
+    for edge in [EDGE / PIXEL as f32, 24.0, 40.0, 120.0, 300.0] {
+        assert_eq!(most(edge), 0.0, "{edge}");
+    }
+    // Over one as near the top as it still sits on, no more than the tips
+    // of its wings.
+    assert!(most(SEAT.1) <= 3.0, "{}", most(SEAT.1));
+}
+
+#[test]
 fn sitting_it_blinks_slowly_and_turns_its_head_right_round_at_least_once() {
     for seed in 0..500 {
         let perching = sent(seed);

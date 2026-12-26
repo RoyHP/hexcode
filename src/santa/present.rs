@@ -1211,6 +1211,8 @@ pub struct Present {
     /// Whether the snow falls, and has moved in this frame (see
     /// `Present::snowed`).
     flakes: Option<bool>,
+    /// Whether they are to hang still where they are (see `Present::hang`).
+    hangs: bool,
     /// When the clock began that all that hover keep to (see `air`).
     began: Option<Instant>,
 }
@@ -1660,13 +1662,14 @@ impl Present {
                 gift.aside = Some(Aside { home, share, room });
             }
         }
-        let flakes = self.flakes;
+        let (flakes, hangs) = (self.flakes, self.hangs);
         let began = *self.began.get_or_insert(now);
         let mut next = Next::Nothing;
         let mut kept = Vec::with_capacity(self.gifts.len());
         for (index, gift) in self.gifts.iter_mut().enumerate() {
             let place = seen.zip(places.as_ref().and_then(|places| places[index]));
             gift.wiggle.flakes = flakes;
+            gift.wiggle.hangs = hangs;
             let (stays, mut wants) =
                 gift.tend((now, wall), began, grounded.is_none(), place, scale);
             if place.is_none() || !gift.sliding(now) {
@@ -1936,7 +1939,7 @@ impl Gift {
             Stage::Resting { .. } => {
                 let fades = now + left - FADES;
                 let mut wakes = fades;
-                if place.is_none() {
+                if place.is_none() || self.wiggle.hangs {
                     self.wiggle.unseen();
                     self.hover.unseen();
                 } else {

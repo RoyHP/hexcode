@@ -746,6 +746,7 @@ pub const HOOK_EVENTS: &[&str] = &[
 /// `window`), given the report as Claude Code made it. `here` is whether
 /// Claude Code named a remote control connection in the helper's
 /// environment (see [`bridge_named`]).
+#[cfg(test)]
 pub fn slim_status(
     payload: &[u8],
     files: &Files,
@@ -753,6 +754,17 @@ pub fn slim_status(
     told: impl FnOnce(&Value) -> Option<Word>,
     here: bool,
 ) -> Option<String> {
+    slim_status_and_when(payload, files, ask, told, here).map(|(slim, _)| slim)
+}
+
+/// The same, and the moment its times are counted from.
+fn slim_status_and_when(
+    payload: &[u8],
+    files: &Files,
+    ask: impl FnOnce() -> Option<&'static str>,
+    told: impl FnOnce(&Value) -> Option<Word>,
+    here: bool,
+) -> Option<(String, u64)> {
     let full = serde_json::from_slice::<Value>(payload).ok()?;
     let transcript = full.get("transcript_path").and_then(Value::as_str);
     let plan_seen = transcript.map(|t| notes_file("plan", t));
@@ -776,7 +788,63 @@ pub fn slim_status(
     {
         let _ = std::fs::write(seen, b"");
     }
-    slim_status_at(payload, epoch_now(), known)
+    let now = epoch_now();
+    Some((slim_status_at(payload, now, known)?, now))
+}
+
+/// A report that says what the one before it said is sent again only after so long, in
+/// seconds. (Each is a packet or more from another Mac, for every session there, and there
+/// is one every five seconds all day.) Not left out for good: the app goes by hearing from a
+/// session at all (see `whose::QUIET` and `usage::STALE`).
+const STATUS_SAME_EVERY: u64 = 20;
+
+/// What a report says, as a number: the same for two that differ only in how long it is
+/// from each to the same moment. `to` is whom it is sent to, and `by` who says it (see
+/// `whose::terminal_above`): what one has said another has not.
+fn status_says(slim: &str, now: u64, to: &str, by: u32) -> u64 {
+    let mut said: Value = serde_json::from_str(slim).unwrap_or(Value::Null);
+    let moment = |left: &mut Value, most: u64| {
+        *left = match left.as_u64() {
+            // (Gone by, or as far off as is ever said: not a moment.)
+            Some(0) => json!("past"),
+            Some(left) if left >= most => json!("far"),
+            Some(left) => json!(now + left),
+            None => return,
+        };
+    };
+    if let Some(left) = said.get_mut("cache_left") {
+        moment(left, CACHE_LEFT_MAX);
+    }
+    let limits = said.get_mut("limits").and_then(Value::as_array_mut);
+    for limit in limits.into_iter().flatten() {
+        if let Some(left) = limit.get_mut("resets_in") {
+            moment(left, LIMIT_RESET_MAX);
+        }
+    }
+    let said = format!("{said}\n{by}\n{to}");
+    said.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// Send a report, unless it says what was sent a moment ago. `notes` has what that was, and
+/// when; a report that could not be handed over is not noted. One helper at a time: of two
+/// side by side the one that is noted is the one that was sent last.
+fn send_status(notes: &Path, says: u64, now: u64, send: impl FnOnce() -> bool) {
+    let _held = lock_notes(notes, SENT_WAIT);
+    let noted = std::fs::read_to_string(notes).unwrap_or_default();
+    let mut noted = noted.split(' ').map(|word| word.trim().parse::<u64>().ok());
+    let (last, at) = (noted.next().flatten(), noted.next().flatten());
+    // (A moment still to come is of a clock that was put back.)
+    let lately = at.is_some_and(|at| at <= now && now - at < STATUS_SAME_EVERY);
+    if last == Some(says) && lately {
+        return;
+    }
+    if send() {
+        let _ = std::fs::write(notes, format!("{says} {now}"));
+    } else {
+        let _ = std::fs::remove_file(notes);
+    }
 }
 
 /// What the status helper knows beyond the report in hand.
@@ -886,10 +954,20 @@ fn notes_in(dir: &Path, kind: &str, transcript: &str) -> PathBuf {
     dir.join(format!("hexcode-{kind}-{hash:016x}"))
 }
 
+/// How long the lock on notes is waited for. Long, for what remote control is known by: the
+/// status line reads a whole transcript under it, and whoever went on without it would have
+/// what it wrote undone. (A session's start waits for it twice before it is sent on, and once
+/// for the other, and Claude Code gives a hook five seconds.) Short, for when a report was
+/// last sent: one too many does no harm.
+const NOTES_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const SENT_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+const _: () = assert!(2 * NOTES_WAIT.as_millis() + SENT_WAIT.as_millis() < 4_500);
+
 /// Keep the notes to one helper at a time. The status line and the hooks
 /// run side by side, and one writing back what it read before the other
-/// wrote would undo it. Held until the returned file is dropped.
-fn lock_notes(notes: &Path) -> Option<std::fs::File> {
+/// wrote would undo it. Held until the returned file is dropped. Waited for no longer than
+/// `wait`: whoever has it then has been stopped, and Claude Code waits for this helper.
+fn lock_notes(notes: &Path, wait: std::time::Duration) -> Option<std::fs::File> {
     use std::os::fd::AsRawFd;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -897,8 +975,17 @@ fn lock_notes(notes: &Path) -> Option<std::fs::File> {
         .write(true)
         .open(notes.with_extension("lock"))
         .ok()?;
-    // SAFETY: flock on a descriptor that is open for the whole call.
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
+    let until = std::time::Instant::now() + wait;
+    loop {
+        // SAFETY: flock on a descriptor that is open for the whole call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Some(file);
+        }
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
 }
 
 /// A time as transcripts write it (UTC, to the second), which sorts as text.
@@ -1081,7 +1168,7 @@ fn hook_saw_in(dir: &Path, full: &serde_json::Map<String, Value>, on: bool, now:
         return;
     };
     let notes = notes_in(dir, "rc", transcript);
-    let _held = lock_notes(&notes);
+    let _held = lock_notes(&notes, NOTES_WAIT);
     let mut saved = RcNotes::read(&notes);
     let version = full
         .get("version")
@@ -1117,7 +1204,7 @@ fn session_started_in(dir: &Path, full: &serde_json::Map<String, Value>) {
         return;
     };
     let notes = notes_in(dir, "rc", transcript);
-    let _held = lock_notes(&notes);
+    let _held = lock_notes(&notes, NOTES_WAIT);
     // A moment's slack: the hook runs a little after the run began, and a
     // notice of connecting may have been written in between. From a
     // little before the end, then, and by time, not only by place.
@@ -1131,6 +1218,30 @@ fn session_started_in(dir: &Path, full: &serde_json::Map<String, Value>) {
     // Nor is it known yet who pays for this run, or how it is signed in.
     let _ = std::fs::remove_file(notes_in(dir, "plan", transcript));
     let _ = std::fs::remove_file(notes_in(dir, "auth", transcript));
+    status_forgotten_in(dir, full);
+}
+
+/// The app takes a new run of Claude Code to begin with nothing known of it: whatever a
+/// report says next is news. Called once the app has been told of the run (`slim`), too: a
+/// report may have gone out just before that. (`payload` may be long, and is read again only
+/// if it is of a run's beginning. Compaction is none.)
+pub fn status_forgotten(slim: &str, payload: &[u8]) {
+    let slim: Value = serde_json::from_str(slim).unwrap_or(Value::Null);
+    let says = |name: &str| slim.get(name).and_then(Value::as_str);
+    if says("hook_event_name") == Some("SessionStart")
+        && says("source") != Some("compact")
+        && let Ok(Value::Object(full)) = serde_json::from_slice(payload)
+    {
+        status_forgotten_in(&std::env::temp_dir(), &full);
+    }
+}
+
+fn status_forgotten_in(dir: &Path, full: &serde_json::Map<String, Value>) {
+    if let Some(transcript) = full.get("transcript_path").and_then(Value::as_str) {
+        let notes = notes_in(dir, "sent", transcript);
+        let _held = lock_notes(&notes, SENT_WAIT);
+        let _ = std::fs::remove_file(&notes);
+    }
 }
 
 /// Where the first whole line begins among a file's last `back` bytes: its
@@ -1165,7 +1276,7 @@ fn remote_control(
     here: bool,
     version: Option<&str>,
 ) -> Option<bool> {
-    let _held = lock_notes(notes);
+    let _held = lock_notes(notes, NOTES_WAIT);
     let mut saved = RcNotes::read(notes);
     let before = saved.clone();
     // Read even when the answer is known, so that there is never much to
@@ -1911,8 +2022,8 @@ fn user_status_command(files: &Files) -> Option<String> {
 /// Claude Code reports on to the app with `send`, then print whatever the
 /// user's own status line prints, so theirs still shows. `args` is what
 /// the command was told of the session's arguments (see
-/// `window::passed_on`).
-pub fn run_status_line(args: &[String], send: impl FnOnce(&str)) {
+/// `window::passed_on`), and `to` whom `send` sends it to; `send` says whether it could.
+pub fn run_status_line(args: &[String], to: &str, send: impl FnOnce(&str) -> bool) {
     use std::{
         io::{Read, Seek, Write},
         os::unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -1935,8 +2046,19 @@ pub fn run_status_line(args: &[String], send: impl FnOnce(&str)) {
         .map(|full| Files::of(&full))
         .unwrap_or_default();
     let told = |full: &Value| crate::window::read(full, &files, args);
-    if let Some(slim) = slim_status(&payload, &files, ask_claude, told, bridge_named()) {
-        send(&slim);
+    let slim = slim_status_and_when(&payload, &files, ask_claude, told, bridge_named());
+    if let Some((slim, now)) = slim {
+        let full = serde_json::from_slice::<Value>(&payload).unwrap_or(Value::Null);
+        match full.get("transcript_path").and_then(Value::as_str) {
+            Some(transcript) => {
+                let notes = notes_file("sent", transcript);
+                let says = status_says(&slim, now, to, crate::whose::terminal_above());
+                send_status(&notes, says, now, || send(&slim));
+            }
+            None => {
+                send(&slim);
+            }
+        }
     }
     let Some(command) = user_status_command(&files) else {
         return;
@@ -4883,5 +5005,179 @@ mod asked_tests {
         assert_eq!(plain_tail(b"", 6), "");
         // A string with no end takes the rest with it, and no more.
         assert_eq!(plain_tail(b"said\n\x1b]0;never ended", 6), "said");
+    }
+
+    #[test]
+    fn a_report_that_says_nothing_new_is_sent_again_only_after_a_while() {
+        let dir = std::env::temp_dir().join(format!("hexcode-sent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let notes = dir.join("sent");
+        // As Claude Code reports: times are moments, and are passed on as how long it is.
+        let report = |now: u64, cost: f64, expires: f64| {
+            let full = json!({
+                "session_id": "abc",
+                "cost": { "total_cost_usd": cost },
+                "prompt_cache": { "ttl": "1h", "expires_at": expires },
+                "rate_limits": {
+                    "five_hour": { "used_percentage": 20.0, "resets_at": 9_000.5 },
+                    "seven_day": { "used_percentage": 3.0 },
+                },
+            });
+            slim_status_at(full.to_string().as_bytes(), now, Known::default()).unwrap()
+        };
+        let sent = std::cell::Cell::new(0);
+        let tell = |now: u64, cost: f64, expires: f64, to: &str, could: bool| {
+            let before = sent.get();
+            let slim = report(now, cost, expires);
+            send_status(&notes, status_says(&slim, now, to, 7), now, || {
+                sent.set(sent.get() + 1);
+                could
+            });
+            sent.get() > before
+        };
+        // Every five seconds nothing new: one in four.
+        let said: Vec<u64> = (0..13)
+            .map(|n| 1_000 + 5 * n)
+            .filter(|now| tell(*now, 0.5, 4_000.25, "app", true))
+            .collect();
+        assert_eq!(said, [1_000, 1_020, 1_040, 1_060]);
+        // Whatever is new is said at once: a cost, a cache that lasts longer, one that is
+        // over, a window that was reset; and all of it to somebody else.
+        assert!(tell(1_061, 0.6, 4_000.25, "app", true));
+        assert!(!tell(1_062, 0.6, 4_000.25, "app", true));
+        assert!(tell(1_063, 0.6, 5_000.25, "app", true));
+        assert!(tell(1_064, 0.6, 5_000.25, "another", true));
+        assert!(tell(4_999, 0.6, 5_000.25, "another", true));
+        // (Less than a second is none.)
+        assert!(tell(5_000, 0.6, 5_000.25, "another", true));
+        assert!(!tell(5_001, 0.6, 5_000.25, "another", true));
+        // Over, it is as much so later.
+        assert!(!tell(5_006, 0.6, 5_000.25, "another", true));
+        assert!(tell(9_001, 0.6, 5_000.25, "another", true));
+        // What could not be handed over is not said: the next is sent, new or not. So it is
+        // after the clock was put back, and with notes that nobody can read.
+        assert!(tell(9_002, 0.7, 5_000.25, "another", false));
+        assert!(tell(9_003, 0.7, 5_000.25, "another", true));
+        assert!(!tell(9_004, 0.7, 5_000.25, "another", true));
+        assert!(tell(8_000, 0.7, 5_000.25, "another", true));
+        std::fs::write(&notes, "what is this").unwrap();
+        assert!(tell(8_001, 0.7, 5_000.25, "another", true));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // It is never so long that the app takes the session for a silent one.
+        let most = std::time::Duration::from_secs(STATUS_SAME_EVERY + STATUS_REFRESH_SECS);
+        assert!(most + most / 2 < crate::whose::QUIET && most * 2 < crate::usage::STALE);
+    }
+
+    /// How many of a day's reports of a session nothing happens in go out, with
+    /// what Claude Code reports as numbers that are whole.
+    #[test]
+    fn one_in_four_of_a_days_idle_reports_goes_out() {
+        let dir = std::env::temp_dir().join(format!("hexcode-day-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let notes = dir.join("sent");
+        let start = 1_798_250_000u64;
+        // A cache that ends after 50 minutes, and windows that are reset in the day.
+        let full = |now: u64| {
+            json!({
+                "session_id": "abc", "cost": { "total_cost_usd": 1.25, "total_duration_ms": now },
+                "context_window": { "used_percentage": 22, "context_window_size": 200_000 },
+                "prompt_cache": { "warm": true, "ttl": "1h", "expires_at": start + 3000 },
+                "rate_limits": {
+                    "five_hour": { "used_percentage": 12, "resets_at": start + 9_001 },
+                    "seven_day": { "used_percentage": 40, "resets_at": start + 200_000 },
+                },
+            })
+            .to_string()
+        };
+        for (every, name) in [
+            (5.0, "on time"),
+            (5.05, "a little late"),
+            (4.99, "a little early"),
+        ] {
+            let _ = std::fs::remove_file(&notes);
+            let (mut all, mut sent, mut last, mut longest) = (0u32, 0u32, start, 0);
+            loop {
+                let now = start + (f64::from(all) * every) as u64;
+                if now >= start + 86_400 {
+                    break;
+                }
+                all += 1;
+                let slim = slim_status_at(full(now).as_bytes(), now, Known::default()).unwrap();
+                send_status(&notes, status_says(&slim, now, "app", 7), now, || {
+                    sent += 1;
+                    longest = longest.max(now - last);
+                    last = now;
+                    true
+                });
+            }
+            assert!(sent * 100 <= all * 26, "{name}: {sent} of {all}");
+            assert!(longest <= 26, "{name}: {longest} s apart");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A conversation that goes on in the background too has the session's own
+    /// settings, and so its socket, and here its transcript. Whoever reported first goes on
+    /// being the one who does; if that is the one in the background, nothing comes from the
+    /// session's own, and after `QUIET` the other is believed.
+    #[test]
+    fn the_sessions_own_is_heard_though_another_says_the_same() {
+        use crate::whose::{Own, Said};
+        let dir = std::env::temp_dir().join(format!("hexcode-two-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let notes = dir.join("sent");
+        let slim = r#"{"hook_event_name":"StatusLine","session_id":"abc","cost":1.5}"#;
+        let start = std::time::Instant::now();
+        let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+        let mut own = Own::default();
+        let said = |outside: bool| Said {
+            outside,
+            conversation: Some("abc"),
+            begins: false,
+        };
+        // (The session's own has been heard before that.)
+        assert!(own.heeds(said(false), false, at(0)));
+        let (mut from_own, mut believed) = (0, 0);
+        for secs in 1..200u64 {
+            // Each every five seconds, the one in the background a little before.
+            let outside = match secs % 5 {
+                1 => true,
+                3 => false,
+                _ => continue,
+            };
+            // (Both are given the same socket: `to` is the same.)
+            let by = if outside { 9 } else { 7 };
+            send_status(&notes, status_says(slim, secs, "socket", by), secs, || {
+                let heard = own.heeds(said(outside), false, at(secs));
+                from_own += u32::from(!outside);
+                believed += u32::from(outside && heard);
+                true
+            });
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            from_own > 0 && believed == 0,
+            "the session's own was heard {from_own} times, the other believed {believed} times"
+        );
+    }
+
+    #[test]
+    fn a_lock_that_nobody_lets_go_of_is_not_waited_for_long() {
+        let dir = std::env::temp_dir().join(format!("hexcode-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let notes = dir.join("sent");
+        let held = lock_notes(&notes, SENT_WAIT).unwrap();
+        let began = std::time::Instant::now();
+        assert!(lock_notes(&notes, SENT_WAIT).is_none());
+        // What is to be sent is sent all the same.
+        let mut sent = false;
+        send_status(&notes, 1, 1, || {
+            sent = true;
+            true
+        });
+        assert!(sent && began.elapsed() < std::time::Duration::from_secs(3));
+        drop(held);
+        assert!(lock_notes(&notes, SENT_WAIT).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

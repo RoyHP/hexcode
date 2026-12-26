@@ -27,7 +27,6 @@ use super::*;
 use crate::{
     dock,
     lights::{self, art},
-    snow::drift,
 };
 
 /// The lights' pictures, and tiles enough to draw them all over the
@@ -202,7 +201,7 @@ impl Workspace {
     /// clear of all of them (fading with one that fades near it), and
     /// each of its bulbs as bright as it is now. Asks for a frame when a
     /// bulb is next to change, unless the snow is falling, which in the
-    /// app it always is while the strand hangs. Nothing in a window that
+    /// app it always is while the strand hangs, save in Low Power Mode. Nothing in a window that
     /// cannot be seen, and nothing with no title bar to hang in.
     ///
     /// These are only pictures: nothing that finds what is under the
@@ -238,7 +237,7 @@ impl Workspace {
         let at = strand.clock.at(now);
         let looks = lights::looks(seed, at, &bulbs, strand.flicker);
         // (While the snow falls it has the window drawn often enough.)
-        let next = if drift::falling(self.snow.clock()) {
+        let next = if self.snow.clock().moves() {
             None
         } else {
             lights::next_change(seed, at, &bulbs, strand.flicker)

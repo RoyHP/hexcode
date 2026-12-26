@@ -605,7 +605,20 @@ pub struct Clock {
     swept: f64,
     /// Time gone by that has not come to a whole tick yet.
     owed: Duration,
+    /// When it was last let fall, or let hang.
     last: Option<Instant>,
+    /// It hangs where it is, though it snows and can be seen (see `hang`).
+    still: bool,
+}
+
+/// What there is of the snow in a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Air {
+    /// The window cannot be seen.
+    Unseen,
+    /// The flakes hang where they are: the Mac is to save power.
+    Still,
+    Falls,
 }
 
 impl Clock {
@@ -624,6 +637,7 @@ impl Clock {
             swept: 0.0,
             owed: Duration::ZERO,
             last: None,
+            still: false,
         };
         clock.swept = clock.swept_at(fallen);
         clock
@@ -752,9 +766,21 @@ impl Clock {
         self.swept = self.swept_at(self.fallen);
     }
 
+    /// It snows, in a window that can be seen, and the flakes hang where they are, the
+    /// weather with them. What lies goes on lying, and nobody needs a frame for any of it.
+    pub fn hang(&mut self, now: Instant) {
+        (self.last, self.still) = (Some(now), true);
+    }
+
+    /// Whether the flakes move, and the window is drawn many times a second for it.
+    pub fn moves(&self) -> bool {
+        self.last.is_some() && !self.still
+    }
+
     /// Let time pass, if it is snowing; returns when the flakes next move.
     pub fn advance(&mut self, now: Instant, falling: bool) -> Option<Instant> {
         let last = self.last.replace(now);
+        self.still = false;
         if !falling {
             self.last = None;
             return None;
@@ -1418,9 +1444,14 @@ impl Fall {
     /// next move, if they are falling. A window that cannot be seen is
     /// left alone: the flakes hang where they are, the weather with them,
     /// and nothing is asked for.
-    pub fn tend(&mut self, now: Instant, sky: Option<Sky>, visible: bool) -> Option<Instant> {
+    pub fn tend(&mut self, now: Instant, sky: Option<Sky>, air: Air) -> Option<Instant> {
         let sky = sky.filter(|sky| sky.most() > 0);
-        let next = self.clock.advance(now, sky.is_some() && visible);
+        let next = if sky.is_some() && air == Air::Still {
+            self.clock.hang(now);
+            None
+        } else {
+            (self.clock).advance(now, sky.is_some() && air == Air::Falls)
+        };
         // (Where the flakes are is all in how far it has snowed, the
         // weather and the wind too: the same that far is the same flakes.)
         let found = sky.map(|sky| (self.clock.fallen.to_bits(), sky));
@@ -1867,10 +1898,10 @@ pub(crate) mod tests {
         let start = Instant::now();
         let mut fall = Fall::new(CALM);
         // Seen, it falls, and says when the flakes next move.
-        assert_eq!(fall.tend(start, Some(sky), true), Some(start + TICK));
+        assert_eq!(fall.tend(start, Some(sky), Air::Falls), Some(start + TICK));
         let at = |ticks: u32| start + TICK * ticks;
-        assert_eq!(fall.tend(at(30), Some(sky), true), Some(at(31)));
-        fall.tend(at(31), Some(sky), true);
+        assert_eq!(fall.tend(at(30), Some(sky), Air::Falls), Some(at(31)));
+        fall.tend(at(31), Some(sky), Air::Falls);
         let (fallen, seen) = (fall.clock().fallen(), fall.seen.clone());
         assert!(fallen > 0.0 && seen.len() > 20);
         let mut every: Vec<_> = flakes(fall.clock(), sky).collect();
@@ -1879,25 +1910,32 @@ pub(crate) mod tests {
         // Not seen, nothing is asked for and nothing moves, however long;
         // the flakes are still there to be drawn if something else has
         // the window drawn.
-        for ticks in [32, 40, 4000] {
-            assert_eq!(fall.tend(at(ticks), Some(sky), false), None);
+        for ticks in [32, 40, 2000] {
+            // Nor while it hangs in sight: but then it snows all the same.
+            assert_eq!(fall.tend(at(ticks), Some(sky), Air::Still), None);
             assert_eq!((fall.clock().fallen(), &fall.seen), (fallen, &seen));
+            assert!(drift::falling(fall.clock()) && !fall.clock().moves());
+        }
+        for ticks in [2001, 4000] {
+            assert_eq!(fall.tend(at(ticks), Some(sky), Air::Unseen), None);
+            assert_eq!((fall.clock().fallen(), &fall.seen), (fallen, &seen));
+            assert!(!drift::falling(fall.clock()));
         }
         // Seen again, they carry on from where they hung.
-        assert_eq!(fall.tend(at(4001), Some(sky), true), Some(at(4002)));
+        assert_eq!(fall.tend(at(4001), Some(sky), Air::Falls), Some(at(4002)));
         assert_eq!((fall.clock().fallen(), &fall.seen), (fallen, &seen));
-        fall.tend(at(4002), Some(sky), true);
+        fall.tend(at(4002), Some(sky), Air::Falls);
         assert!(fall.clock().fallen() > fallen);
         // Turned off, or out of season, there are no flakes and nothing
         // is asked for; nor in a window with no room.
         let fallen = fall.clock().fallen();
         for none in [None, Some(super::tests::sky(0.0, 0.0, None))] {
-            assert_eq!(fall.tend(at(4010), none, true), None);
+            assert_eq!(fall.tend(at(4010), none, Air::Falls), None);
             assert!(fall.seen.is_empty());
             assert_eq!(fall.drawn(&Front::default(), 64).count(), 0);
         }
         // Turned on again, it has not snowed meanwhile.
-        fall.tend(at(4020), Some(sky), true);
+        fall.tend(at(4020), Some(sky), Air::Falls);
         assert_eq!(fall.clock().fallen(), fallen);
         assert!(!fall.seen.is_empty());
     }
@@ -1914,7 +1952,7 @@ pub(crate) mod tests {
             every.sort_by_key(|(_, flake)| flake.kind);
             every
         };
-        fall.tend(start, Some(sky), true);
+        fall.tend(start, Some(sky), Air::Falls);
         assert!(!fall.seen.is_empty());
         assert_eq!(fall.seen, found(&fall));
         // (Marked, to tell whether they were worked out again.)
@@ -1922,26 +1960,26 @@ pub(crate) mod tests {
         // Frames drawn before the next tick find the flakes as they were.
         let tick = fall.clock().tick();
         for part in [0, 1, 2] {
-            fall.tend(start + tick * part / 3, Some(sky), true);
+            fall.tend(start + tick * part / 3, Some(sky), Air::Falls);
             assert_eq!(fall.seen.len(), 1);
         }
         // At the tick they have moved, and are found where they are now.
-        fall.tend(start + tick, Some(sky), true);
+        fall.tend(start + tick, Some(sky), Air::Falls);
         assert_eq!(fall.seen, found(&fall));
         // In another sky, or at another moment put, they are found again
         // at once: another seed's weather too, as far on as this one's.
         fall.seen.truncate(1);
         let wider = sky_of(2800.0, 1600.0, Some(400.0));
-        fall.tend(start + tick, Some(wider), true);
+        fall.tend(start + tick, Some(wider), Air::Falls);
         assert!(fall.seen.len() > 1);
-        fall.tend(start + tick, Some(sky), true);
+        fall.tend(start + tick, Some(sky), Air::Falls);
         fall.seen.truncate(1);
         fall.put(Clock::at(CALM, fall.clock().fallen() + 1.0));
-        fall.tend(start + tick, Some(sky), true);
+        fall.tend(start + tick, Some(sky), Air::Falls);
         assert_eq!(fall.seen, found(&fall));
         fall.seen.truncate(1);
         fall.put(Clock::at(CALM + 1, fall.clock().fallen()));
-        fall.tend(start + tick, Some(sky), true);
+        fall.tend(start + tick, Some(sky), Air::Falls);
         assert_eq!(fall.seen, found(&fall));
     }
 
@@ -1970,7 +2008,7 @@ pub(crate) mod tests {
             let mut trips: Vec<Option<f64>> = Vec::new();
             for tick in 0..1200u32 {
                 let sky = skies[usize::from(tick >= 1100)];
-                fall.tend(start + FAST_TICK * tick, Some(sky), true);
+                fall.tend(start + FAST_TICK * tick, Some(sky), Air::Falls);
                 // (Each of the first ticks, and the ten after the sky
                 // changes; now and then otherwise, which is enough to see
                 // a flake that set out from the wrong place, for the
@@ -2205,7 +2243,7 @@ pub(crate) mod tests {
         let start = Instant::now();
         let mut fall = Fall::new(CALM);
         fall.put(Clock::at(CALM, when(CALM, 0.0, Look::Storm).unwrap()));
-        fall.tend(start, Some(sky), true);
+        fall.tend(start, Some(sky), Air::Falls);
         // With a session's window in front, those wholly behind it are
         // left out.
         let window = Patch {

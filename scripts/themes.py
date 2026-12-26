@@ -982,12 +982,30 @@ def fenced(text):
     return [fence, text, fence]
 
 
+# What is there besides the themes, and goes before them.
+TUNE = [
+    "## The tune of the About screen",
+    "",
+    '"Unreal Superhero 3" by Rez & Kenët, 2001',
+    "(`assets/about/unreeeal_superhero_3.xm`, built into the app as it is). It is",
+    "not under HexCode's own licence: its author gives it under Creative Commons",
+    "Attribution-NoDerivatives (CC BY-ND), and it is passed on here unchanged.",
+    "",
+    "- Source, and its licence: <https://soundcloud.com/chiptune/unreal-superhero-3>",
+    "- The licence: <https://creativecommons.org/licenses/by-nd/3.0/> or"
+    " <https://creativecommons.org/licenses/by-nd/4.0/> (the page does not say which"
+    " version)",
+]
+
+
 def write_notices(kept, notices, project_licence, commit, as_given):
     """THIRD-PARTY-NOTICES.md: each theme with its licence, source and
     copyright, then the licences in full."""
     used = set()
     out = [
         "# Third-party notices",
+        "",
+        *TUNE,
         "",
         "## Terminal themes",
         "",

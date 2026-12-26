@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
 
 use crate::{
+    about::offscreen::Offscreen,
     clipboard,
     gpu::{self, Gpu, TEXTURE_FORMAT},
     hooks::HookEvent,
@@ -202,6 +203,8 @@ struct Windows {
     /// in points.
     adjutant: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32), f32)>,
     adjutant_first: ((f32, f32), f32),
+    /// The About screen, which is no window of the workspace's.
+    about: Option<Offscreen>,
     /// Which window the steps that type, point and drop are for.
     aim: Win,
     /// A window opened from the app (the button, the key) is this large,
@@ -433,6 +436,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             ),
             scale,
         ),
+        about: None,
         aim: Win::Main,
         first: (
             (popout::FIRST_SIZE.0 as f32, popout::FIRST_SIZE.1 as f32),
@@ -804,6 +808,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     run_for(&mut workspace, &mut windows, Duration::from_millis(40))?;
                 }
             },
+            // about:… is the About screen (see `Offscreen::step`), and
+            // shot:about:FILE a picture of it. Nothing of it is ever heard.
+            "about" => Offscreen::step(&mut windows.about, workspace.gpu(), arg)?,
             // drop:X,Y:PATH[|PATH...] drops files on the window at a point
             // (drop::PATH with no point: wherever the pointer is not
             // known to be).
@@ -1136,6 +1143,15 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // (waiting, building, finished, thawing or gone).
             // Where there can be none, a look asked for is an error.
             "snowman" => workspace.snowman_command(arg)?,
+            // power:low is a Mac in Low Power Mode, and power:usual one that is not.
+            "power" => {
+                crate::power::set(match arg {
+                    "low" => true,
+                    "usual" => false,
+                    _ => bail!("power:low|usual"),
+                });
+                workspace.pump();
+            }
             // turn:due:KIND[:SEED] has one of the winter's visitors fall
             // due now, as its timetable would have it: it sets out when
             // it is its turn, at once if nothing is on and no pause runs
@@ -1237,6 +1253,14 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // (shot:pop:FILE of the first there is).
             "shot" => {
                 run_for(&mut workspace, &mut windows, Duration::ZERO)?;
+                if let Some(file) = arg.strip_prefix("about:") {
+                    let Some(about) = &windows.about else {
+                        bail!("shot:about: it is not open");
+                    };
+                    let (w, h, rgba) = about.pixels(workspace.gpu())?;
+                    save_png(Path::new(file), w, h, &rgba)?;
+                    continue;
+                }
                 if let Some(file) = arg.strip_prefix("adjutant:") {
                     let Some((target, _, viewport, _)) = &windows.adjutant else {
                         bail!("shot:adjutant: its window is not open");
@@ -1357,6 +1381,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     .collect();
                 while Instant::now() < end {
                     let arrived = workspace.pump();
+                    if let Some(at) = workspace.previews_due() {
+                        due = Some(due.map_or(at, |due| due.min(at)));
+                    }
                     windows.serve(&mut workspace)?;
                     let stale = workspace.take_redraws();
                     let now = Instant::now();

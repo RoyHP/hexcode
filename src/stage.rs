@@ -638,6 +638,11 @@ impl Tracker {
         }
     }
 
+    /// When it goes cold, if that has been reported.
+    pub fn cache_expiry(&self) -> Option<Instant> {
+        self.cache_expiry
+    }
+
     /// Say when the session's prompt cache expires (`None`: not known).
     pub fn set_cache_expiry(&mut self, at: Option<Instant>) {
         self.cache_expiry = at;

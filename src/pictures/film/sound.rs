@@ -63,9 +63,16 @@ struct Piece {
     frames: Vec<i16>,
 }
 
+/// What makes sound as it is asked for: fills what it is given, which is heard
+/// from that moment on.
+type Maker = Box<dyn FnMut(&mut [i16], Instant) + Send>;
+
 /// The sound that has come and has not been heard.
 #[derive(Default)]
 pub struct Heard {
+    /// It does not come at all but is made then, and there is no clock (the
+    /// tune of the About screen).
+    maker: Option<Maker>,
     rate: u32,
     pieces: VecDeque<Piece>,
     waiting: usize,
@@ -80,6 +87,15 @@ pub struct Heard {
 pub struct Ring(Arc<Mutex<Heard>>);
 
 impl Ring {
+    /// One whose sound is made as it is asked for.
+    pub fn of(maker: impl FnMut(&mut [i16], Instant) + Send + 'static) -> Self {
+        let maker: Maker = Box::new(maker);
+        Self(Arc::new(Mutex::new(Heard {
+            maker: Some(maker),
+            ..Heard::default()
+        })))
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Heard> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -141,6 +157,9 @@ impl Heard {
     /// last does so without a break, for as long as that is not off the
     /// pictures by more than anyone notices.
     pub fn fill(&mut self, out: &mut [i16], when: Instant) {
+        if let Some(make) = &mut self.maker {
+            return make(out, when);
+        }
         out.fill(0);
         if self.clock.since.is_none() || self.rate == 0 {
             return;

@@ -749,6 +749,7 @@ impl Workspace {
         let typed = self.typed_beside_presents(now);
         let leaving = self.santa.lets_go(now, self.viewport, self.scale);
         let gift = &mut self.gift;
+        gift.present.hang(self.low_power);
         // (Where it can land is as the last frame had it; which sessions
         // there are, as they are now: one closed since takes its present
         // with it.)

@@ -113,12 +113,14 @@ fn take_event(
         // day, however long this Mac slept on the way there.
         let now = SystemTime::now();
         let age = Instant::now().saturating_duration_since(at);
+        let said_at = now.checked_sub(age).unwrap_or(now);
+        slot.said_at = Some(said_at);
         seen = usage.take(
             slot.machine(),
             slot.session.id,
             slot.reported.then_some(&slot.status.limits[..]),
             &status.limits,
-            now.checked_sub(age).unwrap_or(now),
+            said_at,
             now,
         );
     }
@@ -134,9 +136,7 @@ impl Workspace {
     }
 
     /// Keep the usage figures as the settings say plans are shared. When
-    /// that has changed the figures start over, and each session's next
-    /// report (one comes every few seconds) is heard as its first: none
-    /// is then taken for news, and the furthest on is believed.
+    /// that has changed the figures start over (see `usage_again`).
     fn share_plan(&mut self) {
         // By where each is reached, which a session knows whatever its
         // machine has been called since it was started.
@@ -148,8 +148,21 @@ impl Workspace {
             .map(|m| m.host.clone())
             .collect();
         if self.usage.share(&shared) {
-            for slot in &mut self.slots {
-                slot.reported = false;
+            self.usage_again();
+        }
+    }
+
+    /// The usage figures start over, or some of them: each session's last report
+    /// is heard once more, as its first. None is then taken for news, and the
+    /// furthest on is believed. (Its next may be a while: it says nothing new.)
+    pub(super) fn usage_again(&mut self) {
+        let now = SystemTime::now();
+        for slot in &mut self.slots {
+            slot.reported = false;
+            if let Some(at) = slot.said_at.filter(|_| !slot.exited) {
+                let limits = &slot.status.limits;
+                (self.usage).take(slot.machine(), slot.session.id, None, limits, at, now);
+                slot.reported = true;
             }
         }
     }
@@ -178,8 +191,16 @@ impl Workspace {
         seen || ended
     }
 
+    /// When a frame is to be drawn for what previews have printed, if nothing is drawn
+    /// before: asked after `pump`, and said once.
+    pub fn previews_due(&mut self) -> Option<Instant> {
+        self.previews.take_due()
+    }
+
     /// Process everything that arrived since the last call: child output,
     /// exits and hook events. Returns true if a redraw is needed.
+    ///
+    /// Returns whether a frame is to be drawn now. (And see `previews_due`.)
     pub fn pump(&mut self) -> bool {
         let mut changed = false;
         let mut more = false;
@@ -191,6 +212,10 @@ impl Workspace {
         let mut heard = Vec::new();
         let hears = self.has_adjutant();
         let mut pointed_out = Vec::new();
+        let now = Instant::now();
+        // The Mac has begun or ceased to save power.
+        let low = crate::power::look();
+        changed |= std::mem::replace(&mut self.low_power, low) != low;
         // What the dictation helper has said, if a dictation is on.
         changed |= self.pump_dictation();
         self.share_plan();
@@ -202,6 +227,7 @@ impl Workspace {
             .map(|slot| self.out_of_sight(slot))
             .collect();
         let remote_clipboard = self.options.config.remote_clipboard;
+        let up = [self.active, if self.split { self.second } else { None }];
         for (slot, hidden) in self.slots.iter_mut().zip(hidden) {
             // (What its label shows of its title, for one in a window of its
             // own: see below.)
@@ -218,6 +244,22 @@ impl Workspace {
             let drawn = self
                 .pops
                 .output(slot.session.id, result.changed, retitled, hidden);
+            // (A preview is brought up to date with the others, when it is time;
+            // but not kept waiting for its first picture.)
+            let is_preview = !up.contains(&Some(slot.session.id));
+            // (Nor for its next turn, if it held its output at the last. While the window is
+            // covered nothing is asked for.)
+            let waits = is_preview && slot.in_sight && slot.surface.has_content();
+            let owed = slot.owed && !slot.session.holds_its_output();
+            let drawn = drawn
+                && match (waits, owed) {
+                    (false, _) => true,
+                    (true, _) if !self.window_visible => false,
+                    // (Not a little later, for several to share a frame: many would hold it
+                    // again by then.)
+                    (true, true) => true,
+                    (true, false) => self.previews.printed(now),
+                };
             changed |= drawn || result.link_changed;
             if result.pointed_out {
                 pointed_out.push(slot.session.id);
@@ -718,5 +760,123 @@ mod tests {
                 .iter()
                 .all(|(_, event)| !protocol::is_clipboard_event(event.as_bytes()))
         );
+    }
+
+    /// What a report about the prompt cache does to the glow's end, and whether it
+    /// is a reason for a frame.
+    #[test]
+    fn the_end_of_the_cache_is_kept_and_follows() {
+        let Some(mut w) = workspace() else { return };
+        let argv = vec!["/bin/cat".to_owned(), "-".to_owned()];
+        let id = w.spawn(Launch::Command { argv, cwd: None }).unwrap();
+        w.activate(id);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let event = |rest: &str| {
+            let payload = format!(r#"{{"session_id":"own-1",{rest}}}"#);
+            HookEvent::from_payload(id, payload.as_bytes()).unwrap()
+        };
+        let line = |left: u64| {
+            event(&format!(
+                r#""hook_event_name":"StatusLine","session_name":"mine","cache_left":{left}"#
+            ))
+        };
+        let end = |w: &Workspace| w.slot(id).unwrap().tracker.glow_expiry().unwrap();
+        w.apply_hook_at(&event(r#""hook_event_name":"UserPromptSubmit""#), start);
+        w.apply_hook_at(&event(r#""hook_event_name":"Stop""#), start);
+        assert!(w.apply_hook_at(&line(300), at(0)));
+        // The same end, told in whole seconds, a moment earlier or later each time.
+        for (ms, left) in [(20_900, 279), (41_100, 259), (61_990, 239), (80_010, 220)] {
+            assert!(!w.apply_hook_at(&line(left), at(ms)), "{ms}");
+            assert_eq!(end(&w), at(300_000));
+        }
+        // Another answer a second later: off by less than two, and no more however many come.
+        for n in 1..=20u64 {
+            let ms = 100_000 + n * 1_000;
+            w.apply_hook_at(&line(300), at(ms));
+            let off = at(ms + 300_000).saturating_duration_since(end(&w));
+            assert!(off < Duration::from_secs(2), "{n}: {off:?}");
+        }
+        // Over: once a frame at the most, however often that is said.
+        w.apply_hook_at(&line(0), at(421_000));
+        let cold = end(&w);
+        for n in 1..10u64 {
+            assert!(!w.apply_hook_at(&line(0), at(421_000 + n * 20_000)));
+        }
+        assert_eq!(end(&w), cold);
+        // Warm again.
+        assert!(w.apply_hook_at(&line(300), at(700_000)));
+        assert_eq!(end(&w), at(1_000_000));
+        // One that was heard late, dated from when it was made, is no other.
+        assert!(!w.apply_hook_at(&line(290), at(710_300)));
+        // None any more (another conversation): the glow's own five minutes.
+        let none = event(r#""hook_event_name":"StatusLine","session_name":"mine""#);
+        assert!(w.apply_hook_at(&none, at(720_000)));
+        assert_eq!(end(&w), start + crate::stage::AWAITING_GLOW);
+    }
+
+    /// The figures start over when a plan comes to be shared: they are what each session said
+    /// last, and not gone until it speaks again.
+    #[test]
+    fn the_usage_figures_do_not_go_away_when_a_plan_comes_to_be_shared() {
+        let Some(mut w) = workspace() else { return };
+        let argv = vec!["/bin/cat".to_owned(), "-".to_owned()];
+        let id = w.spawn(Launch::Command { argv, cwd: None }).unwrap();
+        let line = r#"{"session_id":"own-1","hook_event_name":"StatusLine",
+            "limits":[{"name":"five_hour","used":12,"resets_in":9000}]}"#;
+        w.apply_hook(&HookEvent::from_payload(id, line.as_bytes()).unwrap());
+        assert_eq!(w.usage.readings(SystemTime::now()).len(), 1);
+        w.options.config.machines = vec![Machine {
+            name: "mini".to_owned(),
+            host: "mini".to_owned(),
+        }];
+        w.options.config.same_plan = vec!["mini".to_owned()];
+        w.pump();
+        // (The session has said how it stands, and says it again only after a while.)
+        assert_eq!(w.usage.readings(SystemTime::now()).len(), 1);
+    }
+
+    /// What each session said last is heard again as old as it is.
+    #[test]
+    fn usage_heard_again_is_as_old_as_it_was_and_not_of_sessions_that_ended() {
+        let Some(mut w) = workspace() else { return };
+        let share = |w: &mut Workspace, on: bool| {
+            let mini = Machine {
+                name: "mini".to_owned(),
+                host: "mini".to_owned(),
+            };
+            w.options.config.machines = vec![mini];
+            w.options.config.same_plan = if on { vec!["mini".to_owned()] } else { vec![] };
+            w.pump();
+        };
+        let argv = vec!["/bin/cat".to_owned(), "-".to_owned()];
+        let id = w.spawn(Launch::Command { argv, cwd: None }).unwrap();
+        let said = |limits: &str| {
+            let line = format!(
+                r#"{{"session_id":"own-1","hook_event_name":"StatusLine","limits":[{limits}]}}"#
+            );
+            HookEvent::from_payload(id, line.as_bytes()).unwrap()
+        };
+        let ago = |secs: u64| Instant::now().checked_sub(Duration::from_secs(secs));
+        let Some(long) = ago(3 * 3600) else { return };
+        let read = |w: &Workspace| -> Vec<(bool, usize)> {
+            let all = w.usage.readings(SystemTime::now());
+            all.iter().map(|r| (r.stale, r.windows.len())).collect()
+        };
+        // Three hours old: a window that is still on, one reset since, one with no reset.
+        let three = r#"{"name":"seven_day","used":40,"resets_in":90000},
+            {"name":"five_hour","used":90,"resets_in":7200},{"name":"other","used":5}"#;
+        w.apply_hook_at(&said(three), long);
+        let before = read(&w);
+        share(&mut w, true);
+        eprintln!("before {before:?}, after {:?}", read(&w));
+        assert_eq!(read(&w), [(true, 1)]);
+        // Its next report, the same, is no news and makes it fresh.
+        w.apply_hook(&said(r#"{"name":"seven_day","used":40,"resets_in":79200}"#));
+        assert_eq!(read(&w), [(false, 1)]);
+        // Of a session that has ended, nothing.
+        w.slot_mut(id).unwrap().exited = true;
+        share(&mut w, false);
+        assert_eq!(read(&w), []);
     }
 }

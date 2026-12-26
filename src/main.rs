@@ -1,5 +1,6 @@
 //! hexcode: a stage for many Claude Code sessions.
 
+mod about;
 mod adjutant;
 mod agent;
 mod app;
@@ -33,6 +34,7 @@ mod pet;
 mod picker;
 mod pictures;
 mod popout;
+mod power;
 mod protocol;
 mod pty;
 mod reading;
@@ -164,6 +166,11 @@ Testing (no window):
                        options:open[:ID] | options:set:NAME=VALUE,... |
                        options:go |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
+                       about:open[:SCALE] | about:close | about:on:SECS |
+                       about:quiet | about:still |
+                       about:point:credit|sound|none |
+                       about:film:FILE:SECS | about:tune:FILE:SECS |
+                       shot:about:FILE (the About screen, silent) |
                        adjutant:open[:WxH[:SCALE]] | adjutant:close |
                        adjutant:show | adjutant:made-up (made-up machines
                        to choose from) | adjutant:press:BUTTON (as dump
@@ -269,6 +276,7 @@ Testing (no window):
                        runner:at:FRACTION | runner:off | runner:due[:SECS] |
                        runner:due:fox|snowball[:SECS] (the snow put that many
                        seconds of fall before the next fox or snowball) |
+                       power:low|usual (Low Power Mode, or not) |
                        snowman:mound|ball|two |
                        snowman:head|coal|carrot|arms|scarf[:hat] |
                        snowman:finished | snowman:slumped|tilted|heap[:hat] |

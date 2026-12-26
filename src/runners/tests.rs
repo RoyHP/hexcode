@@ -1,5 +1,6 @@
 use super::*;
 use crate::turns::{self, Facts, Turns};
+use std::collections::HashSet;
 
 /// A window of 1300 by 800 points at two pixels to a point: the band
 /// under its sessions' windows (seventy-two pixels high) and the tag
@@ -1614,6 +1615,14 @@ fn every_frame_of_every_figure_is_the_same_size_and_outlined_and_stands_on_its_l
             let flies = strides && last.chars().all(|c| c == '.');
             assert!(flies || last.contains(outline), "{shape:?} {index}");
         }
+        // No picture of one is there twice: a frame that looks like another
+        // is that one shown again. (But for the snowball's, worked out: the
+        // smallest has nothing on it that turns.)
+        if !shape.rolls() {
+            for (index, frame) in art.frames.iter().enumerate() {
+                assert!(!art.frames[..index].contains(frame), "{shape:?} {index}");
+            }
+        }
         // Some frame reaches every edge: no row or column of nothing.
         // (Not the snow laid over the fox, which is as large as the fox
         // and placed as it is.)
@@ -1729,6 +1738,104 @@ fn the_reindeers_nose_is_red_its_legs_show_in_deep_snow_and_no_foot_of_it_slides
         let trots = (x(1.0) - x(0.5)).abs();
         let gallops = (x(off + 0.6) - x(off + 0.1)).abs();
         assert!((gallops / trots - GALLOP / TROT).abs() < 0.1);
+    }
+}
+
+#[test]
+fn no_foot_of_the_fox_slides_as_it_trots() {
+    let (wide, high) = Shape::Fox.size();
+    // After the frames of its trot, those where it stops.
+    assert_eq!(FOX_TROTS.first + FOX_TROTS.frames, FOX_STAND);
+    assert_eq!(art::FOX.frames.len(), FOX_SHAKE + 2);
+    // The feet that are down in a frame: where each begins.
+    let down = |frame: usize| -> Vec<f32> {
+        let row = art::FOX.frames[frame % FOX_TROTS.frames][high - 2].as_bytes();
+        let foot = |x: usize| !matches!(row[x], b'.' | b'k');
+        (1..wide)
+            .filter(|x| foot(*x) && !foot(x - 1))
+            .map(|x| x as f32)
+            .collect()
+    };
+    for frame in 0..FOX_TROTS.frames {
+        let (now, then) = (down(frame), down(frame + 1));
+        assert!(!now.is_empty(), "{frame}");
+        // (After half a stride the pair that was down pushes off, and
+        // the other comes down where neither was.)
+        if (frame + 1) % (FOX_TROTS.frames / 2) == 0 {
+            continue;
+        }
+        // Those that are down and stay down are each as much further
+        // back in the next frame as the fox has gone on.
+        let stays = now
+            .iter()
+            .filter(|x| {
+                then.iter()
+                    .any(|to| (**x - FOX_TROTS.step - to).abs() <= 1.0)
+            })
+            .count();
+        assert_eq!(stays, 2, "{frame}: {now:?} {then:?}");
+    }
+    // Each time it has gone on as far as that, and not before, it shows the
+    // next frame: on its way in, and on its way out, whatever the window.
+    // (Give or take a pixel: it is looked at a hundred times a second.)
+    for viewport in [(2600, 1600), (6000, 1600)] {
+        for seed in 0..10 {
+            let band = Band { viewport, ..BAND };
+            let plan = Plan::new(Kind::Fox, seed, &band).unwrap();
+            let p = plan.pixel as f32;
+            let halt = plan.stop.unwrap() / plan.speed;
+            for way_in in [true, false] {
+                // Where it was when it last showed another frame, once it
+                // has, and how often it did.
+                let mut last: Option<Figure> = None;
+                let mut turned: Option<f32> = None;
+                let mut turns = 0;
+                for (since, figures) in crossing(&plan) {
+                    let trots = figures.iter().find(|f| f.pose == "trotting");
+                    let Some(fox) = trots.filter(|_| (since < halt) == way_in) else {
+                        continue;
+                    };
+                    if let Some(last) = last.filter(|last| last.frame != fox.frame) {
+                        assert_eq!(fox.frame, (last.frame + 1) % FOX_TROTS.frames);
+                        if let Some(from) = turned {
+                            let gone = (fox.x - from).abs() / p;
+                            let off = (gone - FOX_TROTS.step).abs();
+                            assert!(off <= 1.0, "{seed} {since}: {gone}");
+                        }
+                        turned = Some(fox.x);
+                        turns += 1;
+                    }
+                    last = Some(*fox);
+                }
+                assert!(turns > 20, "{seed} {way_in}: {turns}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_penguin_rocks_as_it_slides_and_waddles_where_it_stands() {
+    // Every frame of it is shown: those of its slide, and in its turn the
+    // others, one foot down and then the other while it looks out.
+    let mut shown: Vec<usize> = SLIDES
+        .into_iter()
+        .chain(UP.map(|(_, frame, ..)| frame))
+        .collect();
+    shown.sort_unstable();
+    shown.dedup();
+    assert_eq!(shown, (0..art::PENGUIN.frames.len()).collect::<Vec<_>>());
+    let out: Vec<usize> = UP
+        .iter()
+        .filter(|(.., pose)| *pose == "looking out")
+        .map(|(_, frame, ..)| *frame)
+        .collect();
+    assert_eq!(out, [OUT, OUT + 1]);
+    // It is a quarter of a second on each foot, and everything else it does
+    // lasts that long too, but for getting up and flopping down.
+    let ends = UP.iter().skip(1).map(|(at, ..)| *at).chain([UP_FOR]);
+    for ((from, frame, ..), to) in UP.iter().zip(ends) {
+        let least = if *frame == RISE { 0.149 } else { 0.249 };
+        assert!(to - from > least, "{from}");
     }
 }
 
@@ -1931,8 +2038,7 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
         let mut place = None;
         // Which of its frames each has shown, walking and standing; when
         // its mouth was open; and the notes there have been.
-        let mut walked = [[false; STEPS]; 3];
-        let mut frames = [[false; 8]; 3];
+        let mut shown: [HashSet<usize>; 3] = Default::default();
         let mut apart = 0;
         let mut notes: Vec<(usize, f32, f32, f32)> = Vec::new();
         let mut most_notes = 0;
@@ -1986,12 +2092,13 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
             }
             let standing = singers.iter().any(|f| f.stopped());
             if !standing {
-                // In step: the same frame of the walk for all of them.
+                // In step: a stride together, and a foot swung together.
                 for (index, shape) in bodies.iter().enumerate() {
                     if let Some(figure) = singers.iter().find(|f| f.shape == *shape) {
-                        assert!(figure.frame < STEPS && figure.pose == "walking");
-                        assert_eq!(figure.frame, singers[0].frame);
-                        walked[index][figure.frame] = true;
+                        assert!(figure.frame < CHOIR[index].steps);
+                        assert_eq!(figure.pose, "walking");
+                        assert_eq!(figure.frame % 2, singers[0].frame % 2);
+                        shown[index].insert(figure.frame);
                     }
                 }
             } else {
@@ -2013,17 +2120,21 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
                 let share = (left + right) / 2.0 / width;
                 assert!((0.4..=0.6).contains(&share), "{seed}: {share}");
                 for (index, figure) in singers.iter().enumerate() {
-                    assert!(figure.frame >= SINGS);
-                    frames[index][figure.frame] = true;
+                    assert!(figure.shape == bodies[index]);
+                    assert!(figure.frame >= CHOIR[index].steps);
+                    shown[index].insert(figure.frame);
                 }
-                let open = |f: &&&Figure| (f.frame - SINGS) % 2 == 1;
+                // (Each has an even number of frames of its walk.)
+                let open = |f: &&&Figure| f.frame % 2 == 1;
                 if singers.iter().all(|f| f.pose == "singing") {
                     sang += 1;
                     let mouths = singers.iter().filter(open).count();
                     apart += usize::from(mouths == 1 || mouths == 2);
                 } else {
                     // Before the song and after it: mouths shut, heads up.
-                    assert!(singers.iter().all(|f| f.frame == SINGS));
+                    for (figure, voice) in singers.iter().zip(&CHOIR) {
+                        assert_eq!(figure.frame, voice.steps);
+                    }
                 }
             }
             // The notes: over a singer's head, never where one was.
@@ -2050,13 +2161,14 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
         // They stand five seconds, and sing for most of it.
         assert!((495..=505).contains(&stood), "{seed}: {stood}");
         assert!((435..=445).contains(&sang), "{seed}: {sang}");
-        // Each walks through both frames of its walk, opens and shuts
+        // Each walks through every frame of its walk, opens and shuts
         // its mouth, and sways its head to both sides; and they do not
         // open their mouths together: for more than a third of the song
         // one or two are open and the rest shut.
-        assert_eq!(walked, [[true; STEPS]; 3], "{seed}");
-        for (index, shown) in frames.iter().enumerate() {
-            assert_eq!(shown[SINGS..], [true; 6], "{seed} {index}");
+        for (voice, shown) in CHOIR.iter().zip(&shown) {
+            let all = voice.shape.art().frames.len();
+            assert_eq!((voice.steps % 2, all), (0, voice.steps + 6));
+            assert_eq!(shown.len(), all, "{seed} {:?}", voice.shape);
         }
         assert!(apart * 3 > sang, "{seed}: {apart} of {sang}");
         // A dozen notes or so, a few in the air at a time; each goes up
@@ -2647,6 +2759,17 @@ fn the_fox_goes_into_the_bank_as_deep_as_it_is_and_throws_up_as_much_as_is_left_
         assert!(covers(dive.heap) >= short, "{tenth}: {dive:?}");
         let deep = (tenth as f32 / 10.0).round() as usize;
         assert_eq!(dive.lift + dive.into, deep);
+    }
+    // Those rows of the fox that go into the bank are snow within their
+    // outline: where a hollow of the bank leaves some of them bare, no red
+    // shows under the heap. Over the bank its tail and its legs do.
+    for frame in &art::FOX.frames[FOX_DIVE..FOX_SHAKE] {
+        let (out, into) = frame.split_at(art::FOX.height - SINKS);
+        let snow = |c: char| matches!(c, '.' | 'k' | 'w' | 'c');
+        assert!(into.iter().all(|row| row.chars().all(snow)));
+        for coat in ['R', 'g'] {
+            assert!(out.iter().any(|row| row.contains(coat)));
+        }
     }
     // Every heap is snow and nothing else, and none of them has a pixel
     // above the fox's middle.

@@ -123,9 +123,11 @@ const SCATTERED: f64 = 0.25;
 const SPARKLES: f64 = 1.0 / 19.0;
 
 /// Whether it is snowing now, in a window that can be seen: whether the
-/// flakes were let fall when the snow was last looked at. Where they
-/// stand still (it is not the season, the snow is off, the window is
-/// covered), nothing settles, nothing melts and no plow comes.
+/// flakes were let fall, or let hang, when the snow was last looked at.
+/// Where it does not (it is not the season, the snow is off, the window
+/// is covered), nothing settles, nothing melts and no plow comes. (While
+/// they hang, to save power, what lies goes on lying as it is: see
+/// `Clock::hang`.)
 pub fn falling(clock: &Clock) -> bool {
     clock.last.is_some()
 }
