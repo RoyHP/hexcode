@@ -103,19 +103,14 @@ const CAP_LEAVES: usize = 14;
 pub(super) enum LabelKey {
     Session(LabelText),
     Tag(String),
-    Heading(HeadingText),
+    /// And how many cells its name has.
+    Heading(HeadingText, usize),
     Usage(Vec<usage::Span>),
 }
 
 impl PartialEq<Vec<usage::Span>> for LabelKey {
     fn eq(&self, other: &Vec<usage::Span>) -> bool {
         matches!(self, Self::Usage(line) if line == other)
-    }
-}
-
-impl PartialEq<HeadingText> for LabelKey {
-    fn eq(&self, other: &HeadingText) -> bool {
-        matches!(self, Self::Heading(text) if text == other)
     }
 }
 
@@ -840,13 +835,12 @@ impl Workspace {
                 ));
             }
         }
-        // Headings are drawn larger than labels, so fewer cells fit; and
-        // each has a star before it.
-        let heading_w = cell.width as f32 * self.layout.heading_scale;
+        // Headings are drawn larger than labels, so fewer cells fit.
+        let rooms: Vec<(u16, usize)> = (0..self.headings.len())
+            .map(|index| self.heading_room(index))
+            .collect();
         let grid = Grid {
-            cols: ((self.layout.preview_w - self.heading_inset()) / heading_w)
-                .floor()
-                .clamp(4.0, 200.0) as u16,
+            cols: 4,
             rows: 1,
             cell_w: cell.width,
             cell_h: cell.height,
@@ -876,15 +870,16 @@ impl Workspace {
 
         // The heading over each project in the stack, and over each
         // other machine's projects.
-        for heading in &mut self.headings {
+        for (heading, (cols, room)) in self.headings.iter_mut().zip(rooms) {
             let grid = match &heading.text {
-                HeadingText::Project(_) => grid,
+                HeadingText::Project(_) => Grid { cols, ..grid },
                 HeadingText::Machine { .. } => machine_grid,
             };
+            let is_it = |of: &LabelKey| matches!(of, LabelKey::Heading(text, its) if *text == heading.text && *its == room);
             if heading
                 .label
                 .as_ref()
-                .is_some_and(|l| l.text == heading.text && l.surface.grid() == grid)
+                .is_some_and(|l| is_it(&l.text) && l.surface.grid() == grid)
             {
                 continue;
             }
@@ -908,7 +903,10 @@ impl Workspace {
             let frame = Frame {
                 rows: 1,
                 full: true,
-                changed: vec![(0, heading_cells(&heading.text, usize::from(grid.cols)))],
+                changed: vec![(
+                    0,
+                    heading_cells(&heading.text, usize::from(grid.cols), room),
+                )],
                 bg: BACKGROUND,
                 cursor: None,
                 composing: None,
@@ -916,7 +914,7 @@ impl Workspace {
             self.term.draw(&self.gpu, encoder, &mut surface, frame);
             let tile = self.scene.create_tile(&self.gpu, &surface.view);
             heading.label = Some(Label {
-                text: LabelKey::Heading(heading.text.clone()),
+                text: LabelKey::Heading(heading.text.clone(), room),
                 surface,
                 tile,
             });

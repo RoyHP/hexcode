@@ -525,7 +525,7 @@ impl Workspace {
             slot.snap();
         }
         for heading in &mut self.headings {
-            heading.y.snap();
+            heading.place.snap();
         }
         Ok(())
     }

@@ -184,6 +184,7 @@ impl Workspace {
         } else {
             Hover::None
         };
+        self.heading_shown(now);
         self.readout.shown = self.usage_shown(&readings, room);
         let counting = self.readout.shown != self.readout.plain;
         // So does text: another link, or none, may be under it now.
@@ -320,7 +321,7 @@ impl Workspace {
         let ease = 1.0 - (-dt * 9.0).exp();
         let panes = [self.active, if self.split { self.second } else { None }];
         for heading in &mut self.headings {
-            animating |= heading.y.step(dt);
+            animating |= heading.place.step(dt);
         }
         for slot in &mut self.slots {
             if let Some(pane) = &mut slot.pane {
@@ -558,10 +559,10 @@ impl Workspace {
             animating = true;
         }
 
-        // The stack first, lower entries beneath higher ones, then the
-        // marks beside them and the headings: all of it kept to what can
-        // be seen of a stack that scrolls, and nothing drawn that is out
-        // of sight. Over that, what a scrolled stack shows at its edges,
+        // The stack first: the cards behind the entries on screen, then the
+        // entries, lower ones beneath higher ones, and the headings: all of
+        // it kept to what can be seen of a stack that scrolls, and nothing
+        // drawn that is out of sight. Over that, what a scrolled stack shows at its edges,
         // and the entry being dragged above them all; then the full-size
         // windows, those still on their way beneath those in place.
         let held = self.drag.filter(|d| d.moved).map(|d| d.id);
@@ -571,13 +572,18 @@ impl Workspace {
         // The pet is behind everything but the snow: whatever passes over
         // it goes in front.
         self.add_pet(&mut tiles);
-        let mut marks: Vec<(&TileGpu, TileParams)> = Vec::new();
-        let resting = self.stack.iter().rev().filter(|&&id| Some(id) != held);
-        for slot in resting.filter_map(|&id| self.slot(id)) {
-            let pose = slot.motion.pose();
-            if !slot.surface.has_content() || !self.stack_shows(pose) {
-                continue;
+        let resting: Vec<(&Slot, Pose)> = (self.stack.iter().rev())
+            .filter(|&&id| Some(id) != held)
+            .filter_map(|&id| self.slot(id))
+            .map(|slot| (slot, slot.motion.pose()))
+            .filter(|(slot, pose)| slot.surface.has_content() && self.stack_shows(*pose))
+            .collect();
+        for (slot, pose) in &resting {
+            if slot.mark_level > 0.01 {
+                tiles.push((&slot.mark, clipped(self.mark_params(slot, *pose))));
             }
+        }
+        for (slot, pose) in resting {
             if let Some((label, params)) = self.stack_label_params(slot, pose) {
                 tiles.push((&label.tile, clipped(params)));
             }
@@ -600,26 +606,23 @@ impl Workspace {
             if let Some(params) = self.unlinked_mark_params(slot, pose) {
                 tiles.push((&slot.unlinked, clipped(params)));
             }
-            if slot.mark_level > 0.01 {
-                marks.push((&slot.mark, clipped(self.mark_params(slot, pose))));
-            }
         }
-        tiles.append(&mut marks);
         for (index, heading) in self.headings.iter().enumerate() {
-            let (y, reach) = (heading.y.pose().y, self.layout.heading_h);
+            let (y, reach) = (heading.place.pose().y, self.layout.heading_h);
             if clip.is_some_and(|(top, bottom)| y + reach < top || y - reach > bottom) {
                 continue;
             }
             if let Some((label, params)) = self.heading_params(index, false) {
                 tiles.push((&label.tile, clipped(params)));
             }
-            if let Some(params) = self.heading_star_params(index, false) {
+            let buttons = self.shows_heading_buttons(index);
+            if let Some(params) = self.heading_star_params(index, false).filter(|_| buttons) {
                 tiles.push((&heading.star, clipped(params)));
             }
             if let Some(params) = self.heading_rule_params(index) {
                 tiles.push((&heading.star, clipped(params)));
             }
-            if let Some(params) = self.heading_add_params(index, false) {
+            if let Some(params) = self.heading_add_params(index, false).filter(|_| buttons) {
                 tiles.push((&heading.add, clipped(params)));
             }
         }
@@ -643,6 +646,9 @@ impl Workspace {
             && slot.surface.has_content()
         {
             let pose = slot.motion.pose();
+            if slot.mark_level > 0.01 {
+                tiles.push((&slot.mark, self.mark_params(slot, pose)));
+            }
             if let Some((label, params)) = self.stack_label_params(slot, pose) {
                 tiles.push((&label.tile, params));
             }
@@ -660,9 +666,6 @@ impl Workspace {
             }
             if let Some(params) = self.unlinked_mark_params(slot, pose) {
                 tiles.push((&slot.unlinked, params));
-            }
-            if slot.mark_level > 0.01 {
-                tiles.push((&slot.mark, self.mark_params(slot, pose)));
             }
         }
         // The button under the stack is part of the stack: a window on

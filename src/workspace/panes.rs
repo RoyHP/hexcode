@@ -6,7 +6,7 @@
 //! The layout of the whole is worked out in `stage`; here is when that is
 //! done again, and what grid each terminal then has. A session has one
 //! picture, drawn both in its window and in its preview: how that is laid
-//! out, with its edge, its glow and the mark beside it, is `tile_params`
+//! out, with its edge, its glow and the card behind it, is `tile_params`
 //! and what is about it.
 
 use super::*;
@@ -286,7 +286,7 @@ impl Workspace {
         self.arrange();
         // A new size is not something to slide into.
         for heading in &mut self.headings {
-            heading.y.snap();
+            heading.place.snap();
         }
         self.retarget(Instant::now());
     }
@@ -306,10 +306,11 @@ impl Workspace {
         let panes = [self.pane_pose(0), self.pane_pose(1)];
         let (active, split) = (self.active, self.split);
         let scrolled = self.scroll.offset;
-        for (heading, &y) in self.headings.iter_mut().zip(&self.rows.headings) {
-            let mut rest = heading.y.target();
-            rest.y = y - scrolled;
-            heading.y.set_target(rest);
+        let places = self.rows.headings.iter().zip(&self.rows.spans);
+        for (heading, (&y, &(x, _))) in self.headings.iter_mut().zip(places) {
+            let mut rest = heading.place.target();
+            (rest.x, rest.y) = (x, y - scrolled);
+            heading.place.set_target(rest);
         }
         // The entry being dragged is wherever it is held, within the stack.
         let held = self
@@ -394,33 +395,38 @@ impl Workspace {
             .map(Motion::target)
     }
 
-    /// The mark beside the preview of a session shown at full size: a bar
-    /// along the preview's left edge, brightest for the window with focus.
+    /// The mark of a session shown at full size: a blue card behind its preview and
+    /// its label, plainest for the window with focus. It has the whole of the place
+    /// that the two have, and a little round that, but reaches neither what is under it
+    /// nor what is beside it, nor the heading over it.
     pub(super) fn mark_params(&self, slot: &Slot, pose: Pose) -> TileParams {
-        let s = self.scale;
-        let corners = Scene::corners(self.viewport, &self.tile_params(slot, pose, false));
-        let (top, bottom) = (corners[0], corners[3]);
-        // Two to a row, the mark of the right-hand preview has the space
-        // between the two to itself: a narrower bar, in the middle of it,
-        // and the same for the left-hand one.
-        let pairs = self.rows.columns > 1;
-        let width = (if pairs { 3.0 } else { 4.0 } * s).round().max(2.0);
-        let apart = if pairs {
-            self.layout.pair_gap / 2.0
-        } else {
-            9.0 * s + width / 2.0
-        };
-        let height = ((bottom.y - top.y).abs() * 0.62).max(12.0 * s).round();
-        let x = (top.x.min(bottom.x) - apart).max(width);
+        let (s, l) = (self.scale, &self.layout);
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let (round, foot) = self.mark_reach();
+        let left = pose.x - tile.x / 2.0 - self.rows.lead - round;
+        let right = left + self.rows.cell_w.max(tile.x) + 2.0 * round;
+        let top = pose.y - tile.y / 2.0 - (l.label_gap - 1.5 * s).max(1.0);
+        let bottom = pose.y + tile.y / 2.0 + l.label_gap + l.stack_label_h + foot;
+        let (from, to) = (
+            Vec2::new(left, top).round(),
+            Vec2::new(right, bottom).round(),
+        );
+        let [r, g, b] = sections::color(false).map(|c| f32::from(c) / 255.0);
         TileParams {
-            radius: width / 2.0,
+            radius: 8.0 * s,
+            border_color: [r, g, b, slot.mark_level],
+            border_width: (2.0 * s).round().max(1.0),
             icon: Icon::Blank,
-            fill: [0.88, 0.92, 1.0, 0.95 * slot.mark_level],
-            ..TileParams::plain(
-                Vec3::new(x.round(), ((top.y + bottom.y) / 2.0).round(), 0.0),
-                Vec2::new(width, height),
-            )
+            fill: [r * 0.55, g * 0.55, b * 0.62, 0.55 * slot.mark_level],
+            ..TileParams::plain(((from + to) / 2.0).extend(pose.z), to - from)
         }
+    }
+
+    /// How far that card goes beyond what it is behind, at the sides and at the foot. (In
+    /// a full stack two may come one under the other.)
+    pub(super) fn mark_reach(&self) -> (f32, f32) {
+        let sides = (6.0 * self.scale).min(self.layout.pair_gap / 2.0 - 1.0);
+        (sides.round(), (4.5 * self.scale).round())
     }
 
     /// How to draw a session's picture: as its full-size window (`pane`) or
@@ -432,7 +438,7 @@ impl Workspace {
         // With two windows up, the one taking keystrokes has the brighter
         // edge; in the stack, the previews of the sessions on screen do.
         let edge = if !pane {
-            0.13 + 0.40 * slot.mark_level
+            0.13 + 0.80 * slot.mark_level
         } else if focused {
             0.42
         } else {
@@ -453,7 +459,14 @@ impl Workspace {
                 glow[2],
                 if is_active { 0.0 } else { slot.glow_level },
             ],
-            glow_radius: if pane { 30.0 * s } else { self.stack_glow() },
+            glow_radius: if pane {
+                30.0 * s
+            } else {
+                // (On its card a preview glows as far as the card goes: the blue of
+                // that is not to be green or orange.)
+                let near = 7.0 * s;
+                self.stack_glow() + (near - self.stack_glow()) * slot.mark_level.min(1.0)
+            },
             opacity: 1.0,
             // A remote session whose connection is down shows its last
             // screen, visibly set back.

@@ -84,11 +84,22 @@ pub(super) struct Heading {
     /// connections), and how a machine's line is laid out, as last drawn.
     pub(super) sessions: Vec<SessionId>,
     pub(super) line: Option<sections::Line>,
-    /// Where it is, on its way to where it belongs.
-    pub(super) y: Motion,
+    /// Where its left edge and its middle are, on their way to where they
+    /// belong.
+    pub(super) place: Motion,
 }
 
 impl Heading {
+    /// Its left edge and its middle: where they are now or, for `settled`, where they are
+    /// heading.
+    fn at(&self, settled: bool) -> Vec2 {
+        let pose = match settled {
+            true => self.place.target(),
+            false => self.place.pose(),
+        };
+        Vec2::new(pose.x, pose.y)
+    }
+
     /// The project it is over, if it is a project's.
     pub(super) fn project(&self) -> Option<&ProjectKey> {
         match &self.key {
@@ -109,8 +120,8 @@ impl Heading {
 /// How many cells at the end of a heading are kept clear for its button.
 pub(super) const HEADING_BUTTON_CELLS: usize = 3;
 
-/// The cells of a heading, `cols` wide.
-pub(super) fn heading_cells(text: &HeadingText, cols: usize) -> Vec<Cell> {
+/// The cells of a heading `cols` wide, of which a project's name has `room`.
+pub(super) fn heading_cells(text: &HeadingText, cols: usize, room: usize) -> Vec<Cell> {
     use crate::session::char_cells;
     let name = match text {
         HeadingText::Project(name) => name,
@@ -125,7 +136,6 @@ pub(super) fn heading_cells(text: &HeadingText, cols: usize) -> Vec<Cell> {
             return sections::cells(&line, *down);
         }
     };
-    let room = cols.saturating_sub(HEADING_BUTTON_CELLS);
     let mut cells = Vec::new();
     let mut put = |x: &mut usize, limit: usize, text: &str, fg, flags| {
         for c in text.chars() {
@@ -232,17 +242,14 @@ impl Workspace {
         let l = &self.layout;
         let size = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
             * l.heading_scale;
-        let y = if settled {
-            heading.y.target().y
-        } else {
-            heading.y.pose().y
-        };
+        let at = heading.at(settled);
         let machine = heading.machine().is_some();
-        let inset = if machine { 0.0 } else { self.heading_inset() };
-        let center = Vec2::new(l.preview_left + inset + size.x / 2.0, y)
+        let inset = self.heading_inset(index);
+        let center = Vec2::new(at.x + inset + size.x / 2.0, at.y)
             .round()
             .extend(0.0);
-        let pointed = self.hover == Hover::Heading(index);
+        let pointed = self.hover == Hover::Heading(index)
+            || self.is_half(index) && self.points_at_heading(index);
         Some((
             label,
             TileParams {
@@ -276,7 +283,7 @@ impl Workspace {
         // (On whole pixels, both ways: it is a pixel or two thick, at
         // the middle of the line as the heading itself is placed.)
         let thick = self.scale.max(1.0).round();
-        let y = heading.y.pose().y.round() + (thick % 2.0) / 2.0;
+        let y = heading.place.pose().y.round() + (thick % 2.0) / 2.0;
         Some(TileParams {
             icon: Icon::Blank,
             fill: [r, g, b, 0.45],
@@ -287,17 +294,73 @@ impl Workspace {
         })
     }
 
-    /// How far a heading's name is set in, to leave room for its star.
-    /// In a column too narrow for both (a very large font), the name
-    /// matters more: there is no star, and no room is left for one.
-    pub(super) fn heading_inset(&self) -> f32 {
+    /// Whether a heading has half of the column: two projects share its row.
+    /// There is hardly more room there than for the name. So that has all of it, and
+    /// the star and the button are at its end only while it is pointed at.
+    pub(super) fn is_half(&self, index: usize) -> bool {
+        (self.rows.spans.get(index)).is_some_and(|(_, width)| *width < self.layout.preview_w)
+    }
+
+    fn points_at_heading(&self, index: usize) -> bool {
+        [
+            Hover::Heading(index),
+            Hover::HeadingStar(index),
+            Hover::HeadingAdd(index),
+        ]
+        .contains(&self.hover)
+    }
+
+    /// Whether a project's heading has its star before the name: in a column too
+    /// narrow for both (a very large font), the name matters more.
+    fn star_leads(&self, index: usize) -> bool {
         let inset = (self.layout.heading_h * 1.1).round();
-        let cell = self.term.cell_metrics().width as f32 * self.layout.heading_scale;
-        if cell > 0.0 && (self.layout.preview_w - inset) / cell >= STARRED_HEADING_CELLS {
-            inset
-        } else {
-            0.0
+        let cell = self.heading_cell();
+        let fits = cell > 0.0 && (self.layout.preview_w - inset) / cell >= STARRED_HEADING_CELLS;
+        let project = self.headings.get(index).and_then(Heading::project);
+        fits && project.is_some() && !self.is_half(index)
+    }
+
+    /// The width of one cell of a heading.
+    pub(super) fn heading_cell(&self) -> f32 {
+        self.term.cell_metrics().width as f32 * self.layout.heading_scale
+    }
+
+    /// How far a heading's name is set in, to leave room for its star.
+    pub(super) fn heading_inset(&self, index: usize) -> f32 {
+        match self.star_leads(index) {
+            true => (self.layout.heading_h * 1.1).round(),
+            false => 0.0,
         }
+    }
+
+    /// How many cells a project's heading is wide, and how many of them its name has.
+    pub(super) fn heading_room(&self, index: usize) -> (u16, usize) {
+        let l = &self.layout;
+        let width = self
+            .rows
+            .spans
+            .get(index)
+            .map_or(l.preview_w, |span| span.1);
+        let cells = ((width - self.heading_inset(index)) / self.heading_cell()).floor();
+        let cols = cells.clamp(1.0, 200.0) as u16;
+        let buttons = match self.is_half(index) {
+            false => HEADING_BUTTON_CELLS,
+            true if !self.points_at_heading(index) => 0,
+            true => {
+                let star = self.heading_star_params(index, true);
+                let first = star.or(self.heading_add_params(index, true));
+                let end = self.rows.spans[index].0 + width;
+                let from = first.map_or(end, |first| first.center.x - first.size.x / 2.0);
+                ((end - from) / self.heading_cell() + 0.3).ceil() as usize
+            }
+        };
+        (cols, usize::from(cols).saturating_sub(buttons))
+    }
+
+    /// Whether the buttons of a heading are to be seen now: where it has half of the
+    /// column, while it is pointed at.
+    pub(super) fn shows_heading_buttons(&self, index: usize) -> bool {
+        !self.is_half(index) || self.points_at_heading(index)
     }
 
     /// A project as a favorite, if it can be one: it is in a folder with a
@@ -320,17 +383,20 @@ impl Workspace {
     pub(super) fn heading_star_params(&self, index: usize, settled: bool) -> Option<TileParams> {
         let heading = self.headings.get(index)?;
         // No star where there is no room for one, or nothing it could do.
-        if self.heading_inset() == 0.0 {
-            return None;
-        }
         let chosen = self.is_starred(heading.project()?)?;
         let side = self.layout.heading_h;
-        let y = if settled {
-            heading.y.target().y
+        let at = heading.at(settled);
+        let x = if self.star_leads(index) {
+            at.x + side / 2.0
+        } else if self.is_half(index)
+            && self.layout.pair_w - side * 2.3 >= 3.0 * self.heading_cell()
+        {
+            // (Beside the other button.)
+            at.x + self.layout.pair_w - side * 1.8
         } else {
-            heading.y.pose().y
+            return None;
         };
-        let center = Vec2::new(self.layout.preview_left + side / 2.0, y).round();
+        let center = Vec2::new(x, at.y).round();
         let pointed = self.hover == Hover::HeadingStar(index);
         let [r, g, b] = STAR_GOLD.map(|c| f32::from(c) / 255.0);
         let (icon, fill) = match (chosen, pointed) {
@@ -420,12 +486,15 @@ impl Workspace {
         }
         let l = &self.layout;
         let side = l.heading_h;
-        let y = if settled {
-            heading.y.target().y
-        } else {
-            heading.y.pose().y
-        };
-        let center = Vec2::new(l.preview_left + l.preview_w - side / 2.0, y).round();
+        let at = heading.at(settled);
+        let width = self
+            .rows
+            .spans
+            .get(index)
+            .map_or(l.preview_w, |span| span.1);
+        // (On its way from the right half to a row of its own it stays in the column.)
+        let end = (at.x + width).min(l.preview_left + l.preview_w);
+        let center = Vec2::new(end - side / 2.0, at.y).round();
         let pointed = self.hover == Hover::HeadingAdd(index);
         Some(TileParams {
             radius: 3.0 * self.scale,

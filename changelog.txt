@@ -4,6 +4,10 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.7 (2026-12-25)
+  - Changed: when the stack is full and previews go two to a row, two projects with one session each now share a row, so that nearly twice as many are seen before it scrolls. Their headings have only the name then; point at one for its star and its + button.
+  - Changed: the session you are in stands out in the stack: its preview and title are on a blue card, where there was a thin bar beside it.
+
 0.17.6 (2026-12-25)
   - Changed, in Adjutant: a mail thread opens with its latest message, and a line for each before it, in the order they came; those in the middle of a long thread are counted in one line. Click a line to open that message, or "open all" for the whole thread. While the latest is out of sight, "↓ latest message" (Cmd+Down) goes to it, and what you are reading stays where it is when another message comes.
   - Changed, in Adjutant: a request can be opened in any repository on any of your Macs, not only where you used Claude Code before. Each Mac looks for its own, up to three folders deep in the home folder, and leaves alone what macOS would ask about (Desktop, Documents, Downloads and the like). That takes a moment, and is done when Adjutant starts, at most once an hour while you choose, and else once a day.

@@ -275,6 +275,8 @@ pub struct Workspace {
     desk: notify::Desk,
     /// When a click last swapped the active session.
     last_swap: Option<Instant>,
+    /// Which part of a heading the pointer was brought to.
+    aim: mouse::Aim,
     scroll_accum: f32,
     /// The same, sideways, and which way a scroll goes (see `aside`).
     aside_accum: f32,
@@ -553,6 +555,7 @@ impl Workspace {
             clipboard_out: None,
             desk: notify::Desk::default(),
             last_swap: None,
+            aim: Default::default(),
             scroll_accum: 0.0,
             aside_accum: 0.0,
             way: aside::Way::default(),

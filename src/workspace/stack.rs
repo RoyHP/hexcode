@@ -212,6 +212,15 @@ impl Workspace {
         // them has the room.
         let (rows, placed) = sections::rows(&groups);
         self.placed = placed;
+        let places = |w: &Self| {
+            (
+                w.rows.headings.clone(),
+                w.rows.spans.clone(),
+                w.scroll.offset,
+            )
+        };
+        let before = places(self);
+        let keys: Vec<HeadingKey> = self.headings.iter().map(|h| h.key.clone()).collect();
         let cols = self.machine_cols();
         let roomy = rows.iter().all(|row| match &row.key {
             HeadingKey::Project(_) => true,
@@ -245,6 +254,15 @@ impl Workspace {
             for member in 0..group.members.len() {
                 self.placed[at + member].first = member < columns;
             }
+            // (Beside the first project of a machine, it is under that machine's line
+            // as much as that is.)
+            let own = self.placed.get(at).map(|placed| placed.heading);
+            let is_right = own
+                .and_then(|own| self.rows.spans.get(own))
+                .is_some_and(|(left, _)| *left > self.layout.preview_left);
+            if is_right && at > 0 {
+                self.placed[at].heading = self.placed[at - 1].heading;
+            }
             at += group.members.len();
         }
         // The stack stays scrolled as far as it was, if it still goes that
@@ -265,19 +283,20 @@ impl Workspace {
         // Headings that are still wanted keep their place and their
         // picture; new ones appear where they belong.
         let mut old = std::mem::take(&mut self.headings);
-        let rest = |y: f32| Pose {
-            x: 0.0,
+        let rest = |x: f32, y: f32| Pose {
+            x,
             y,
             z: 0.0,
             scale: 1.0,
             dim: 0.0,
         };
-        for ((key, text, sessions), &y) in lines.into_iter().zip(&self.rows.headings) {
+        let at = self.rows.headings.iter().zip(&self.rows.spans);
+        for ((key, text, sessions), (&y, &(x, _))) in lines.into_iter().zip(at) {
             let y = y - scrolled;
             let heading = match old.iter().position(|heading| heading.key == key) {
                 Some(at) => {
                     let mut heading = old.swap_remove(at);
-                    heading.y.set_target(rest(y));
+                    heading.place.set_target(rest(x, y));
                     heading.text = text;
                     heading.sessions = sessions;
                     heading
@@ -290,10 +309,17 @@ impl Workspace {
                     add: self.scene.create_button(&self.gpu),
                     sessions,
                     line: None,
-                    y: Motion::at(rest(y)),
+                    place: Motion::at(rest(x, y)),
                 },
             };
             self.headings.push(heading);
+        }
+        if before != places(self)
+            || !keys
+                .iter()
+                .eq(self.headings.iter().map(|heading| &heading.key))
+        {
+            self.aim.moved = Some(Instant::now());
         }
     }
 
@@ -370,7 +396,8 @@ impl Workspace {
         };
         let l = &self.layout;
         let half = l.tile.1 * pose.scale / 2.0;
-        let under = self.stack_glow().max(l.label_gap + l.stack_label_h);
+        let label = l.label_gap + l.stack_label_h + self.mark_reach().1;
+        let under = self.stack_glow().max(label);
         pose.y + half + under > top && pose.y - half - self.stack_glow() < bottom
     }
 
@@ -444,7 +471,7 @@ impl Workspace {
                 slot.motion.shift(-by);
             }
             for heading in &mut self.headings {
-                heading.y.shift(-by);
+                heading.place.shift(-by);
             }
         }
         true
@@ -454,8 +481,11 @@ impl Workspace {
     /// full view.
     pub(super) fn reveal(&mut self, id: SessionId) {
         let at = self.stack.iter().position(|&entry| entry == id);
-        if let Some(offset) = at.and_then(|at| self.offset_showing(at)) {
-            self.scroll_stack_to(offset, false);
+        if let Some(offset) = at.and_then(|at| self.offset_showing(at))
+            && self.scroll_stack_to(offset, false)
+        {
+            // (Not by the user's fingers: see `mouse::Aim`.)
+            self.aim.moved = Some(Instant::now());
         }
     }
 
@@ -568,8 +598,9 @@ impl Workspace {
         if let Some(offset) = nearest(0)
             .or_else(|| nearest(1))
             .and_then(|index| self.offset_showing(index))
+            && self.scroll_stack_to(offset, false)
         {
-            self.scroll_stack_to(offset, false);
+            self.aim.moved = Some(Instant::now());
         }
     }
 
@@ -702,6 +733,7 @@ impl Workspace {
         if to == from || to >= self.stack.len() {
             return;
         }
+        let (was, off, scrolled) = (self.stack.clone(), distance(from), self.scroll.offset);
         let project = |id: SessionId| self.slot(id).map(|slot| self.project_of(slot));
         let key = project(drag.id);
         let own: Vec<bool> = self.stack.iter().map(|&id| project(id) == key).collect();
@@ -728,6 +760,16 @@ impl Workspace {
             self.stack = others;
         }
         self.arrange();
+        // Two to a row, projects go beside one another or no longer do when one is put
+        // among them, and what was under the hand may be elsewhere then. So it goes only
+        // where it is nearer to the hand: else it would go to and fro.
+        let at = self.stack.iter().position(|&s| s == drag.id);
+        let (x, y) = at.and_then(|at| self.entry_home(at)).unwrap_or_default();
+        if self.rows.columns > 1 && held.distance(Vec2::new(x, y)) >= off - 0.5 {
+            self.stack = was;
+            self.arrange();
+            self.scroll.offset = scrolled;
+        }
     }
 
     /// How the stack is laid out and scrolled, for diagnostics: distances
@@ -800,5 +842,700 @@ mod tests {
         for cols in 0..30 {
             assert!(edge_mark_cells(false, 120, 45, cols).len() <= cols);
         }
+    }
+
+    use crate::workspace::dictating::tests::{Alone, workspace};
+
+    /// A window whose stack has these projects, each with so many sessions, after the one
+    /// it begins with, and so full that they go two to a row. Those of `there` are on
+    /// another Mac.
+    fn stacked(here: &[usize], there: &[usize]) -> Option<Alone> {
+        let mut w = workspace()?;
+        let mini = Machine {
+            name: "mini".to_owned(),
+            host: "dev@mini.local".to_owned(),
+        };
+        w.options.config.machines = vec![mini.clone()];
+        let all = here.iter().map(|n| (None, n));
+        let all = all.chain(there.iter().map(|n| (Some(&mini), n)));
+        let mut order = w.stack.clone();
+        for (at, (machine, count)) in all.enumerate() {
+            for _ in 0..*count {
+                let argv = vec!["/bin/cat".to_owned(), "-".to_owned()];
+                let id = w.spawn(Launch::Command { argv, cwd: None }).unwrap();
+                order.push(id);
+                let dir = format!("~/work/project-{at}");
+                let slot = w.slot_mut(id).unwrap();
+                slot.project.clone_from(&dir);
+                if let Some(machine) = machine {
+                    slot.launch = Launch::Remote {
+                        machine: machine.clone(),
+                        dir,
+                        args: Vec::new(),
+                        shell: false,
+                    };
+                }
+            }
+        }
+        w.stack = order;
+        w.set_viewport((1700, 900), 1.0, 0.0).unwrap();
+        w.arrange();
+        assert_eq!(w.rows.columns, 2);
+        for heading in &mut w.headings {
+            heading.place.snap();
+        }
+        Some(w)
+    }
+
+    #[test]
+    fn a_heading_of_half_the_column_keeps_to_it_and_has_its_buttons_when_pointed_at() {
+        let Some(mut w) = stacked(&[1, 1, 2, 2, 2, 2, 2], &[1, 1]) else {
+            return;
+        };
+        let halves: Vec<bool> = (0..w.headings.len()).map(|at| w.is_half(at)).collect();
+        // (The third of this Mac's has nobody beside it; the ninth is the line of the other.)
+        let f = false;
+        assert_eq!(halves, [true, true, f, f, f, f, f, f, f, true, true]);
+        for at in 0..w.headings.len() {
+            if w.headings[at].machine().is_some() {
+                continue;
+            }
+            let (left, width) = w.rows.spans[at];
+            w.hover = Hover::None;
+            let (cols, whole) = w.heading_room(at);
+            let long = w.heading_inset(at) + f32::from(cols) * w.heading_cell();
+            assert!(long <= width + 0.01, "{at}: {long} of {width}");
+            // At rest the name has all there is of a half, and buttons are not seen.
+            assert_eq!(w.shows_heading_buttons(at), !halves[at]);
+            assert_eq!(usize::from(cols) == whole, halves[at], "{at}");
+            // They are at its end, one beside the other, and where they are is pointed at
+            // as them; and the name ends before them.
+            let add = w.heading_add_params(at, true).unwrap();
+            let star = w.heading_star_params(at, true).unwrap();
+            assert!((add.center.x + add.size.x / 2.0 - (left + width)).abs() <= 1.0);
+            if !w.in_stack_view(add.center.y) {
+                continue;
+            }
+            assert_eq!(w.hover_at(add.center.truncate()), Hover::HeadingAdd(at));
+            assert_eq!(w.hover_at(star.center.truncate()), Hover::HeadingStar(at));
+            for hover in [
+                Hover::HeadingAdd(at),
+                Hover::HeadingStar(at),
+                Hover::Heading(at),
+            ] {
+                w.hover = hover;
+                assert!(w.shows_heading_buttons(at));
+                let (_, room) = w.heading_room(at);
+                if halves[at] {
+                    let end = left + w.heading_inset(at) + room as f32 * w.heading_cell();
+                    let first = star.center.x.min(add.center.x) - star.size.x / 2.0;
+                    assert!(room < whole && end <= first + 1.0, "{at}: {end} {first}");
+                }
+            }
+        }
+        // Whoever is beside it is not under the pointer with it. (Drawn, they have names.)
+        w.hover = Hover::None;
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), (1700, 900));
+        w.render(&to).unwrap();
+        // (The last two: the stack is scrolled to the session that is active.)
+        let last = w.headings.len() - 1;
+        let (left, _) = w.rows.spans[last];
+        let y = w.headings[last].place.target().y;
+        assert!(halves[last] && w.in_stack_view(y));
+        assert_eq!(w.hover_at(Vec2::new(left + 4.0, y)), Hover::Heading(last));
+        assert_ne!(w.hover_at(Vec2::new(left - 4.0, y)), Hover::Heading(last));
+    }
+
+    /// Behind whichever is active, it has that preview and its label on it, and is over
+    /// nothing else: not in one column, nor in two.
+    #[test]
+    fn the_card_of_the_active_session_is_behind_that_alone() {
+        let Some(mut w) = stacked(&[1, 1, 2, 3, 2, 2], &[1, 1]) else {
+            return;
+        };
+        for size in [(1700, 900), (3400, 2400)] {
+            w.set_viewport(size, size.0 as f32 / 1700.0, 0.0).unwrap();
+            w.arrange();
+            let l = w.layout;
+            let tile = Vec2::new(l.tile.0, l.tile.1) * w.rows.scale;
+            let place = |at: usize| {
+                let (x, y) = w.entry_home(at).unwrap();
+                let from = Vec2::new(x - tile.x / 2.0 - w.rows.lead, y - tile.y / 2.0);
+                let high = tile.y + l.label_gap + l.stack_label_h;
+                (from, from + Vec2::new(w.rows.cell_w, high))
+            };
+            let scrolled = w.scroll.offset;
+            for (at, id) in w.stack.iter().enumerate() {
+                let (x, y) = w.entry_home(at).unwrap();
+                let pose = Pose {
+                    x,
+                    y,
+                    z: 0.0,
+                    scale: w.rows.scale,
+                    dim: 0.0,
+                };
+                let card = w.mark_params(w.slot(*id).unwrap(), pose);
+                let (from, to) = (
+                    card.center.truncate() - card.size / 2.0,
+                    card.center.truncate() + card.size / 2.0,
+                );
+                let over = |a: Vec2, b: Vec2| {
+                    from.x < b.x - 1.0 && to.x > a.x + 1.0 && from.y < b.y - 1.0 && to.y > a.y + 1.0
+                };
+                for other in 0..w.stack.len() {
+                    let (a, b) = place(other);
+                    if other == at {
+                        assert!(from.cmplt(a).all() && to.cmpgt(b).all(), "{size:?} {at}");
+                    } else {
+                        assert!(!over(a, b), "{size:?}: {at} is over {other}");
+                    }
+                }
+                for (y, (left, width)) in w.rows.headings.iter().zip(&w.rows.spans) {
+                    let middle = Vec2::new(left + width / 2.0, y - scrolled);
+                    let half = Vec2::new(*width, l.heading_h) / 2.0;
+                    assert!(
+                        !over(middle - half, middle + half),
+                        "{size:?}: {at}, a heading"
+                    );
+                }
+                assert!(from.x >= 0.0 && to.x <= l.stack_w, "{size:?} {at}");
+            }
+        }
+    }
+
+    /// Held still, a preview is put somewhere once: what makes room for it does not have it
+    /// go back again. And it is never further from the hand for having been moved.
+    #[test]
+    fn a_project_that_is_held_somewhere_does_not_go_to_and_fro() {
+        for (here, there) in [
+            (&[1, 1, 2, 1, 1, 2, 2, 2][..], &[][..]),
+            (&[1, 1, 1, 3, 1, 2, 1, 2, 2], &[]),
+            (&[2, 2, 2, 1], &[1, 1, 2, 1, 3]),
+        ] {
+            let Some(mut w) = stacked(here, there) else {
+                return;
+            };
+            let start = w.stack.clone();
+            for id in start.clone() {
+                for to in 0..start.len() {
+                    w.stack.clone_from(&start);
+                    w.drag = None;
+                    w.arrange();
+                    let own = start.iter().position(|of| *of == id).unwrap();
+                    if w.placed[own].section != w.placed[to].section {
+                        continue;
+                    }
+                    let (x, y) = w.entry_home(to).unwrap();
+                    let drag = StackDrag {
+                        id,
+                        from: Vec2::ZERO,
+                        grab: Vec2::ZERO,
+                        moved: true,
+                    };
+                    w.drag = Some(drag);
+                    w.drag_order.clone_from(&start);
+                    w.mouse = Vec2::new(x, y);
+                    let mut seen = vec![w.stack.clone()];
+                    loop {
+                        w.place_dragged(drag);
+                        if seen.last() == Some(&w.stack) {
+                            break;
+                        }
+                        let before = seen.contains(&w.stack);
+                        assert!(!before, "{here:?} {there:?}: {id} at {to}: {seen:?}");
+                        seen.push(w.stack.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn at_size(w: &mut Alone, viewport: (u32, u32), scale: f32, font: f32) {
+        w.options.config.font_size = Some(font);
+        let fonts = w.options.font().load(scale).unwrap();
+        w.new_fonts(fonts);
+        w.viewport = viewport;
+        w.scale = scale;
+        w.apply_layout(true);
+        w.arrange();
+        for heading in &mut w.headings {
+            heading.place.snap();
+        }
+    }
+
+    /// The projects in the order they are in, by the first session each had.
+    fn projects(w: &Workspace) -> Vec<ProjectKey> {
+        w.headings
+            .iter()
+            .filter_map(|h| h.project().cloned())
+            .collect()
+    }
+
+    fn begin(w: &mut Alone, start: &[SessionId], id: SessionId, scrolled: f32) -> StackDrag {
+        w.drag = None;
+        w.stack = start.to_vec();
+        w.scroll.shown = false;
+        w.scroll.offset = scrolled;
+        w.arrange();
+        w.drag_order = start.to_vec();
+        let drag = StackDrag {
+            id,
+            from: Vec2::ZERO,
+            grab: Vec2::ZERO,
+            moved: true,
+        };
+        w.drag = Some(drag);
+        drag
+    }
+
+    /// Wherever the hand is held still, also beyond the ends and beside the column, what
+    /// is held settles, and does not go round.
+    #[test]
+    fn nothing_goes_to_and_fro_wherever_the_hand_is() {
+        let mut bad = Vec::new();
+        for (here, there) in SHAPES {
+            let Some(mut w) = stacked(here, there) else {
+                return;
+            };
+            let start = w.stack.clone();
+            let most = w.rows.overflow();
+            for scrolled in [0.0, most / 2.0, most] {
+                for &id in &start {
+                    for x in [40.0, 110.0, 170.0, 260.0] {
+                        for step in 0..45 {
+                            let y = step as f32 * 20.0;
+                            let drag = begin(&mut w, &start, id, scrolled);
+                            w.mouse = Vec2::new(x, y);
+                            let mut seen = vec![(w.stack.clone(), w.scroll.offset)];
+                            for _ in 0..40 {
+                                w.place_dragged(drag);
+                                let now = (w.stack.clone(), w.scroll.offset);
+                                if seen.last() == Some(&now) {
+                                    break;
+                                }
+                                if seen.contains(&now) || seen.len() > 30 {
+                                    bad.push(format!("{here:?} {there:?} scrolled {scrolled}: {id} at {x},{y}: {} states", seen.len()));
+                                    break;
+                                }
+                                seen.push(now);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} cases, such as {:#?}",
+            bad.len(),
+            &bad[..bad.len().min(12)]
+        );
+    }
+
+    const SHAPES: [(&[usize], &[usize]); 9] = [
+        (&[1, 1, 2, 1, 1, 2, 2, 2], &[]),
+        (&[1, 1, 1, 3, 1, 2, 1, 2, 2], &[]),
+        (&[2, 2, 2, 1], &[1, 1, 2, 1, 3]),
+        (&[3, 3, 3, 1, 1], &[]),
+        (&[2, 2, 2, 2, 1, 1], &[]),
+        (&[1, 1, 1, 1, 1, 1, 1, 1, 1], &[]),
+        (&[1, 3, 1, 3, 1, 3], &[]),
+        (&[1, 1, 1, 1, 1], &[1, 1, 1, 1, 1]),
+        (&[1, 1, 2, 3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 2, 1, 1], &[]),
+    ];
+
+    /// With the hand going one way, a project goes that way and not back.
+    #[test]
+    fn a_hand_going_down_takes_a_project_down_only() {
+        let mut bad = Vec::new();
+        for (here, there) in SHAPES {
+            let Some(mut w) = stacked(here, there) else {
+                return;
+            };
+            let start = w.stack.clone();
+            for (from, &id) in start.iter().enumerate() {
+                let drag = begin(&mut w, &start, id, 0.0);
+                let key = w.project_of(w.slot(id).unwrap());
+                let (x, y) = w.entry_home(from).unwrap();
+                if !w.in_stack_view(y + 60.0) {
+                    continue;
+                }
+                let mut last = projects(&w).iter().position(|k| *k == key).unwrap();
+                for step in 0..200 {
+                    w.mouse = Vec2::new(x, y + step as f32 * 5.0);
+                    if w.mouse.y > 900.0 {
+                        break;
+                    }
+                    w.place_dragged(drag);
+                    let now = projects(&w).iter().position(|k| *k == key).unwrap();
+                    if now < last {
+                        bad.push(format!("{here:?} {there:?}: {id} (place {from}) at +{} from {last} back to {now}", step * 5));
+                    }
+                    last = now;
+                }
+            }
+            w.drag = None;
+        }
+        assert!(
+            bad.is_empty(),
+            "{} cases: {:#?}",
+            bad.len(),
+            &bad[..bad.len().min(12)]
+        );
+    }
+
+    /// Nothing of a heading is over another's half, and a click in one half is never the
+    /// other's, whatever the size of the letters.
+    #[test]
+    fn each_half_is_its_own_whatever_the_font() {
+        let Some(mut w) = stacked(&[1; 12], &[1, 1, 2]) else {
+            return;
+        };
+        let mut bad = Vec::new();
+        for (viewport, scale) in [
+            ((1000, 700), 1.0),
+            ((1700, 900), 1.0),
+            ((2000, 1400), 2.0),
+            ((3024, 1890), 2.0),
+        ] {
+            for font in [9.0, 11.0, 13.0, 15.0, 18.0, 22.0, 26.0, 32.0, 48.0, 72.0] {
+                at_size(&mut w, viewport, scale, font);
+                if w.rows.columns < 2 {
+                    continue;
+                }
+                let (_target, to) = crate::headless::offscreen_target(w.gpu(), viewport);
+                w.hover = Hover::None;
+                w.render(&to).unwrap();
+                let what = format!("{viewport:?}@{scale} font {font}");
+                for at in 0..w.headings.len() {
+                    if !w.is_half(at) {
+                        continue;
+                    }
+                    let (left, width) = w.rows.spans[at];
+                    let gap = w.layout.pair_gap;
+                    let (_, params) = w.heading_params(at, true).unwrap();
+                    let right = params.center.x + params.size.x / 2.0;
+                    if right > left + width + 1.0 {
+                        let into = right - (left + width + gap);
+                        bad.push(format!("{what}: heading {at} ends {:.0} past its half ({into:.0} into the next)", right - left - width));
+                    }
+                    let y = w.headings[at].place.target().y;
+                    if !w.in_stack_view(y) {
+                        continue;
+                    }
+                    let mut wrong = 0;
+                    for x in 0..=(width as i32) {
+                        let hover = w.hover_at(Vec2::new(left + x as f32, y));
+                        let its = match hover {
+                            Hover::Heading(i) | Hover::HeadingAdd(i) | Hover::HeadingStar(i) => {
+                                i == at
+                            }
+                            _ => true,
+                        };
+                        wrong += i32::from(!its);
+                    }
+                    if wrong > 0 {
+                        bad.push(format!(
+                            "{what}: {wrong} px of {width} of heading {at} are its neighbour's"
+                        ));
+                    }
+                    // Something of the name is left when it is pointed at.
+                    w.hover = Hover::Heading(at);
+                    let (cols, room) = w.heading_room(at);
+                    if room < 2 {
+                        bad.push(format!("{what}: pointed at, heading {at} has {room} of {cols} cells for its name"));
+                    }
+                    w.hover = Hover::None;
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} cases: {bad:#?}", bad.len());
+    }
+
+    /// A star clicked twice is as it was: the second click is on the star too.
+    #[test]
+    fn a_star_is_where_it_was_after_a_click_on_it() {
+        let Some(mut w) = stacked(&[1; 12], &[]) else {
+            return;
+        };
+        let mut bad = Vec::new();
+        for viewport in [(1300, 900), (1512, 900), (1700, 900), (2000, 1100)] {
+            at_size(&mut w, viewport, 1.0, 13.0);
+            if w.rows.columns < 2 {
+                continue;
+            }
+            let at = 1;
+            w.scroll.offset = 0.0;
+            w.scroll.shown = false;
+            w.arrange();
+            w.options.config.favorites.clear();
+            let (_target, to) = crate::headless::offscreen_target(w.gpu(), viewport);
+            w.render(&to).unwrap();
+            let star = w.heading_star_params(at, true).unwrap().center.truncate();
+            assert_eq!(w.hover_at(star), Hover::HeadingStar(at));
+            w.toggle_favorite(at);
+            let key = w.headings[at].project().cloned().unwrap();
+            assert_eq!(w.is_starred(&key), Some(true));
+            w.hover = w.hover_at(star);
+            w.render(&to).unwrap();
+            let hover = w.hover_at(star);
+            if hover != Hover::HeadingStar(at) {
+                bad.push(format!(
+                    "{viewport:?}: where the star was clicked is now {hover:?}"
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// A heading on its way from the right half to a row of its own stays in the column.
+    #[test]
+    fn a_heading_on_its_way_stays_in_the_column() {
+        let Some(mut w) = stacked(&[1, 2, 2, 2, 2, 2, 2], &[]) else {
+            return;
+        };
+        assert!(w.is_half(1));
+        let gone = w.stack[0];
+        w.stack.retain(|id| *id != gone);
+        w.arrange();
+        assert_eq!(w.rows.columns, 2);
+        assert!(!w.is_half(0));
+        let add = w.heading_add_params(0, false).unwrap();
+        let end = w.layout.preview_left + w.layout.preview_w;
+        let over = add.center.x + add.size.x / 2.0 - end;
+        assert!(
+            over < 1.0,
+            "its button is {over} past the column's end, and the window begins {} past it",
+            w.layout.stack_w - end
+        );
+    }
+
+    /// The heading there is at a point, by its project, and what of it a click is on.
+    fn clicked(w: &mut Workspace, at: Vec2, now: Instant) -> Option<(ProjectKey, Hover)> {
+        let hover = w.hover_at(at);
+        let (Hover::Heading(index) | Hover::HeadingStar(index) | Hover::HeadingAdd(index)) = hover
+        else {
+            panic!("{hover:?} is no heading");
+        };
+        let key = w.headings[index].project().cloned().unwrap();
+        w.heading_clicked(hover, now).map(|hover| (key, hover))
+    }
+
+    /// A button that starts a session is clicked again and again: the project is on a row
+    /// of its own after the first time, and its neighbour's button may be there.
+    #[test]
+    fn a_button_that_is_clicked_again_is_that_project_s_wherever_it_has_gone() {
+        for which in [0, 1] {
+            let Some((mut w, _target, to)) = drawn(6) else {
+                return;
+            };
+            let add = w.heading_add_params(which, true).unwrap().center.truncate();
+            let own = projects(&w)[which].clone();
+            w.mouse_move(add.x, add.y);
+            // At once it is the name that was clicked: the button was not seen yet.
+            let mut now = Instant::now();
+            let on = clicked(&mut w, add, now).unwrap().1;
+            assert_eq!(on, Hover::Heading(which));
+            w.render(&to).unwrap();
+            // Then the second of a double click, with a hand that trembles, and slower ones.
+            for (off, later) in [(0.0, 300), (0.0, 120), (2.0, 700), (0.0, 1600), (1.0, 2300)] {
+                now += Duration::from_millis(later);
+                let at = add + Vec2::new(off, off / 2.0);
+                w.mouse_move(at.x, at.y);
+                let hover = w.hover_at(at);
+                let Some(Hover::HeadingAdd(index)) = w.heading_clicked(hover, now) else {
+                    panic!("{which}: {hover:?}, {later} ms later");
+                };
+                assert_eq!(w.headings[index].project(), Some(&own), "{which}, {later}");
+                // (What the click does, with a command that is no Claude.)
+                let argv = vec!["/bin/cat".to_owned(), "-".to_owned()];
+                let id = w.spawn(Launch::Command { argv, cwd: None }).unwrap();
+                w.slot_mut(id).unwrap().project.clone_from(&own.dir);
+                w.arrange();
+                w.render(&to).unwrap();
+            }
+            // Whoever waits longer than that clicks what is lit there; and whoever brings
+            // the pointer to something clicks that at once.
+            let late = now + Duration::from_secs(10);
+            let hover = w.hover_at(w.mouse);
+            assert_eq!(w.heading_clicked(hover, late), Some(hover));
+            let last = w.headings.len() - 1;
+            if w.in_stack_view(w.headings[last].place.target().y) {
+                let there = w.heading_add_params(last, true).unwrap().center;
+                w.mouse_move(there.x, there.y);
+                w.render(&to).unwrap();
+                let now = Instant::now() + Duration::from_millis(300);
+                let hover = w.hover_at(there.truncate());
+                assert_eq!(w.heading_clicked(hover, now), Some(Hover::HeadingAdd(last)));
+            }
+        }
+    }
+
+    /// Twelve projects of one session each, drawn, scrolled to the top.
+    fn drawn(count: usize) -> Option<(Alone, wgpu::Texture, wgpu::TextureView)> {
+        let mut w = stacked(&vec![1; count], &[])?;
+        at_size(&mut w, (1700, 700), 1.0, 13.0);
+        let first = w.stack[0];
+        w.activate(first);
+        let (target, to) = crate::headless::offscreen_target(w.gpu(), (1700, 700));
+        w.render(&to).unwrap();
+        w.aim = Default::default();
+        Some((w, target, to))
+    }
+
+    /// A button that two fingers brought under a resting pointer, and that has been lit
+    /// there for two seconds, is that button.
+    #[test]
+    fn a_button_scrolled_under_the_pointer_and_long_seen_is_the_button() {
+        let Some((mut w, _target, to)) = drawn(20) else {
+            return;
+        };
+        let add = w.heading_add_params(1, true).unwrap().center.truncate();
+        // (On a preview, and then the next row's heading comes there.)
+        let pitch = w.rows.headings[3] - w.rows.headings[1];
+        w.mouse_move(add.x, add.y);
+        assert_eq!(w.hover, Hover::HeadingAdd(1));
+        w.scroll(pitch);
+        w.render(&to).unwrap();
+        let Hover::HeadingAdd(at) = w.hover else {
+            panic!("{:?}", w.hover)
+        };
+        assert!(w.is_half(at) && w.shows_heading_buttons(at));
+        let on = clicked(&mut w, add, Instant::now() + Duration::from_secs(2));
+        assert_eq!(on.map(|on| on.1), Some(Hover::HeadingAdd(at)));
+    }
+
+    /// The same where the stack was put in order by itself: a session ended elsewhere.
+    #[test]
+    fn a_button_that_came_there_long_ago_is_the_button() {
+        let Some((mut w, _target, to)) = drawn(8) else {
+            return;
+        };
+        let add = w.heading_add_params(1, true).unwrap().center.truncate();
+        w.mouse_move(add.x, add.y);
+        let gone = w.stack[1];
+        w.stack.retain(|id| *id != gone);
+        w.arrange();
+        w.render(&to).unwrap();
+        assert_eq!(w.hover, Hover::HeadingAdd(1));
+        let on = clicked(&mut w, add, Instant::now() + Duration::from_secs(5));
+        assert_eq!(on.map(|on| on.1), Some(Hover::HeadingAdd(1)));
+    }
+
+    /// The wheel is the user's own fingers: what it brought there is clicked.
+    #[test]
+    fn what_the_wheel_brought_there_is_clicked() {
+        let Some((mut w, _target, to)) = drawn(20) else {
+            return;
+        };
+        let (left, _) = w.rows.spans[0];
+        let mut none = Vec::new();
+        for notches in 1..6 {
+            w.scroll.offset = 0.0;
+            w.aim = Default::default();
+            w.arrange();
+            w.render(&to).unwrap();
+            // Where a heading will be once it is scrolled so far.
+            let y = w.rows.headings[8] - notches as f32 * 56.0;
+            w.mouse_move(left + 6.0, y);
+            w.wheel(notches as f32);
+            w.render(&to).unwrap();
+            let hover = w.hover_at(w.mouse);
+            if !matches!(hover, Hover::Heading(_)) {
+                continue;
+            }
+            if w.heading_clicked(hover, Instant::now() + Duration::from_millis(600))
+                .is_none()
+            {
+                none.push(format!(
+                    "{notches} notches, 600 ms later: {hover:?} is not clicked"
+                ));
+            }
+        }
+        assert!(none.is_empty(), "{none:#?}");
+    }
+
+    /// Two windows up: the cards of two sessions, one after the other in a full stack, are
+    /// not over one another.
+    #[test]
+    fn two_cards_are_apart() {
+        let Some(mut w) = stacked(&[1, 1, 3, 4, 2, 2, 5], &[1, 1]) else {
+            return;
+        };
+        let mut bad = Vec::new();
+        for (size, scale) in [
+            ((1700, 900), 1.0),
+            ((1512, 945), 1.0),
+            ((3024, 1890), 2.0),
+            ((3400, 2400), 2.0),
+        ] {
+            w.set_viewport(size, scale, 0.0).unwrap();
+            w.arrange();
+            let card = |at: usize| {
+                let (x, y) = w.entry_home(at).unwrap();
+                let pose = Pose {
+                    x,
+                    y,
+                    z: 0.0,
+                    scale: w.rows.scale,
+                    dim: 0.0,
+                };
+                let card = w.mark_params(w.slot(w.stack[at]).unwrap(), pose);
+                (
+                    card.center.truncate() - card.size / 2.0,
+                    card.center.truncate() + card.size / 2.0,
+                )
+            };
+            for a in 0..w.stack.len() {
+                for b in 0..a {
+                    let ((from, to), (f, t)) = (card(a), card(b));
+                    let over = (to.min(t) - from.max(f)).min_element();
+                    if over > 0.0 {
+                        bad.push(format!(
+                            "{size:?} columns {}: {b} and {a} by {over}",
+                            w.rows.columns
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} {:#?}",
+            bad.len(),
+            &bad[..bad.len().min(6)]
+        );
+    }
+
+    /// The pointer leaves the window and comes back to a button at once.
+    #[test]
+    fn a_button_is_none_at_once_after_the_pointer_was_away() {
+        let Some((mut w, _target, to)) = drawn(8) else {
+            return;
+        };
+        let add = w.heading_add_params(0, true).unwrap().center.truncate();
+        w.mouse_move(add.x - 50.0, add.y);
+        assert_eq!(w.hover, Hover::Heading(0));
+        w.mouse_left();
+        w.render(&to).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!w.shows_heading_buttons(0));
+        w.mouse_move(add.x, add.y);
+        let on = clicked(&mut w, add, Instant::now());
+        assert_eq!(on.map(|on| on.1), Some(Hover::Heading(0)));
+    }
+
+    /// Both of a pair under another Mac's line are shown with that line.
+    #[test]
+    fn the_right_hand_one_is_shown_with_its_machines_line_too() {
+        let there = [1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2];
+        let Some(mut w) = stacked(&[2, 2, 2, 2, 2, 2, 2], &there) else {
+            return;
+        };
+        let first = w.placed.iter().position(|p| p.section == 1).unwrap();
+        let home = |w: &Alone, at: usize| w.entry_home(at).unwrap();
+        assert!(home(&w, first).1 == home(&w, first + 1).1);
+        w.scroll.offset = w.rows.overflow();
+        assert_eq!(w.offset_showing(first), w.offset_showing(first + 1));
     }
 }

@@ -748,6 +748,8 @@ pub struct Layout {
     pub stack_w: f32,
     pub pair_w: f32,
     pub pair_gap: f32,
+    /// Two projects may share a row: there is room for a name over each half.
+    pub pair_names: bool,
     /// Left edge and width of a preview, for placing its label.
     pub preview_left: f32,
     pub preview_w: f32,
@@ -784,6 +786,9 @@ const ENTRY_GAP_TIGHT: f32 = 0.45;
 /// The space between two previews in a row, in points: room for the mark
 /// beside the right-hand one, and for a little glow.
 const PAIR_GAP: f32 = 14.0;
+/// The fewest cells of a heading that half of the column must hold for two projects to
+/// share a row: with less there would be next to nothing of a name.
+const PAIR_CELLS: f32 = 7.0;
 /// Room between what can be seen of a scrolling stack and the button under
 /// it, in points.
 const BUTTON_CLEAR: f32 = 8.0;
@@ -873,6 +878,7 @@ impl Layout {
             stack_w,
             pair_w,
             pair_gap,
+            pair_names: pair_w >= PAIR_CELLS * cell.width as f32 * HEADING_SCALE,
             preview_left: inset_left,
             preview_w,
             label_scale: LABEL_SCALE,
@@ -919,8 +925,10 @@ impl Layout {
     /// all the previews are made smaller together, down to the size at
     /// which two go side by side. Past that they do go side by side: each
     /// project's sessions two to a row under its heading, in their order,
-    /// an odd one alone at the left of the last row. When even that is
-    /// not enough the stack is taller than what can be seen of it, and
+    /// an odd one alone at the left of the last row; and two projects that
+    /// have one session each, and come one after the other, in one row, each
+    /// with its heading over it (see `beside`). When even that is not
+    /// enough the stack is taller than what can be seen of it, and
     /// scrolls: the rows are given as they are before any scrolling.
     ///
     /// Which of these it is depends only on what there is to show and on
@@ -953,14 +961,22 @@ impl Layout {
         // next close under it: a label's distance more, however full
         // the stack is.)
         let bare = groups.windows(2).filter(|pair| pair[0] == 0).count() as f32;
+        let beside = match self.pair_names {
+            true => beside(groups),
+            false => vec![false; groups.len()],
+        };
         let height = |columns: usize, preview: f32, tight: f32| {
             let (project, entry) = gaps(tight);
             let rows = |members: &usize| members.div_ceil(columns) as f32;
+            // (One beside another takes no height of its own.)
+            let shared = beside.iter().filter(|beside| **beside && columns > 1);
+            let shared = shared.count() as f32;
+            let count = count - shared;
             count * heading
                 + (count - 1.0 - bare).max(0.0) * project
                 + bare * self.label_gap
                 + groups.iter().map(|n| (rows(n) - 1.0).max(0.0)).sum::<f32>() * entry
-                + groups.iter().map(rows).sum::<f32>() * (preview + label)
+                + (groups.iter().map(rows).sum::<f32>() - shared) * (preview + label)
         };
         let tile = self.tile.1;
         let columns = if height(1, self.pair_h_smooth, 1.0) <= room {
@@ -1005,9 +1021,23 @@ impl Layout {
         };
 
         let mut headings = Vec::with_capacity(groups.len());
+        let mut spans = Vec::with_capacity(groups.len());
         let mut entries = Vec::with_capacity(sessions);
         let mut y = 0.0;
         for (index, &members) in groups.iter().enumerate() {
+            let is_beside = |index: usize| columns > 1 && beside.get(index) == Some(&true);
+            if is_beside(index)
+                && let (Some(&heading), Some(&(_, middle))) = (headings.last(), entries.last())
+            {
+                headings.push(heading);
+                spans.push((lefts[1], cell_w));
+                entries.push((lefts[1] + lead + width / 2.0, middle));
+                continue;
+            }
+            spans.push(match is_beside(index + 1) {
+                true => (lefts[0], cell_w),
+                false => (self.preview_left, self.preview_w),
+            });
             if index > 0 {
                 y += if groups[index - 1] > 0 {
                     project_gap
@@ -1035,6 +1065,7 @@ impl Layout {
         let scrolls = y > room + 0.5;
         StackRows {
             headings,
+            spans,
             entries,
             scale,
             columns,
@@ -1061,11 +1092,25 @@ impl Layout {
     }
 }
 
+/// Which projects, two previews to a row, are beside the one before them: where both
+/// have one session, and that one is not beside another itself. (What has none is a
+/// machine's line, and what is under that is never beside what is over it.)
+fn beside(groups: &[usize]) -> Vec<bool> {
+    let mut beside = vec![false; groups.len()];
+    for at in 1..groups.len() {
+        beside[at] = groups[at - 1] == 1 && groups[at] == 1 && !beside[at - 1];
+    }
+    beside
+}
+
 /// Where the rows of the side stack are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StackRows {
     /// Centre y of each project's heading, before any scrolling.
     pub headings: Vec<f32>,
+    /// The left edge and the width of what each heading has to itself: the
+    /// column, or half of it where two projects share a row.
+    pub spans: Vec<(f32, f32)>,
     /// Centre of each preview, in the order of the stack, likewise.
     pub entries: Vec<(f32, f32)>,
     /// The scale of the previews.
@@ -2293,17 +2338,10 @@ mod tests {
                 [left, top, left + rows.cell_w, bottom]
             })
             .collect();
-        let headings = rows
-            .headings
-            .iter()
-            .map(|&y| {
+        let headings = (rows.headings.iter().zip(&rows.spans))
+            .map(|(&y, &(left, width))| {
                 let half = l.heading_h / 2.0;
-                [
-                    l.preview_left,
-                    y - half,
-                    l.preview_left + l.preview_w,
-                    y + half,
-                ]
+                [left, y - half, left + width, y + half]
             })
             .collect();
         (entries, headings)
@@ -2334,9 +2372,28 @@ mod tests {
         }
         // Each project's heading is over its own sessions and under the
         // project before; its sessions go left to right, then down.
+        // Two projects of one session each may share a row.
         let mut first = 0;
         for (group, &members) in groups.iter().enumerate() {
             let heading = &headings[group];
+            let is_beside = heading[0] > l.preview_left + 0.01;
+            if is_beside {
+                let before = &headings[group - 1];
+                assert!(
+                    rows.columns == 2 && groups[group - 1] == 1 && members == 1,
+                    "{what}"
+                );
+                assert_eq!(
+                    (before[0], before[1]),
+                    (l.preview_left, heading[1]),
+                    "{what}"
+                );
+                assert_eq!(entries[first][1], entries[first - 1][1], "{what}: level");
+                assert!(entries[first][0] >= heading[0] - 0.01, "{what}");
+                assert!(entries[first][2] <= heading[2] + 0.01, "{what}");
+                first += members;
+                continue;
+            }
             if first > 0 {
                 assert!(heading[1] >= entries[first - 1][3], "{what}");
             }
@@ -2489,14 +2546,24 @@ mod tests {
                     );
                 }
             }
-            // Projects of one session each gain nothing from a second
-            // column: when they no longer fit in one, the stack scrolls,
-            // laid out like any other that does.
+            // Projects of one session each go two to a row as well, and so
+            // twice as many are seen before the stack scrolls.
             let stages: Vec<Stage> = (1..=60)
                 .map(|n| stage(&l, &check(&l, &vec![1; n], size.1 as f32)))
                 .collect();
-            assert!(stages.is_sorted() && !stages.contains(&Stage::Pairs));
-            assert_eq!(l.stack_rows(&[1; 60]).columns, 2);
+            // (Where half of the column has room for a name; else they gain nothing.)
+            assert!(stages.is_sorted());
+            assert_eq!(stages.contains(&Stage::Pairs), l.pair_names, "{size:?}");
+            assert_eq!(l.pair_names, size.0 > 2000);
+            if !l.pair_names {
+                assert_eq!(l.stack_rows(&[1; 60]).columns, 2);
+                continue;
+            }
+            let last = |stage: Stage| stages.iter().rposition(|its| *its == stage).unwrap() + 1;
+            assert!(
+                last(Stage::Pairs) * 10 >= last(Stage::Shrunk) * 15,
+                "{stages:?}"
+            );
         }
     }
 
@@ -2534,6 +2601,38 @@ mod tests {
         // A project with one session is laid out like the rest, and its
         // heading is still the width of the column.
         assert!(rows.headings[1] > ys[4] && rows.headings[1] < ys[5]);
+    }
+
+    #[test]
+    fn two_projects_of_one_session_each_share_a_row() {
+        let l = Layout::new((2880, 1400), 2.0, 0.0, metrics(), 1);
+        // This Mac's: one, one, one, two, one; and on another Mac one and one.
+        let groups = [1, 1, 1, 2, 1, 0, 1, 1, 4, 4, 4, 4];
+        let rows = check(&l, &groups, 1400.0);
+        assert_eq!(rows.columns, 2);
+        let (whole, half) = ((l.preview_left, l.preview_w), l.pair_w);
+        let (left, right) = (l.preview_left, l.preview_left + half + l.pair_gap);
+        assert_eq!(
+            rows.spans[..8],
+            [
+                (left, half),
+                (right, half),
+                // The third has nobody beside it: a project of two comes next, and
+                // the next of one is under that. So it has the column to itself.
+                whole,
+                whole,
+                // Nor is what is under another Mac's line beside what is over it.
+                whole,
+                whole,
+                (left, half),
+                (right, half),
+            ]
+        );
+        let y = |at: usize| rows.headings[at];
+        assert!(y(0) == y(1) && y(1) < y(2) && y(2) < y(3) && y(4) < y(5) && y(6) == y(7));
+        // In one column nothing is beside anything.
+        let rows = check(&l, &[1, 1], 1400.0);
+        assert_eq!((rows.columns, rows.spans), (1, vec![whole, whole]));
     }
 
     #[test]

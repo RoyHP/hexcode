@@ -58,7 +58,7 @@ when its last session is closed. A stack saved by an earlier version is
 sorted into sections when it is opened, each project keeping its place
 among those of its machine.
 
-A bar beside a preview marks a session that is on
+A blue card behind a preview and its title marks a session that is on
 screen (brightest for the window that has the keyboard), and each preview
 says what its session needs:
 
@@ -114,7 +114,11 @@ stack has room for, it makes room in three steps:
 
 1. The previews get smaller, all together, down to about half size.
 2. They go two to a row: each project's sessions side by side under its
-   heading, in the same order as before, read left to right and then down.
+   heading, and two projects with one session each side by side as well, if one
+   comes right after the other (on the same Mac). The order stays as it was, read left
+   to right and then down. A heading that shares its row has only the name; point at it
+   for the star and the **+** button. (In a narrow window, or with very large
+   letters, each project keeps a row of its own.)
    Dragging, Cmd+1 … Cmd+9 and Cmd+J all follow that order, from the top
    of the stack down through each machine's section. Labels are
    shorter here: the title is cut, and the context meter stays.

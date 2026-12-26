@@ -18,6 +18,33 @@ use crate::links::Link;
 /// Clicks on the stack are ignored for this long after one swapped the
 /// active session, while the stack rearranges.
 const SWAP_GUARD: Duration = Duration::from_millis(400);
+/// Headings that went elsewhere by themselves are not clicked for so long, unless the
+/// pointer is moved so far, in points: it was brought to something else.
+const STIRRED: Duration = Duration::from_millis(1200);
+const BROUGHT: f32 = 4.0;
+/// The buttons of a heading that shows them only while it is pointed at are none until
+/// they have been seen for so long: whoever clicks at once has clicked its name.
+const SEEN: Duration = Duration::from_millis(150);
+/// A button of a heading that is clicked again within so long, with the pointer where it
+/// was, is the one that was clicked, wherever that has gone.
+const AGAIN: Duration = Duration::from_millis(2500);
+
+/// Which part of a heading the pointer was brought to: its name (0), its star (1) or its
+/// button (2). A click may have the headings go elsewhere, and the second of two would be
+/// on whatever came under the pointer: another project's button, say.
+#[derive(Debug, Default)]
+pub(super) struct Aim {
+    on: Option<Part>,
+    at: Vec2,
+    /// When the headings last went elsewhere by themselves.
+    pub(super) moved: Option<Instant>,
+    /// The heading that is drawn as pointed at, and since when.
+    shown: Option<(HeadingKey, Instant)>,
+    /// The star or button that was clicked last, where, and when.
+    clicked: Option<(Part, Vec2, Instant)>,
+}
+
+type Part = (HeadingKey, u8);
 /// Two presses on the title bar this close together, in time and in
 /// points, are a double click.
 pub(super) const DOUBLE_CLICK: Duration = Duration::from_millis(500);
@@ -175,6 +202,13 @@ impl Workspace {
         // room around them, as they are small), then the name.
         let headings = if in_stack { self.headings.len() } else { 0 };
         for index in 0..headings {
+            // (What is over one half of the column is not the other's.)
+            if self.is_half(index)
+                && let Some((left, width)) = self.rows.spans.get(index)
+                && (point.x - (left + width / 2.0)).abs() > (width + self.layout.pair_gap) / 2.0
+            {
+                continue;
+            }
             // (A button half out of sight is not one to press.)
             if let Some(star) = self.heading_star_params(index, true) {
                 let reach = star.size.x * 0.7;
@@ -383,6 +417,7 @@ impl Workspace {
             );
         }
         let hover = self.hover_at(self.mouse);
+        self.take_aim(hover, Instant::now());
         let changed = hover != self.hover;
         self.hover = hover;
         let linked = self.point_links(hover, false);
@@ -603,17 +638,90 @@ impl Workspace {
     pub fn mouse_left(&mut self) {
         self.mouse_inside = false;
         self.hover = Hover::None;
+        self.aim = Default::default();
         self.pointer_gone();
         self.launcher_dirty |= self.panel_hover(None);
+    }
+
+    fn part_of_heading(&self, hover: Hover) -> Option<(usize, Part)> {
+        let (index, part) = match hover {
+            Hover::Heading(index) => (index, 0),
+            Hover::HeadingStar(index) => (index, 1),
+            Hover::HeadingAdd(index) => (index, 2),
+            _ => return None,
+        };
+        Some((index, (self.headings.get(index)?.key.clone(), part)))
+    }
+
+    /// The pointer is over this. It was brought there, unless it is as good as where it
+    /// was, and the headings have gone elsewhere since.
+    pub(super) fn take_aim(&mut self, hover: Hover, now: Instant) {
+        let on = self.part_of_heading(hover).map(|(_, on)| on);
+        let stirred = (self.aim.moved)
+            .is_some_and(|at| now.saturating_duration_since(at) < STIRRED)
+            && self.mouse.distance(self.aim.at) <= BROUGHT * self.scale;
+        if stirred && on != self.aim.on {
+            return;
+        }
+        if !stirred {
+            self.aim.moved = None;
+        }
+        (self.aim.on, self.aim.at) = (on, self.mouse);
+    }
+
+    /// What is pointed at is about to be drawn so.
+    pub(super) fn heading_shown(&mut self, now: Instant) {
+        let key = self.part_of_heading(self.hover).map(|(_, (key, _))| key);
+        let since = self
+            .aim
+            .shown
+            .take()
+            .filter(|(was, _)| Some(was) == key.as_ref());
+        self.aim.shown = since.or(key.map(|key| (key, now)));
+    }
+
+    /// What a click on something is a click on, where headings are about: the button that
+    /// was clicked there a moment ago; nothing, if the pointer was not brought to what is
+    /// there; and a heading's name, if its buttons had hardly been seen.
+    pub(super) fn heading_clicked(&mut self, hover: Hover, now: Instant) -> Option<Hover> {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        if let Some((part, at, when)) = self.aim.clicked.take()
+            && since(when) < AGAIN
+            && self.mouse.distance(at) <= BROUGHT * self.scale
+        {
+            let index = self.headings.iter().position(|h| h.key == part.0);
+            let is_star = part.1 == 1;
+            self.aim.clicked = Some((part, at, now));
+            return index.map(|index| match is_star {
+                true => Hover::HeadingStar(index),
+                false => Hover::HeadingAdd(index),
+            });
+        }
+        self.take_aim(hover, now);
+        let Some((index, on)) = self.part_of_heading(hover) else {
+            return Some(hover);
+        };
+        if self.aim.on.as_ref() != Some(&on) {
+            return None;
+        }
+        let shown = self.aim.shown.as_ref();
+        let seen = shown.is_some_and(|(key, at)| *key == on.0 && since(*at) >= SEEN);
+        if on.1 == 0 || self.is_half(index) && !seen {
+            return Some(Hover::Heading(index));
+        }
+        self.aim.clicked = Some((on, self.mouse, now));
+        Some(hover)
     }
 
     /// A click on something in the stage rather than in the terminal.
     /// Returns false if the pointer is not over any such thing.
     fn click_stage(&mut self) -> bool {
-        let hover = self.hover_at(self.mouse);
+        let now = Instant::now();
+        let Some(hover) = self.heading_clicked(self.hover_at(self.mouse), now) else {
+            return true;
+        };
         // The stack rearranges after a close or a drag, sliding another
         // entry under the pointer; a double-click must not act on that too.
-        let now = Instant::now();
         let settling = self
             .last_swap
             .is_some_and(|at| now.duration_since(at) < SWAP_GUARD);
