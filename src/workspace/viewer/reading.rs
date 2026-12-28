@@ -1842,7 +1842,9 @@ mod tests {
             assert!(stop.load(Ordering::SeqCst) || !same);
         }
         let began = Instant::now();
-        while page.of.as_ref().unwrap().cols != 50 {
+        // (It may be as wide as that from the first time round, with the last that nobody waits
+        // for not yet at its end.)
+        while page.of.as_ref().unwrap().cols != 50 || page.laying.is_some() {
             assert!(began.elapsed() < LONG);
             page.tend(&doc, (50, 20), || {});
             thread::sleep(Duration::from_millis(2));
