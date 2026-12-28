@@ -78,11 +78,23 @@ impl Reading {
         }
     }
 
+    /// Of a session that is new; on another machine its events are `counted`.
+    pub(super) fn new(counted: bool) -> Self {
+        Self {
+            heard: counted.then_some(0),
+            ..Self::default()
+        }
+    }
+
     /// Its program was started just now, and not found running: its events are counted from the
     /// first again, and all of them are news.
-    fn begins_anew(&mut self) {
+    fn begins_anew(&mut self, counted: bool) {
         if self.before != Before::Nothing {
-            (self.before, self.old, self.heard) = (Before::Nothing, false, None);
+            *self = Self {
+                unread: self.unread,
+                was: self.was,
+                ..Self::new(counted)
+            };
         }
     }
 
@@ -143,7 +155,7 @@ impl Slot {
     /// See whether it is unread now. Returns whether that is another than before.
     fn read_or_not(&mut self, looked: bool, told: Told) -> bool {
         if self.session.spawned() {
-            self.reading.begins_anew();
+            self.reading.begins_anew(self.machine().is_some());
         }
         let Some(call) = calls_for(self.restart.is_some(), self.exited, &self.tracker) else {
             return false;
@@ -154,7 +166,7 @@ impl Slot {
     /// The same as an event has been taken in.
     pub(super) fn read_after(&mut self, event: &HookEvent, from: From, looked: bool) -> bool {
         if self.session.spawned() {
-            self.reading.begins_anew();
+            self.reading.begins_anew(self.machine().is_some());
         }
         let told = self.reading.told(event, from);
         self.read_or_not(looked, told)
@@ -300,13 +312,17 @@ mod tests {
         assert!(after(false, None, [(None, 0), (None, 0)]).shows());
         // Started again, it is counted from the first again.
         let mut it = Reading::remembered(true, Some(400));
-        it.begins_anew();
-        assert!(it.shows() && it.heard().is_none());
+        it.begins_anew(true);
+        assert!(it.shows() && it.heard() == Some(0));
         turn_of(&mut it, [(Some(1), 0), (Some(2), 0)]);
         assert!(it.shows());
         // (Only once: what it has been heard since is kept.)
-        it.begins_anew();
+        it.begins_anew(true);
         assert_eq!(it.heard(), Some(2));
+        // (Left before it said anything: all that it says then is news.)
+        let heard = Reading::new(true).heard();
+        assert!(after(false, heard, [(Some(1), 50), (Some(2), 40)]).shows());
+        assert_eq!(Reading::new(false).heard(), None);
         // The number is kept for the next time, also where nothing is heard this time.
         assert_eq!(
             after(false, Some(9), [(Some(8), 0), (Some(12), 0)]).heard(),

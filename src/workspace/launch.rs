@@ -430,9 +430,10 @@ impl Workspace {
             handed_at: None,
             last_draw: None,
             in_sight: false,
-            reading: saved.map_or_else(unread::Reading::default, |saved| {
-                unread::Reading::remembered(saved.unread, saved.heard)
-            }),
+            reading: match saved {
+                Some(saved) => unread::Reading::remembered(saved.unread, saved.heard),
+                None => unread::Reading::new(matches!(launch, Launch::Remote { .. })),
+            },
             owed: false,
             name: session_name(&launch),
             label: None,
