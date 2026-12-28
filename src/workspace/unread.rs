@@ -78,6 +78,14 @@ impl Reading {
         }
     }
 
+    /// Its program was started just now, and not found running: its events are counted from the
+    /// first again, and all of them are news.
+    fn begins_anew(&mut self) {
+        if self.before != Before::Nothing {
+            (self.before, self.old, self.heard) = (Before::Nothing, false, None);
+        }
+    }
+
     /// Up to which event it has been heard, for the next run of the app.
     pub(super) fn heard(&self) -> Option<u64> {
         self.heard
@@ -134,6 +142,9 @@ impl Reading {
 impl Slot {
     /// See whether it is unread now. Returns whether that is another than before.
     fn read_or_not(&mut self, looked: bool, told: Told) -> bool {
+        if self.session.spawned() {
+            self.reading.begins_anew();
+        }
         let Some(call) = calls_for(self.restart.is_some(), self.exited, &self.tracker) else {
             return false;
         };
@@ -142,6 +153,9 @@ impl Slot {
 
     /// The same as an event has been taken in.
     pub(super) fn read_after(&mut self, event: &HookEvent, from: From, looked: bool) -> bool {
+        if self.session.spawned() {
+            self.reading.begins_anew();
+        }
         let told = self.reading.told(event, from);
         self.read_or_not(looked, told)
     }
@@ -284,6 +298,15 @@ mod tests {
         assert!(after(false, None, [(Some(8), 500), (Some(9), 0)]).shows());
         // On this Mac nothing is counted, and nothing is told twice.
         assert!(after(false, None, [(None, 0), (None, 0)]).shows());
+        // Started again, it is counted from the first again.
+        let mut it = Reading::remembered(true, Some(400));
+        it.begins_anew();
+        assert!(it.shows() && it.heard().is_none());
+        turn_of(&mut it, [(Some(1), 0), (Some(2), 0)]);
+        assert!(it.shows());
+        // (Only once: what it has been heard since is kept.)
+        it.begins_anew();
+        assert_eq!(it.heard(), Some(2));
         // The number is kept for the next time, also where nothing is heard this time.
         assert_eq!(
             after(false, Some(9), [(Some(8), 0), (Some(12), 0)]).heard(),
@@ -546,12 +569,15 @@ mod tests {
         assert_eq!(there(), [(false, None)]);
         written(&mut w, true);
         assert_eq!(there(), [(false, Some(6))]);
-        // That it is unread is written after a while.
+        // That it is unread is written after a while. (A first turn tells of more, which is
+        // written at once.)
         turn(&mut w, ids[1]);
+        assert!(w.unread_unsaved.is_some());
+        (w.state_dirty, w.state_saved) = (false, None);
         w.pump();
         assert_eq!(there(), [(false, Some(6))]);
         w.unread_unsaved = Instant::now().checked_sub(Duration::from_secs(61));
-        w.state_saved = None;
+        assert!(!w.state_dirty);
         w.pump();
         assert_eq!(there(), [(true, Some(6))]);
         // And so it is brought back.

@@ -926,6 +926,8 @@ pub fn restarted(saved: &Saved, args: Vec<String>) -> Saved {
         launch,
         remote_id: None,
         restart: None,
+        // (Its events are counted from the first again.)
+        heard: None,
         // The conversation's id becomes an argument. One read back from
         // the list of the last run is only taken if it could be an id,
         // and one that comes straight from the session is held to that
@@ -1393,7 +1395,7 @@ mod tests {
             second: false,
             restart: None,
             unread: false,
-            heard: None,
+            heard: Some(400),
         }
     }
 
@@ -1436,6 +1438,8 @@ mod tests {
             );
         }
         // Its title and project come back with it.
+        // (But not how far the one before it had been heard.)
+        assert_eq!(restarted(&saved(&[]), Vec::new()).heard, None);
         let again = restarted(&saved(&[]), words(&["--effort", "high"]));
         assert_eq!(again.title.as_deref(), Some("Fix cart total rounding"));
         assert_eq!(again.project.as_deref(), Some("~/work/storefront"));
