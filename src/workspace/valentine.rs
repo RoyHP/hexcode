@@ -111,6 +111,10 @@ pub(super) struct Dressing {
     seen: f64,
     last: Option<Instant>,
     asked: f64,
+    /// How long of that the petals have drifted, and whether they hang where they are since
+    /// it was last looked at: to save power.
+    drifted: f64,
+    hang: bool,
     /// The petals in the air, and their pictures by kind.
     pub(super) falling: Vec<Flake>,
     petals: Vec<TileGpu>,
@@ -136,11 +140,14 @@ pub(super) struct Dressing {
 
 impl Dressing {
     /// Let its time pass, while the window is seen: returns how long that
-    /// is by now.
-    fn pass(&mut self, now: Instant) -> f64 {
+    /// is by now. From now on the petals drift, or `hang`.
+    fn pass(&mut self, now: Instant, hang: bool) -> f64 {
+        let hung = std::mem::replace(&mut self.hang, hang);
         if let Some(last) = self.last.replace(now) {
             let since = now.saturating_duration_since(last).as_secs_f64();
-            self.seen += since.min(self.asked + STALL);
+            let since = since.min(self.asked + STALL);
+            self.seen += since;
+            self.drifted += if hung { 0.0 } else { since };
         }
         self.seen
     }
@@ -293,8 +300,8 @@ impl Workspace {
             Look::Roses => self.vine_spans(),
         };
         let (scene, gpu, dressing) = (&self.scene, &self.gpu, &mut self.dressing);
-        let seen = dressing.pass(now);
-        dressing.falling = petals::falling(SEED, look, seen, sky);
+        let seen = dressing.pass(now, self.low_power);
+        dressing.falling = petals::falling(SEED, look, dressing.drifted, sky);
         if dressing.petals.is_empty() {
             dressing.petals = (0..petals::kinds())
                 .map(|kind| petals::picture(kind).rgba())
@@ -396,18 +403,23 @@ impl Workspace {
                 }
             }
         }
-        // The petals; and a heart that changes, if there are any (the last
-        // frame drew the string) and no petals draw it often enough.
-        let mut wait = petals::next(seen, sky);
+        // The petals, unless they hang; and a heart that changes, if there are
+        // any (the last frame drew the string) and no petals draw it often
+        // enough.
+        let mut wait = match dressing.hang {
+            true => f64::INFINITY,
+            false => petals::next(dressing.drifted, sky),
+        };
         if look == Look::Hearts
-            && dressing.falling.is_empty()
+            && (dressing.hang || dressing.falling.is_empty())
             && dressing.drawn.borrow().spans > 0
             && dressing.aglow.is_none()
         {
             wait = wait.min((strand::next_change(at) - at) as f64 / 1000.0);
         }
-        dressing.asked = wait;
-        Some(now + Duration::from_secs_f64(wait))
+        dressing.asked = if wait.is_finite() { wait } else { 0.0 };
+        wait.is_finite()
+            .then(|| now + Duration::from_secs_f64(wait))
     }
 
     /// The petals that drift, where the snow would be, and the labels they
@@ -563,6 +575,7 @@ impl Workspace {
                     return Err(usage());
                 }
                 (self.dressing.seen, self.dressing.last) = (secs, None);
+                self.dressing.drifted = secs;
             }
             ("aglow", "auto") => self.dressing.aglow = None,
             ("aglow", hearts) => {
@@ -613,11 +626,12 @@ impl Workspace {
             ),
         };
         format!(
-            "valentine: {}, day {day}: {} spans along the top; {hung}; {} petals in sight of {} in the air; seen for {:.1}s, looked at again in {:.1}s; {} pictures made",
+            "valentine: {}, day {day}: {} spans along the top; {hung}; {} petals in sight of {} in the air{}; seen for {:.1}s, looked at again in {:.1}s; {} pictures made",
             look.title(),
             drawn.spans,
             drawn.petals,
             dressing.falling.len(),
+            if dressing.hang { ", hanging" } else { "" },
             dressing.seen,
             dressing.asked,
             dressing.made
@@ -660,16 +674,16 @@ mod tests {
         let start = Instant::now();
         let after = |secs: f64| start + Duration::from_secs_f64(secs);
         let mut dressing = Dressing::default();
-        assert_eq!(dressing.pass(start), 0.0);
+        assert_eq!(dressing.pass(start, false), 0.0);
         // Asked to be looked at in ten seconds, and it was.
         dressing.asked = 10.0;
-        assert!((dressing.pass(after(10.0)) - 10.0).abs() < 1e-6);
+        assert!((dressing.pass(after(10.0), false) - 10.0).abs() < 1e-6);
         // Asked for a tick, and the Mac slept for an hour: no jump.
         dressing.asked = 0.1;
-        assert!((dressing.pass(after(3610.0)) - 10.6).abs() < 1e-6);
+        assert!((dressing.pass(after(3610.0), false) - 10.6).abs() < 1e-6);
         // Not seen for a while: it goes on from where it was.
         dressing.last = None;
-        assert!((dressing.pass(after(9000.0)) - 10.6).abs() < 1e-6);
+        assert!((dressing.pass(after(9000.0), false) - 10.6).abs() < 1e-6);
     }
 
     #[test]
@@ -686,5 +700,63 @@ mod tests {
         assert!(!in_the_way(&there, (0.0, 0.0), (100.0, 100.0)));
         assert!(!in_the_way(&there, (200.0, 100.0), (300.0, 200.0)));
         assert!(!in_the_way(&[], (0.0, 0.0), (300.0, 300.0)));
+    }
+
+    use crate::workspace::dictating::tests::workspace;
+
+    #[test]
+    fn the_petals_hang_still_in_low_power_mode_and_drift_on_after_it() {
+        for look in Look::ALL {
+            let Some(mut w) = workspace() else { return };
+            w.season.keep(Some(Today {
+                season: Season::Valentines,
+                day: 9,
+            }));
+            w.options.config.valentine = true;
+            w.options.config.valentine_look = look;
+            w.options.config.pet = false;
+            w.set_viewport((1200, 800), 1.0, 28.0).unwrap();
+            let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+            // In the middle of a spell.
+            let start = Instant::now();
+            let secs = (0..600)
+                .map(f64::from)
+                .find(|secs| petals::falling(SEED, look, *secs, w.sky()).len() > 5)
+                .unwrap();
+            w.valentine_command(&format!("seen:{secs}")).unwrap();
+            w.render(&to).unwrap();
+            let after = |ms: u64| start + Duration::from_millis(5000 + ms);
+            w.dressing.last = None;
+            // They drift, ten times a second.
+            for tick in 0..10 {
+                let next = w.tend_valentine(after(100 * tick)).unwrap();
+                assert!(next <= after(100 * tick + 101), "{look:?}");
+            }
+            let there = w.dressing.falling.clone();
+            assert!(there.len() > 5, "{look:?}");
+            // The mode comes: they are where they were, however long it lasts, and
+            // ask for nothing. The hearts go on, by a clock of their own.
+            w.low_power = true;
+            let mut now = after(900);
+            let mut frames = 0;
+            while now < after(600_000) {
+                let next = w.tend_valentine(now);
+                assert_eq!(w.dressing.falling, there, "{look:?}");
+                assert_eq!(next.is_some(), look == Look::Hearts, "{look:?}");
+                frames += 1;
+                now = next
+                    .unwrap_or(after(600_000))
+                    .max(now + Duration::from_millis(1));
+            }
+            // (Three every nine seconds; none for the roses.)
+            assert!(frames <= 220, "{look:?}: {frames}");
+            // And on from there, with no jump for the time gone by.
+            w.low_power = false;
+            w.tend_valentine(after(700_000));
+            assert_eq!(w.dressing.falling, there, "{look:?}");
+            w.tend_valentine(after(700_500));
+            assert_ne!(w.dressing.falling, there, "{look:?}");
+            assert!(w.dressing.drifted < secs + 4.0, "{look:?}");
+        }
     }
 }

@@ -2423,7 +2423,9 @@ In Low Power Mode (`power.rs`: the system says when it changes, and is asked
 on the main thread) the flakes hang where they are and presents that float do
 too: `snow::Air::Still`, for which it still snows, so that what lies goes on
 lying, but nothing moves and no frame is asked for. The lights along the top,
-which go by the flakes' frames otherwise, ask for their own then. `power:low`
+which go by the flakes' frames otherwise, ask for their own then. Valentine's
+petals hang as well, and have a clock of their own for it (`Dressing::drifted`);
+the paper hearts go on. `power:low`
 and `power:usual` are the steps for it offscreen.
 
 A frame of the main window that

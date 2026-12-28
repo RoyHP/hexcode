@@ -211,7 +211,7 @@ the first of February on that you have the app, and stays. "Look" (`valentine_lo
   petals along the bottom. The pet wears a crown of roses.
 
 All the roses are open on the 14th, when the pet has wings too, and on the 15th their petals are on the ground. In
-both looks a few petals drift down behind the windows for a minute or so in every five. With another look chosen the
+both looks a few petals drift down behind the windows for a minute or so in every five (and hang still while the Mac is in Low Power Mode). With another look chosen the
 window behind the settings shows it at once. A look the file names that this version does not know is the paper hearts.
 
 Every five to ten minutes or so somebody calls: Cupid (see below), a pair of lovebirds that land on the edge of a session's window, two hedgehogs hand in hand, a
