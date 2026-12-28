@@ -431,7 +431,8 @@ impl Workspace {
             last_draw: None,
             in_sight: false,
             reading: saved.map_or_else(unread::Reading::default, |saved| {
-                unread::Reading::remembered(saved.unread, saved.busy)
+                let left = self.left.unwrap_or_else(SystemTime::now);
+                unread::Reading::remembered(saved.unread, left)
             }),
             owed: false,
             name: session_name(&launch),
@@ -715,7 +716,6 @@ impl Workspace {
             second: false,
             restart: None,
             unread: false,
-            busy: false,
         };
         if behind {
             self.spawn_behind(launch, Some(&saved), None)

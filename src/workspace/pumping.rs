@@ -89,8 +89,9 @@ fn take_event(
     usage: &mut Usage,
     event: &HookEvent,
     at: Instant,
+    when: SystemTime,
     looked: bool,
-) -> Option<(bool, bool)> {
+) -> Option<(bool, bool, bool)> {
     let said = crate::whose::Said {
         outside: event.outside,
         conversation: event.claude_session.as_deref(),
@@ -127,8 +128,8 @@ fn take_event(
     }
     let (dirty, shown) = slot.apply_seen(event, at);
     // (At every event: of several that come at once a later may hide what an earlier brought.)
-    let read = slot.read_or_not(looked);
-    Some((dirty || read, seen || shown || read))
+    let read = slot.read_after(event, when, looked);
+    Some((dirty, seen || shown || read, read))
 }
 
 impl Workspace {
@@ -179,11 +180,17 @@ impl Workspace {
             return false;
         };
         let was = slot.tracker.busy();
-        let Some((dirty, seen)) = take_event(slot, &mut self.usage, event, at, looked) else {
+        let ago = Instant::now().saturating_duration_since(at);
+        let when = SystemTime::now() - ago;
+        let taken = take_event(slot, &mut self.usage, event, at, when, looked);
+        let Some((dirty, seen, read)) = taken else {
             return false;
         };
         let ended = ended_turn(was, &slot.tracker);
         self.state_dirty |= dirty;
+        if read {
+            self.unread_unsaved.get_or_insert_with(Instant::now);
+        }
         let how = state_of(slot, true, SessionState::Working);
         self.adjutant_hears(event, at, how);
         if ended {
@@ -297,8 +304,12 @@ impl Workspace {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.busy();
-                    let taken = take_event(slot, &mut self.usage, &event, at, looked);
-                    let (dirty, seen) = taken.unwrap_or_default();
+                    let when = SystemTime::now() - age;
+                    let taken = take_event(slot, &mut self.usage, &event, at, when, looked);
+                    let (dirty, seen, read) = taken.unwrap_or_default();
+                    if read {
+                        self.unread_unsaved.get_or_insert_with(Instant::now);
+                    }
                     if ended_turn(was, &slot.tracker) {
                         ended = true;
                         turns.push(slot.session.id);
@@ -416,6 +427,7 @@ impl Workspace {
                 slot.resumable,
                 slot.saved_title.clone(),
                 slot.project.clone(),
+                slot.reading,
             );
             let front = self.active.filter(|front| *front != id);
             let place = self.stack.iter().position(|&s| s == id);
@@ -441,6 +453,7 @@ impl Workspace {
                         slot.resumable = kept.1;
                         slot.saved_title = kept.2;
                         slot.project = kept.3;
+                        slot.reading = kept.4;
                     }
                     // Where the old one was in the stack, not after
                     // everything else.

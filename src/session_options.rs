@@ -1393,7 +1393,6 @@ mod tests {
             second: false,
             restart: None,
             unread: false,
-            busy: false,
         }
     }
 

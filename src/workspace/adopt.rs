@@ -445,9 +445,7 @@ impl Workspace {
             active: false,
             second: false,
             restart: None,
-            // (Nobody has looked at it here: if it is done, that is news.)
             unread: false,
-            busy: true,
         };
         // Joined, and never started: if it has gone since the machine
         // was asked, that is what there is to say of it. (As for a
@@ -457,6 +455,10 @@ impl Workspace {
         self.moved.retain(|id| *id != found.id);
         match started {
             Ok(id) => {
+                // (Nobody has looked at it here: whatever it said is news, however old.)
+                if let Some(slot) = self.slot_mut(id) {
+                    slot.reading = unread::Reading::default();
+                }
                 self.adopting.here.push(found.id.clone());
                 // Noted as taken in, among those still held.
                 let mut held = held;

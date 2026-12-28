@@ -23,6 +23,8 @@ const PARTING: Duration = Duration::from_millis(150);
 pub const ENDING_FILE: &str = "ending.json";
 /// The sessions open when the app last ran, in the state directory.
 const SESSIONS_FILE: &str = "sessions.json";
+/// How long what is unread waits to be written, if nothing else is before.
+const UNREAD_WRITTEN: Duration = Duration::from_secs(60);
 
 /// What a session was started as, as it is remembered: with the options
 /// that were not about its first start only, and in the directory it
@@ -132,6 +134,7 @@ impl Workspace {
         SavedState {
             sessions,
             split: self.split,
+            left: None,
             // (Of the projects there are sessions in.)
             apart: (self.spellings.apart().into_iter())
                 .filter(|(host, dir)| {
@@ -162,8 +165,6 @@ impl Workspace {
             second,
             restart: None,
             unread: slot.reading.unread(),
-            // (On this Mac it goes when the app does.)
-            busy: slot.machine().is_some() && slot.reading.busy(),
         };
         match &slot.restart {
             Some(restart) => remembered_restarting(as_it_is, restart),
@@ -174,6 +175,8 @@ impl Workspace {
     /// Write the session list if it has changed (not more than about once
     /// a second, unless `now` insists).
     pub(super) fn save_state(&mut self, force: bool) {
+        let waited = self.unread_unsaved.map(|since| since.elapsed());
+        self.state_dirty |= waited.is_some_and(|waited| waited >= UNREAD_WRITTEN);
         if !self.state_dirty {
             return;
         }
@@ -190,11 +193,20 @@ impl Workspace {
         }
         self.state_dirty = false;
         self.state_saved = Some(Instant::now());
+        self.unread_unsaved = None;
         let state = self.saved_state();
-        if !unsaved(self.last_state.as_ref(), &state) {
+        // (When the app goes, that it was here until now is to be known, if what is there is
+        // known to be all of it.)
+        let goes = force && self.last_state.is_some();
+        if !goes && !unsaved(self.last_state.as_ref(), &state) {
             return;
         }
-        match state.save(&file) {
+        // (When it was written is no reason to write it.)
+        let dated = SavedState {
+            left: Some(SystemTime::now()),
+            ..state.clone()
+        };
+        match dated.save(&file) {
             Ok(()) => {
                 self.last_state = Some(state);
                 self.save_pet(false);
@@ -214,6 +226,7 @@ impl Workspace {
             return 0;
         };
         let (mut state, damaged) = SavedState::load(&file);
+        self.left = state.left.take();
         let read = state.clone();
         // A machine that has been given another name in the settings
         // since, where it is reached being the same: its sessions are
@@ -479,7 +492,6 @@ mod tests {
             second: false,
             restart: None,
             unread: false,
-            busy: false,
         }
     }
 
@@ -490,11 +502,13 @@ mod tests {
         // under a new one: the file must come to say so, or nothing would
         // name a session that is running.
         let read = SavedState {
+            left: None,
             sessions: vec![on_mini(&["--effort", "low"], None)],
             split: false,
             apart: Vec::new(),
         };
         let open = SavedState {
+            left: None,
             sessions: vec![on_mini(&["--effort", "low"], Some("18ee3da9b2229280"))],
             split: false,
             apart: Vec::new(),
@@ -533,6 +547,7 @@ mod tests {
         );
         // That is what the file says, and what the next run reads.
         let state = SavedState {
+            left: None,
             sessions: vec![waiting.clone()],
             split: false,
             apart: Vec::new(),
@@ -599,7 +614,6 @@ mod tests {
             second: false,
             restart: None,
             unread: false,
-            busy: false,
         };
         let restart = |launch: Launch| {
             session_options::restarted(

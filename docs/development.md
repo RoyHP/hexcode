@@ -2404,13 +2404,19 @@ claude=..."`.
 ## Which sessions are unread
 
 `workspace/unread.rs`. A session is marked when it goes from work to waiting (`notify::Call`)
-while it is not looked at, which is at full size in a window that has the keyboard, and until
-it is, or works again. It is gone by at every event of a session (`pumping::take_event`), as
-several can come at once and a later one hide what an earlier brought, at the end of every
-pump and as a frame is made. Nothing asks for a frame for it: what brings it about does.
-`sessions.json` says of each whether it is `unread`, and whether one on another machine was
-`busy` when the app went: if it is done by the time it is heard of again, that is news. All
-else that is told again after a start is old, and marks nothing.
+while it is not looked at, which is at full size in a window that has the keyboard, or says
+that it is done or asks something once more (`Told::Says`: one that is woken by something it
+had waited for may say no more than that). It is until it is looked at, or works again. It is
+gone by at every event of a session (`pumping::take_event`), as several can come at once and a
+later one hide what an earlier brought, at the end of every pump and as a frame is made.
+Nothing asks for a frame for it: what brings it about does.
+
+`sessions.json` says which are `unread`, and with `left` when it was written, which is always
+done as the app goes. Sessions on other machines tell again what they told before: what
+happened until then is no news, what happened after it is. A change of what is unread alone
+is written after a minute, with whatever is written before that, or as the app goes: at once
+would be twice for every turn of every session. An unread session counts as waiting (Cmd+J,
+the markers at the ends of the stack) also when its glow has run out.
 
 ## When a window is drawn
 

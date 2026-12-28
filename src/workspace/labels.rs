@@ -307,7 +307,12 @@ pub(super) fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<V
         let cap = cap.filter(|_| meter.is_some() && right.len() == all);
         let mut runs: Vec<(&str, [u8; 3])> = Vec::new();
         if !text.lead.is_empty() {
-            runs.push((&text.lead, LABEL_COLOR));
+            let color = if text.unread {
+                UNREAD_COLOR
+            } else {
+                LABEL_COLOR
+            };
+            runs.push((&text.lead, color));
         }
         match &text.title {
             Some(title) => {

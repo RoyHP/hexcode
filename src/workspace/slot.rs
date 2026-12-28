@@ -342,10 +342,11 @@ impl Slot {
     /// One whose connection is down wants none: it is as it was when last
     /// heard from, and nothing can be done about it until it is back.
     pub(super) fn rank(&self, now: Instant) -> u8 {
-        if self.offline() {
-            2
-        } else {
-            self.tracker.rank(now)
+        match self.tracker.rank(now) {
+            _ if self.offline() => 2,
+            // (One that is unread is waited on, however long its glow has been out.)
+            2 if self.reading.shows() && !self.exited => 0,
+            rank => rank,
         }
     }
 

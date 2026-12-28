@@ -46,7 +46,7 @@ impl Call {
     ///
     /// (A question the user puts aside leaves the session done too, but
     /// that they do in the app, in front, where nothing is told.)
-    fn begins_waiting(self, was: Self) -> bool {
+    pub(crate) fn begins_waiting(self, was: Self) -> bool {
         match self {
             Self::Asking => was != Self::Asking,
             Self::Done => matches!(was, Self::Busy | Self::Asking),

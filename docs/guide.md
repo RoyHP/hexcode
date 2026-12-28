@@ -76,7 +76,7 @@ open is **unread**: a white dot sits on the corner of its preview and its
 title is white. Open it (in either pane, or in a window of its own) and the
 dot is gone; so it is when the session goes back to work. It stays when the
 green aura runs out, and when the app is started again: it is there for as
-long as you have not looked. A session counts as open while its window has
+long as you have not looked, and Cmd+J still goes to it. A session counts as open while its window has
 the keyboard, so what ends in front while you are in another app is unread
 until you are back.
 

@@ -16,51 +16,73 @@ const DOT: f32 = 13.0;
 const RING: f32 = 2.5;
 const INSIDE: f32 = 1.5;
 
+/// How long after the app went something may seem to have happened that was before: what is
+/// heard from another machine is as old as it was when it was sent.
+const ON_ITS_WAY: Duration = Duration::from_secs(2);
+
+/// What has been heard of a session as it is gone by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Told {
+    /// Nothing: it is as it was, or something has changed with time alone.
+    Nothing,
+    /// Something that does not say that there is more to read.
+    News,
+    /// That it is done, or asks something: also where it had been before, as when it is woken
+    /// by something it had waited for, and no word tells of its being at work in between.
+    Says,
+    /// That another conversation has begun in it, with nothing in it yet.
+    Cleared,
+    /// What was so before the app was last here.
+    Old,
+}
+
 /// Whether a session is unread, and what that is worked out from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Reading {
     unread: bool,
-    /// What it was doing when this was last gone by. (Not that nothing is known of it: that
-    /// is so for a moment whenever the app has been started.)
+    /// What it was doing when this was last gone by.
     was: Call,
-    /// It was at work when the app was last there, and has not been heard of since.
-    left_busy: bool,
+    /// When the app was last here before this run, for a session it had then: all that is
+    /// older is no news.
+    left: Option<SystemTime>,
 }
 
 impl Reading {
     /// Of a session that is brought back, as it was remembered.
-    pub(super) fn remembered(unread: bool, busy: bool) -> Self {
+    pub(super) fn remembered(unread: bool, left: SystemTime) -> Self {
         Self {
             unread,
             was: Call::Quiet,
-            left_busy: busy,
+            left: Some(left),
         }
     }
 
-    /// It does this now, and is `looked` at or not. With `history` all that is known of it is
-    /// from before this run of the app: then it is news only if it was at work when the app
-    /// was last there. Returns whether what is to be shown or remembered has changed.
-    pub(super) fn go_by(&mut self, call: Call, looked: bool, history: bool) -> bool {
-        let before = (self.shows(), self.unread, self.busy());
-        if call != Call::Quiet {
-            let was = std::mem::replace(&mut self.was, call);
-            let worked = if history {
-                self.left_busy
-            } else {
-                was == Call::Busy || self.left_busy
-            };
-            match call {
-                Call::Busy if !history => self.unread = false,
-                Call::Asking | Call::Done if worked => self.unread = true,
-                _ => {}
+    /// What an event that happened `when` tells.
+    fn told(&self, event: &HookEvent, when: SystemTime) -> Told {
+        let before = |left: SystemTime| when <= left + ON_ITS_WAY;
+        match event.name.as_str() {
+            _ if self.left.is_some_and(before) => Told::Old,
+            "Stop" | "StopFailure" | "PermissionRequest" => Told::Says,
+            "SessionStart" if event.source.as_deref() == Some("clear") => Told::Cleared,
+            _ => Told::News,
+        }
+    }
+
+    /// It does this now, and is `looked` at or not. Returns whether it is another than before,
+    /// to be shown or to be remembered.
+    pub(super) fn go_by(&mut self, call: Call, looked: bool, told: Told) -> bool {
+        let before = (self.shows(), self.unread);
+        let was = std::mem::replace(&mut self.was, call);
+        match (call, told) {
+            (_, Told::Old) => {}
+            (_, Told::Cleared) | (Call::Busy, _) => self.unread = false,
+            (Call::Asking | Call::Done, _) if told == Told::Says || call.begins_waiting(was) => {
+                self.unread = true;
             }
-            // (Old word may come piece by piece.)
-            self.left_busy &= history && call == Call::Busy;
+            _ => {}
         }
-        if looked {
-            (self.unread, self.left_busy) = (false, false);
-        }
-        before != (self.shows(), self.unread, self.busy())
+        self.unread &= !looked;
+        before != (self.shows(), self.unread)
     }
 
     /// Whether it is to be shown as unread. (Not while it works.)
@@ -72,21 +94,21 @@ impl Reading {
     pub(super) fn unread(self) -> bool {
         self.unread
     }
-
-    /// Whether it is at work, as far as is known.
-    pub(super) fn busy(self) -> bool {
-        self.was == Call::Busy || self.left_busy
-    }
 }
 
 impl Slot {
-    /// See whether it is unread now. Returns whether that, or what is remembered of it, has
-    /// changed.
-    pub(super) fn read_or_not(&mut self, looked: bool) -> bool {
+    /// See whether it is unread now. Returns whether that is another than before.
+    fn read_or_not(&mut self, looked: bool, told: Told) -> bool {
         let Some(call) = calls_for(self.restart.is_some(), self.exited, &self.tracker) else {
             return false;
         };
-        self.reading.go_by(call, looked, !self.live)
+        self.reading.go_by(call, looked, told)
+    }
+
+    /// The same as an event has been taken in that happened `when`.
+    pub(super) fn read_after(&mut self, event: &HookEvent, when: SystemTime, looked: bool) -> bool {
+        let told = self.reading.told(event, when);
+        self.read_or_not(looked, told)
     }
 }
 
@@ -131,10 +153,19 @@ impl Workspace {
         let looked = self.looked_at();
         let mut changed = false;
         for slot in &mut self.slots {
-            changed |= slot.read_or_not(looked.contains(&slot.session.id));
+            changed |= slot.read_or_not(looked.contains(&slot.session.id), Told::Nothing);
         }
-        self.state_dirty |= changed;
+        if changed {
+            self.unread_changed();
+        }
         changed
+    }
+
+    /// What is unread is another than what was last written: it is written with whatever is
+    /// next, when the app goes, or after a while. (At once would be twice for every turn of
+    /// every session.)
+    pub(super) fn unread_changed(&mut self) {
+        self.unread_unsaved.get_or_insert_with(Instant::now);
     }
 }
 
@@ -147,61 +178,70 @@ mod tests {
     fn it_is_unread_from_when_it_is_done_until_it_is_opened_or_works_again() {
         let mut it = Reading::default();
         // One that waits without having worked has nothing to say.
-        assert!(!it.go_by(Call::Quiet, false, false) && !it.go_by(Call::Done, false, false));
+        it.go_by(Call::Quiet, false, Told::News);
+        it.go_by(Call::Done, false, Told::News);
         assert!(!it.shows());
         for done in [Call::Done, Call::Asking] {
-            // (That it works is remembered, and so a change.)
-            assert!(it.go_by(Call::Busy, false, false) && !it.shows());
-            assert!(it.go_by(done, false, false) && it.shows());
-            // It stays so, whatever else is heard of it.
-            assert!(!it.go_by(done, false, false) && !it.go_by(Call::Quiet, false, false));
-            assert!(it.shows());
+            it.go_by(Call::Busy, false, Told::News);
+            assert!(!it.shows());
+            // (With time alone too, as when the last of its subagents is given up on.)
+            assert!(it.go_by(done, false, Told::Nothing) && it.shows());
+            // It stays so, whatever else is heard of it, and when its program is gone.
+            assert!(!it.go_by(done, false, Told::News) && !it.go_by(done, false, Told::Nothing));
+            assert!(!it.go_by(Call::Quiet, false, Told::Nothing) && it.shows());
             // Opened, and left again.
-            assert!(it.go_by(done, true, false) && !it.shows());
-            assert!(!it.go_by(done, false, false) && !it.shows());
+            assert!(it.go_by(done, true, Told::Nothing) && !it.shows());
+            assert!(!it.go_by(done, false, Told::Nothing) && !it.shows());
+            // It says more, and was not seen to work for it.
+            assert!(it.go_by(done, false, Told::Says) && it.shows());
         }
         // Nobody had opened it before it went to work again.
-        it.go_by(Call::Busy, false, false);
-        it.go_by(Call::Done, false, false);
-        assert!(it.go_by(Call::Busy, false, false) && !it.shows() && !it.unread());
+        assert!(it.go_by(Call::Busy, false, Told::News) && !it.shows() && !it.unread());
+        // (Its own turn has ended, and its subagents work on.)
+        assert!(!it.go_by(Call::Busy, false, Told::Says) && !it.unread());
         // Done while it is looked at.
-        assert!(it.go_by(Call::Done, true, false) && !it.shows());
-        assert!(!it.go_by(Call::Done, false, false) && !it.shows());
+        assert!(!it.go_by(Call::Done, true, Told::Says) && !it.shows());
+        // A question after what was read, and an empty conversation after that.
+        assert!(it.go_by(Call::Asking, false, Told::News) && it.shows());
+        assert!(it.go_by(Call::Quiet, false, Told::Cleared) && !it.unread());
     }
 
     #[test]
-    fn after_the_app_was_away_it_is_as_it_was_left_or_news_if_it_was_at_work() {
-        let old = |unread, busy, calls: &[Call]| {
-            let mut it = Reading::remembered(unread, busy);
-            for call in calls {
-                it.go_by(*call, false, true);
-            }
-            it
+    fn what_was_so_before_the_app_went_is_no_news_and_what_came_after_is() {
+        let left = SystemTime::now() - Duration::from_secs(1000);
+        let secs = |ago: u64| SystemTime::now() - Duration::from_secs(ago);
+        let event = |name: &str| {
+            let payload = format!(r#"{{"session_id":"own","hook_event_name":"{name}"}}"#);
+            HookEvent::from_payload(1, payload.as_bytes()).unwrap()
         };
-        // What was read stays read, though all of its last turn is told again.
-        for calls in [
-            &[Call::Done][..],
-            &[Call::Busy, Call::Done],
-            &[Call::Asking],
-        ] {
-            assert!(!old(false, false, calls).shows(), "{calls:?}");
-            assert!(old(true, false, calls).shows(), "{calls:?}");
-            assert!(old(false, true, calls).shows(), "{calls:?}");
-        }
+        // A turn that began and ended so long ago, for one left read or unread.
+        let turn = |unread: bool, began: u64, ended: u64| {
+            let mut it = Reading::remembered(unread, left);
+            for (name, call, ago) in [
+                ("UserPromptSubmit", Call::Busy, began),
+                ("Stop", Call::Done, ended),
+            ] {
+                let told = it.told(&event(name), secs(ago));
+                it.go_by(call, false, told);
+            }
+            it.go_by(Call::Done, false, Told::Nothing);
+            it.shows()
+        };
+        // All of it while the app was there: as it was left, also if that was a moment before
+        // it went.
+        assert!(!turn(false, 5000, 4000) && turn(true, 5000, 4000));
+        assert!(!turn(false, 1010, 1000) && !turn(false, 1010, 999));
+        // It ended while the app was away, wherever it began; or since.
+        assert!(turn(false, 1100, 900) && turn(false, 800, 700) && turn(false, 800, 5));
+        // Never heard of before (taken in from another machine), all of it is news.
+        let it = Reading::default();
+        assert_eq!(it.told(&event("Stop"), secs(100_000)), Told::Says);
         // One that is not heard of (its program is started again) is as it was left.
-        assert!(old(true, false, &[]).shows() && !old(false, true, &[]).shows());
-        assert!(old(false, true, &[]).busy());
-        // At work still, by old word; and then done, which is new.
-        for (unread, busy) in [(false, true), (false, false), (true, false)] {
-            let mut it = old(unread, busy, &[Call::Busy]);
-            assert!(!it.shows() && it.busy());
-            it.go_by(Call::Done, false, false);
-            assert!(it.shows() && !it.busy());
+        for unread in [true, false] {
+            let mut it = Reading::remembered(unread, left);
+            it.go_by(Call::Quiet, false, Told::Nothing);
+            assert_eq!(it.shows(), unread);
         }
-        // Looked at before anything was heard of it.
-        let mut it = Reading::remembered(true, true);
-        assert!(it.go_by(Call::Quiet, true, false));
-        assert!(!it.go_by(Call::Done, false, true) && !it.shows());
     }
 
     fn sessions(w: &mut Workspace, count: usize) -> Vec<SessionId> {
@@ -244,9 +284,17 @@ mod tests {
         // Its label says so, and so does the dot; the one that is up has neither.
         let marked = |w: &Workspace, id| {
             let slot = w.slot(id).unwrap();
-            let dot = w.unread_params(slot, slot.motion.pose()).is_some();
-            assert_eq!(slot.label_text().unread, dot);
-            dot
+            let pose = slot.motion.pose();
+            let dot = w.unread_params(slot, pose);
+            assert_eq!(slot.label_text().unread, dot.is_some());
+            if let Some(dot) = dot {
+                // On the top left corner of the preview.
+                let half = Vec2::new(w.layout.tile.0, w.layout.tile.1) * pose.scale / 2.0;
+                let corner = Vec2::new(pose.x, pose.y) - half;
+                assert!((dot.center.truncate() - corner).length() < 4.0 * w.scale);
+                return true;
+            }
+            false
         };
         w.render(&to).unwrap();
         assert!(!marked(&w, ids[0]) && marked(&w, ids[1]) && marked(&w, ids[2]));
@@ -257,17 +305,50 @@ mod tests {
         w.activate(ids[0]);
         w.render(&to).unwrap();
         assert_eq!(unread(&w), ids[2..]);
-        // Two turns of it that come at once, as after the Mac has slept, are news again.
-        turn(&mut w, ids[1]);
-        turn(&mut w, ids[1]);
+        // Woken by something it had waited for, with no word of its being at work.
+        hook(&mut w, ids[1], "Stop", "");
         assert_eq!(unread(&w), ids[1..]);
         // At work again, it is not marked, whoever had it go on.
         hook(&mut w, ids[2], "UserPromptSubmit", "");
         assert_eq!(unread(&w), ids[1..2]);
         // One that asks something is.
-        let asks = r#","tool_name":"Bash","notification_type":"permission_prompt""#;
-        hook(&mut w, ids[2], "PermissionRequest", asks);
+        hook(
+            &mut w,
+            ids[2],
+            "PermissionRequest",
+            r#","tool_name":"Bash""#,
+        );
         assert_eq!(unread(&w), ids[1..]);
+        // Another conversation is begun in it from elsewhere.
+        hook(&mut w, ids[1], "SessionStart", r#","source":"clear""#);
+        assert_eq!(unread(&w), ids[2..]);
+    }
+
+    #[test]
+    fn a_title_that_says_what_is_wrong_keeps_its_colour() {
+        let Some(mut w) = workspace() else { return };
+        let id = sessions(&mut w, 1)[0];
+        let mut text = w.slot(id).unwrap().label_text();
+        (text.lead, text.title) = (String::new(), Some("no connection".to_owned()));
+        let colours = |problem: bool, unread: bool| {
+            let mut text = text.clone();
+            (text.problem, text.unread) = (problem, unread);
+            let row = labels::label_rows(&text, 30, true).remove(0);
+            let first = row.iter().find(|cell| cell.text != CellText::None);
+            first.unwrap().fg
+        };
+        assert_eq!(colours(false, true), labels::UNREAD_COLOR);
+        assert_eq!(colours(false, false), labels::LABEL_COLOR);
+        assert_eq!(colours(true, true), labels::PROBLEM_COLOR);
+        // (What sets it apart from others of its project is as white as its title.)
+        (text.lead, text.unread) = ("api".to_owned(), true);
+        let row = labels::label_rows(&text, 30, true).remove(0);
+        let words = row.iter().filter(|cell| cell.text != CellText::Char('·'));
+        assert!(
+            words
+                .into_iter()
+                .all(|cell| cell.fg == labels::UNREAD_COLOR)
+        );
     }
 
     #[test]
@@ -292,33 +373,64 @@ mod tests {
         assert_eq!(unread(&w).len(), 2);
         w.set_window_focused(true);
         assert!(w.pump() && unread(&w).is_empty());
-        // In a window of its own it is, once that has the keyboard.
+        // Nor in a window that is covered.
+        w.set_window_visible(false);
+        assert!(w.looked_at().is_empty());
+        w.set_window_visible(true);
+        // In a window of its own it is, once that has the keyboard: and then the main window,
+        // where it is marked, is drawn again.
+        let win = crate::popout::Win::Pop(ids[1]);
         assert!(w.pop_out(ids[1], (600, 400), 1.0, 0.0).unwrap());
+        w.set_window_focused(true);
         assert!(!w.looked_at().contains(&ids[1]));
         turn(&mut w, ids[1]);
         assert_eq!(unread(&w), ids[1..]);
+        w.set_window_focused(false);
+        w.take_redraws();
+        w.set_focused_in(win, true);
+        assert_eq!(w.looked_at(), ids[1..]);
+        assert!(w.take_redraws().contains(&crate::popout::Win::Main));
+        w.pump();
+        assert!(unread(&w).is_empty());
     }
 
     #[test]
-    fn it_is_remembered_and_nothing_is_written_for_what_does_not_change() {
+    fn it_is_remembered_and_not_written_at_every_turn() {
         let Some(mut w) = workspace() else { return };
         w.set_window_focused(true);
         let ids = sessions(&mut w, 2);
         w.activate(ids[0]);
         w.pump();
-        w.state_dirty = false;
-        hook(&mut w, ids[1], "UserPromptSubmit", "");
-        assert!(std::mem::take(&mut w.state_dirty));
-        hook(&mut w, ids[1], "Stop", "");
-        assert!(std::mem::take(&mut w.state_dirty));
-        let saved = w.remembered(w.slot(ids[1]).unwrap());
-        assert!(saved.unread && !saved.busy);
+        (w.state_dirty, w.unread_unsaved) = (false, None);
+        for _ in 0..5 {
+            turn(&mut w, ids[1]);
+            w.pump();
+        }
+        assert!(!w.state_dirty && w.unread_unsaved.is_some());
+        assert!(w.remembered(w.slot(ids[1]).unwrap()).unread);
+        // With nothing new there is nothing to write.
+        w.unread_unsaved = None;
         for _ in 0..5 {
             w.pump();
-            assert!(!w.tend_unread() && !w.state_dirty);
         }
+        assert!(!w.state_dirty && w.unread_unsaved.is_none());
         w.activate(ids[1]);
         w.pump();
+        assert!(w.unread_unsaved.is_some());
         assert!(!w.remembered(w.slot(ids[1]).unwrap()).unread);
+    }
+
+    #[test]
+    fn one_that_is_unread_is_still_waited_on_when_its_green_has_run_out() {
+        let Some(mut w) = workspace() else { return };
+        w.set_window_focused(true);
+        let ids = sessions(&mut w, 2);
+        w.activate(ids[0]);
+        turn(&mut w, ids[1]);
+        let late = Instant::now() + crate::stage::AWAITING_GLOW * 2;
+        assert_eq!(w.slot(ids[1]).unwrap().rank(late), 0);
+        w.activate(ids[1]);
+        w.pump();
+        assert_eq!(w.slot(ids[1]).unwrap().rank(late), 2);
     }
 }
