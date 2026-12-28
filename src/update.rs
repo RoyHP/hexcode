@@ -1380,3 +1380,124 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// `scripts/notarize.sh`, by which a release is notarized, against a stand-in for Apple's
+/// tool: that what has been sent is not sent again.
+#[cfg(test)]
+mod notarizing {
+    use std::{path::PathBuf, process::Command};
+
+    /// The tool: it notes what it is called with, and does by turns what the lines of
+    /// `submit` and `info` say. (The last of them for as long as it is asked.)
+    const XCRUN: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/calls"
+what=$2
+[ "$what" != log ] || { echo "the log of $3"; exit 0; }
+n=$(grep -c "^notarytool $what " "$here/calls")
+line=$(sed -n "${n}p" "$here/$what")
+[ -n "$line" ] || line=$(tail -1 "$here/$what")
+case $line in
+    hangs) exec sleep 60 ;;
+    fails) echo "no connection" >&2; exit 69 ;;
+    garbled) echo "<html>" ;;
+    id-*) echo "{\"id\":\"$line\",\"message\":\"Successfully uploaded file\"}" ;;
+    *) echo "{\"id\":\"id-1\",\"status\":\"$line\"}" ;;
+esac
+"#;
+
+    struct Ran {
+        well: bool,
+        said: String,
+        calls: Vec<String>,
+    }
+
+    impl Ran {
+        fn many(&self, what: &str) -> usize {
+            let what = format!("notarytool {what} ");
+            self.calls.iter().filter(|c| c.starts_with(&what)).count()
+        }
+    }
+
+    fn notarize(name: &str, submit: &str, info: &str, patience: u32) -> Ran {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = format!("hexcode-notary-{}-{name}", std::process::id());
+        let dir = std::env::temp_dir().join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in [("xcrun", XCRUN), ("submit", submit), ("info", info)] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let tool = dir.join("xcrun");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/notarize.sh");
+        let out = Command::new("/bin/sh")
+            .arg(script)
+            .arg("An app.zip")
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .env("TMPDIR", &dir)
+            .env("NOTARY_PROFILE", "release")
+            .env("NOTARY_KEYCHAIN", "/a keychain")
+            .env("NOTARY_PATIENCE", patience.to_string())
+            .env("NOTARY_SEND", "2")
+            .env("NOTARY_ASK", "2")
+            .env("NOTARY_EVERY", "0")
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        std::fs::remove_dir_all(&dir).unwrap();
+        Ran {
+            well: out.status.success(),
+            said: String::from_utf8_lossy(&said).into_owned(),
+            calls: calls.lines().map(str::to_owned).collect(),
+        }
+    }
+
+    #[test]
+    fn what_has_been_sent_is_asked_after_and_not_sent_again() {
+        // Whatever goes wrong with asking, in between.
+        let info = "In Progress\nfails\ngarbled\nhangs\nIn Progress\nAccepted\n";
+        let ran = notarize("asked", "id-1\n", info, 3000);
+        assert!(ran.well, "{}", ran.said);
+        assert_eq!((ran.many("submit"), ran.many("info")), (1, 6));
+        assert_eq!(
+            ran.calls[0],
+            "notarytool submit An app.zip --output-format json --keychain /a keychain \
+             --keychain-profile release"
+        );
+        assert!(ran.calls[1].starts_with("notarytool info id-1 "));
+    }
+
+    #[test]
+    fn sending_is_tried_three_times_and_ended_where_it_hangs() {
+        let ran = notarize("sent", "hangs\nfails\nid-3\n", "Accepted\n", 3000);
+        assert!(ran.well, "{}", ran.said);
+        assert_eq!((ran.many("submit"), ran.many("info")), (3, 1));
+        assert!(ran.calls[3].starts_with("notarytool info id-3 "));
+        // (An answer that names no submission is none.)
+        let ran = notarize("not-sent", "fails\ngarbled\nfails\n", "Accepted\n", 3000);
+        assert!(
+            !ran.well && ran.said.contains("failed 3 times"),
+            "{}",
+            ran.said
+        );
+        assert_eq!((ran.many("submit"), ran.many("info")), (3, 0));
+    }
+
+    #[test]
+    fn a_refusal_ends_it_and_says_why_and_patience_has_an_end() {
+        for refused in ["Invalid", "Rejected"] {
+            let ran = notarize(refused, "id-1\n", refused, 3000);
+            assert!(
+                !ran.well && ran.said.contains("the log of id-1"),
+                "{}",
+                ran.said
+            );
+            assert_eq!((ran.many("submit"), ran.many("info")), (1, 1));
+        }
+        let ran = notarize("patience", "id-1\n", "In Progress\n", 1);
+        assert!(!ran.well && ran.said.contains("(id-1)"), "{}", ran.said);
+        assert_eq!(ran.many("submit"), 1);
+    }
+}

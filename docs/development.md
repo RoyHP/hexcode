@@ -86,7 +86,11 @@ always the newest), the archive installed copies update from, and
 `latest.json`, the feed naming the newest version. Raise the version in
 `Cargo.toml` first and write its entry in `changelog.txt`: that entry is
 published as the release's notes, and a version without one is refused. Pushing a tag `v<version>` does the same on GitHub
-(`.github/workflows/release.yml`), given the secrets listed there.
+(`.github/workflows/release.yml`), given the secrets listed there. There it is
+two jobs, the tests and then the release: if the second stops, for want of a
+Mac or of an answer from Apple, `gh run rerun --failed` runs that one again
+and not the tests. What is sent to Apple is sent once and asked after for up
+to an hour (`scripts/notarize.sh`).
 
 The icon is drawn in `packaging/icon.svg` (`packaging/logo.svg` is the mark
 on its own); `scripts/icon.sh` turns it into the `.icns` the bundle uses.
