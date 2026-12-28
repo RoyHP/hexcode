@@ -1460,8 +1460,8 @@ esac
     #[test]
     fn what_has_been_sent_is_asked_after_and_not_sent_again() {
         // Whatever goes wrong with asking, in between.
-        let info = "In Progress\nfails\ngarbled\nhangs\nIn Progress\nAccepted\n";
-        let ran = notarize("asked", "id-1\n", info, 3000);
+        let info = "In Progress\ngarbled\nfails\nhangs\nIn Progress\nAccepted\n";
+        let ran = notarize("asked", "id-1\n", info, 30);
         assert!(ran.well, "{}", ran.said);
         assert_eq!((ran.many("submit"), ran.many("info")), (1, 6));
         assert_eq!(
@@ -1470,11 +1470,13 @@ esac
              [--keychain-profile][release]"
         );
         assert!(ran.calls[1].starts_with("[notarytool][info][id-1]"));
+        // (What was wrong with an answer is shown.)
+        assert!(ran.said.contains("<html>"), "{}", ran.said);
     }
 
     #[test]
     fn sending_is_tried_three_times_and_ended_where_it_hangs() {
-        let ran = notarize("sent", "hangs\nfails\nid-3\n", "Accepted\n", 3000);
+        let ran = notarize("sent", "hangs\nfails\nid-3\n", "Accepted\n", 30);
         assert!(ran.well, "{}", ran.said);
         assert_eq!((ran.many("submit"), ran.many("info")), (3, 1));
         assert!(ran.calls[3].starts_with("[notarytool][info][id-3]"));
@@ -1483,7 +1485,7 @@ esac
         let plain: Vec<bool> = ran.calls[..3].iter().map(plain).collect();
         assert_eq!(plain, [false, true, true]);
         // (An answer that names no submission is none, and what it says is shown.)
-        let ran = notarize("not-sent", "nameless\ngarbled\nfails\n", "Accepted\n", 3000);
+        let ran = notarize("not-sent", "nameless\ngarbled\nfails\n", "Accepted\n", 30);
         assert!(
             !ran.well && ran.said.contains("failed 3 times"),
             "{}",
@@ -1496,7 +1498,7 @@ esac
     #[test]
     fn a_refusal_ends_it_and_says_why_and_patience_has_an_end() {
         for refused in ["Invalid", "Rejected", "Invalid-badly"] {
-            let ran = notarize(refused, "id-1\n", refused, 3000);
+            let ran = notarize(refused, "id-1\n", refused, 30);
             assert!(
                 !ran.well && ran.said.contains("the log of id-1"),
                 "{}",

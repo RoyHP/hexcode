@@ -43,7 +43,7 @@ said() {
     plutil -extract "$1" raw -o - "$answer" 2> /dev/null
 }
 
-# (Its id is only worth having once all of the file is there. Its help says
+# (Its id is only worth having once all of the file is there. Its manual says
 # to leave Amazon's fast way out where connecting is the trouble: it is, after
 # the first try.)
 tries=1

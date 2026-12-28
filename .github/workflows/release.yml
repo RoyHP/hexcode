@@ -108,8 +108,15 @@ jobs:
           }
           # Run again after the tag has been moved or taken away, this still
           # has the program the tag was on before: that is not published.
-          tagged=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" \
-            "refs/tags/$GITHUB_REF_NAME^{}" | tail -1 | cut -f1)
+          # (Not being able to ask is no answer: that is tried again.)
+          tries=1
+          until there=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" \
+            "refs/tags/$GITHUB_REF_NAME^{}"); do
+            [ "$tries" -lt 5 ] || { echo "cannot ask where the tag is" >&2; exit 1; }
+            tries=$((tries + 1))
+            sleep 15
+          done
+          tagged=$(printf '%s\n' "$there" | tail -1 | cut -f1)
           [ "$tagged" = "$GITHUB_SHA" ] || {
             echo "$GITHUB_REF_NAME is on ${tagged:-nothing} now, not on $GITHUB_SHA" >&2
             exit 1
