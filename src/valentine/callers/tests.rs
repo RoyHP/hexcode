@@ -143,6 +143,207 @@ fn each_has_a_name_and_pictures_all_as_large_as_the_first() {
     assert_eq!(coat(Coat::Blue).count(b"GgMm"), 0);
 }
 
+/// Those that are drawn in an outline all round.
+const OUTLINED: [Shape; 10] = [
+    Shape::Hedgehogs,
+    Shape::Pigeon,
+    Shape::Lovebird(Coat::Green),
+    Shape::Flying(Coat::Green),
+    Shape::Swan,
+    Shape::Balloon,
+    Shape::Cupid(Form::Classic),
+    Shape::Cupid(Form::Pet(Skin::Pixel)),
+    Shape::Cupid(Form::Pet(Skin::Shepherd)),
+    Shape::Cupid(Form::Post),
+];
+
+#[test]
+fn none_is_cut_off_at_the_edge_of_its_picture_and_no_two_frames_of_one_are_alike() {
+    for shape in OUTLINED {
+        let (name, frames) = (format!("{shape:?}"), shape.frames());
+        for (frame, rows) in frames.iter().enumerate() {
+            let (wide, high) = (rows[0].len(), rows.len());
+            for (y, row) in rows.iter().enumerate() {
+                assert_eq!(row.len(), wide, "{name} {frame}");
+                for (x, cell) in row.bytes().enumerate() {
+                    let known = cell == b'.' || crate::valentine::colour(cell).is_some();
+                    assert!(known, "{name} {frame}: {}", char::from(cell));
+                    // At the edge there is nothing but its outline. (A swan's
+                    // last row is under the water.)
+                    let under = shape == Shape::Swan && y == high - 1;
+                    let edge = x == 0 || x == wide - 1 || y == 0 || y == high - 1;
+                    if edge && !under {
+                        assert!(b".kK".contains(&cell), "{name} {frame}: {x},{y}");
+                    }
+                }
+            }
+            // (A frame that is another one again is a picture made for
+            // nothing.)
+            for (other, before) in frames[..frame].iter().enumerate() {
+                assert_ne!(rows, before, "{name}: {other} and {frame}");
+            }
+        }
+    }
+}
+
+/// The furthest column of a foot of that colour on the ground, within those
+/// columns of a frame, if it is down.
+fn toes(rows: &[&str], colour: u8, within: std::ops::Range<usize>) -> Option<f32> {
+    let ground = rows[rows.len() - 2].as_bytes();
+    let last = within.rev().find(|x| ground[*x] == colour);
+    last.map(|x| x as f32)
+}
+
+#[test]
+fn a_foot_that_bears_stays_where_it_is_set_down_as_they_walk() {
+    // Each foot by its colour and columns, and the frame it is set down in:
+    // it bears in that one and the next two, and is off the ground in the last.
+    let hedgehogs = [
+        (b'd', 0..21, 0),
+        (b'E', 0..21, 2),
+        (b'd', 21..47, 3),
+        (b'E', 21..47, 1),
+    ];
+    let pigeon = [(b'r', 0..34, 0), (b'p', 0..34, 2)];
+    let walkers = [
+        (art::HEDGEHOGS, HEDGEHOG_STEP, &hedgehogs[..]),
+        (art::PIGEON, PIGEON_STEP, &pigeon[..]),
+    ];
+    for (which, (frames, step, feet)) in walkers.into_iter().enumerate() {
+        for (colour, within, down) in feet {
+            let at = |frame: usize| toes(frames[(down + frame) % 4], *colour, within.clone());
+            let name = format!("{which} {}", char::from(*colour));
+            let first = at(0).unwrap_or_else(|| panic!("{name}: not down"));
+            for on in 1..3 {
+                let now = at(on).unwrap_or_else(|| panic!("{name}: off in {on}"));
+                let back = first - now;
+                let gone = step * on as f32;
+                // To the pixel. (As it pushes off its tip may be behind the
+                // other foot.)
+                let hidden = if on == 2 { 1.0 } else { 0.0 };
+                assert!((back - gone).abs() <= hidden, "{name}: {back} of {gone}");
+            }
+            assert_eq!(at(3), None, "{name}: never off the ground");
+        }
+        // All the while one of them at least is down.
+        for (frame, rows) in frames[..4].iter().enumerate() {
+            let on = |(colour, within, _): &&(u8, std::ops::Range<usize>, usize)| {
+                toes(rows, *colour, within.clone()).is_some()
+            };
+            let down = feet.iter().filter(on).count();
+            assert!(down >= feet.len() / 2, "{which}: {frame}");
+        }
+    }
+}
+
+#[test]
+fn they_take_their_step_as_they_move_on_in_a_window_of_any_width() {
+    // Each time they have gone on as far as a step, and not before, they show the
+    // next frame; also where the window is not a whole number of their pixels
+    // wide.
+    for width in [2600.0, 2601.0, 2602.0, 2603.0] {
+        let stage = Stage {
+            viewport: (width, 1600.0),
+            ..stage()
+        };
+        let pixel = stage.pixel();
+        for (who, step) in [
+            (Caller::Hedgehogs, HEDGEHOG_STEP),
+            (Caller::Pigeon, PIGEON_STEP),
+        ] {
+            for seed in 0..12 {
+                let at = format!("{who:?} {seed} in {width}");
+                let scenes = visit(who, seed, &stage);
+                let walks = scenes.iter().map(|scene| scene.figures[0]);
+                let walks: Vec<Figure> = walks.take_while(|figure| figure.frame < 4).collect();
+                let (mut turned, mut first, mut turns) = (None::<f32>, None, 0);
+                for pair in walks.windows(2) {
+                    if pair[0].frame == pair[1].frame {
+                        continue;
+                    }
+                    assert_eq!(pair[1].frame, (pair[0].frame + 1) % 4);
+                    assert_ne!(pair[1].at, pair[0].at, "{at}: on the spot");
+                    if let Some(from) = turned {
+                        let gone = (pair[1].at.0 - from).abs() / pixel;
+                        // (Give or take what it goes in a frame of the window's.)
+                        assert!((gone - step).abs() <= 2.0, "{at}: {gone}");
+                        turns += 1;
+                    }
+                    first = first.or(Some(pair[1].at.0));
+                    turned = Some(pair[1].at.0);
+                }
+                assert!(turns > 20, "{at}: {turns}");
+                let all = first
+                    .zip(turned)
+                    .map(|(from, to)| (to - from).abs() / pixel);
+                let each = all.unwrap() / turns as f32;
+                assert!((each - step).abs() < 0.1, "{at}: {each}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_pigeon_takes_off_from_where_it_stands() {
+    // Its head, which its letter goes by, is not much lower the moment it takes
+    // off; and what hangs lowest of it is well off the ground.
+    let stage = stage();
+    let pixel = stage.pixel();
+    for seed in 0..12 {
+        let scenes = visit(Caller::Pigeon, seed, &stage);
+        let off = scenes.iter().position(|scene| scene.figures[0].frame > 5);
+        let off = off.unwrap_or_else(|| panic!("{seed}: it never does"));
+        let letter = |scene: &Scene| scene.figures[1].at.1;
+        let drops = (letter(&scenes[off]) - letter(&scenes[off - 1])) / pixel;
+        assert!((0.0..=3.0).contains(&drops), "{seed}: {drops}");
+        for scene in &scenes[off..] {
+            let bird = &scene.figures[0];
+            let rows = art::PIGEON[bird.frame];
+            let lowest = rows
+                .iter()
+                .rposition(|row| row.bytes().any(|cell| cell != b'.'));
+            let foot = bird.at.1 + (lowest.unwrap() + 1) as f32 * pixel;
+            let over = (stage.viewport.1 - foot) / pixel;
+            assert!(over >= 4.0, "{seed}: {over}");
+        }
+    }
+}
+
+#[test]
+fn the_pigeon_has_its_letter_by_the_tip_of_its_beak_in_every_frame() {
+    // Where its beak ends: the furthest it reaches in the rows of its head.
+    let stage = stage();
+    let pixel = stage.pixel();
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..6 {
+        for scene in visit(Caller::Pigeon, seed, &stage) {
+            let [bird, letter] = scene.figures[..] else {
+                continue;
+            };
+            let rows = art::PIGEON[bird.frame];
+            let wide = rows[0].len() as f32;
+            let tip = rows.iter().enumerate().flat_map(|(y, row)| {
+                let last = row.bytes().rposition(|cell| !b".k".contains(&cell));
+                last.map(|x| (x as f32, y as f32))
+            });
+            let (x, y) = tip.fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
+            let ((left, top), (right, _)) = letter.bounds(pixel);
+            // It holds it a little in from the edge that is nearer to it.
+            let held = if bird.mirrored {
+                (right - bird.at.0) / pixel - (wide - 1.0 - x)
+            } else {
+                x - (left - bird.at.0) / pixel
+            };
+            assert!((2.0..=4.0).contains(&held), "{}: {held}", bird.frame);
+            // It hangs from it: its upper edge on the row under the beak's.
+            let under = (top - bird.at.1) / pixel - y;
+            assert!((0.0..=2.0).contains(&under), "{}: {under}", bird.frame);
+            seen.insert(bird.frame);
+        }
+    }
+    assert_eq!(seen.len(), 9);
+}
+
 #[test]
 fn from_one_visit_of_a_kind_to_its_next_is_as_long_as_it_says() {
     for who in Caller::ALL {
@@ -323,12 +524,12 @@ fn along_the_bottom_they_stand_on_it_where_the_line_typed_at_is_well_above_it() 
                 {
                     let ((_, top), (_, foot)) = figure.bounds(pixel);
                     assert_eq!(figure.up_from, None);
-                    // On the wing the pigeon is three of its pixels up; a
+                    // On the wing the pigeon is some of its pixels up; a
                     // swan lies one deep.
                     let off = stage.viewport.1 - foot;
                     let may = match figure.shape {
                         Shape::Hedgehogs => 0.0..=0.0,
-                        Shape::Pigeon => 0.0..=3.0 * pixel,
+                        Shape::Pigeon => 0.0..=FLIES_UP * pixel,
                         Shape::Swan => -pixel..=-pixel,
                         _ => continue,
                     };
@@ -1255,11 +1456,39 @@ fn the_balloons_bag_comes_down_when_it_is_burst_and_only_then() {
         let bag = callers.bag(&stage).unwrap();
         assert_eq!((bag.parcel, bag.sure), (Parcel::Bag, true));
         // From where it hung.
-        let ((x, y), (to, foot)) = whole;
-        assert!((x..to).contains(&bag.from.0) && (y..=foot).contains(&bag.from.1));
+        let ((_, y), (_, foot)) = whole;
+        assert!((y..=foot).contains(&bag.from.1));
         callers.gave(9);
         assert_eq!(callers.bag(&stage), None, "{seed}: a second");
     }
+}
+
+#[test]
+fn the_bag_comes_down_from_its_own_middle_whichever_way_it_had_swung() {
+    let stage = stage();
+    let pixel = stage.pixel();
+    let mut swung = std::collections::BTreeSet::new();
+    for tenths in 60..160 {
+        let call = Call::new(Caller::Balloon, 1, false, &stage).unwrap();
+        let into = tenths as f32 / 10.0;
+        let mut callers = with(Call { into, ..call });
+        let balloon = callers.call.unwrap().scene(&stage).unwrap().figures[0];
+        assert!(callers.burst());
+        let bag = callers.bag(&stage).unwrap();
+        // The columns it has in that picture, in the last of its rows.
+        let rows = art::BALLOON[balloon.frame];
+        let last = rows
+            .iter()
+            .rfind(|row| row.bytes().any(|cell| cell != b'.'));
+        let on = |cell: u8| cell != b'.';
+        let (first, last) = last
+            .and_then(|row| Some((row.bytes().position(on)?, row.bytes().rposition(on)?)))
+            .unwrap();
+        let middle = balloon.at.0 + (first + last + 1) as f32 / 2.0 * pixel;
+        assert_eq!(bag.from.0, middle, "{into}: frame {}", balloon.frame);
+        swung.insert(balloon.frame);
+    }
+    assert_eq!(swung.len(), art::BALLOON.len());
 }
 
 fn call_bounds(callers: &Callers, stage: &Stage) -> Part {

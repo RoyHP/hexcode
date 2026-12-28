@@ -515,8 +515,10 @@ const STRUT: f32 = 62.0;
 const STRUTS_FOR: f32 = 12.0;
 const LOOKS_ABOUT: f32 = 2.8;
 const TAKES_OFF: (f32, f32) = (90.0, 420.0);
-/// How far up the pigeon is when it flies off, in its pixels.
-const FLIES_UP: f32 = 3.0;
+/// How far up the pigeon is as it takes off, and when it flies off, in its pixels:
+/// its head is that much lower in its pictures of that than as it stands.
+const LEAPS_UP: f32 = 4.0;
+const FLIES_UP: f32 = 6.0;
 const GLIDE: f32 = 58.0;
 const GLIDES_FOR: f32 = 12.0;
 const BOWS: f32 = 0.35;
@@ -846,9 +848,9 @@ impl Call {
         }
         let edge = stage.low(shape.high()).and_then(|low| low.edge);
         let top = stage.viewport.1 - high + self.down;
-        // (A step is some two and a half of its pixels.)
+        let from = if right { -wide } else { stage.viewport.0 };
         let frame = match stood {
-            None => (far / pixel / 2.5) as usize % 4,
+            None => step(from, x, pixel, HEDGEHOG_STEP),
             Some(stood) if (0.7..STANDS - 0.5).contains(&stood) => 5,
             Some(_) => 4,
         };
@@ -877,7 +879,7 @@ impl Call {
         // (It carries its letter before it.)
         let out = PIGEON_OUT * pixel;
         let from = if right { -wide - out } else { width + out };
-        let (mut x, far, stood) = Self::walked(
+        let (mut x, _, stood) = Self::walked(
             stage,
             (wide, out, right, stops),
             speed,
@@ -888,8 +890,7 @@ impl Call {
         let mut way = right;
         let ahead = if right { 1.0 } else { -1.0 };
         let mut moving = stood.is_none();
-        // Four steps to a round, each some three of its pixels.
-        let mut frame = (far / pixel / 3.0) as usize % 4;
+        let mut frame = step(from, x, pixel, PIGEON_STEP);
         if let Some(stood) = stood {
             // It looks one way, back the other, and down.
             frame = if (1.7..2.3).contains(&stood) { 5 } else { 4 };
@@ -905,7 +906,7 @@ impl Call {
             // (Up a little, as far as there is room.)
             let feet = stage.typed.iter().map(|(_, (_, foot))| *foot);
             let room = (top - feet.fold(0.0, f32::max)) / pixel;
-            let up = (since * 9.0).min(FLIES_UP).min(room.max(0.0));
+            let up = (LEAPS_UP + since * 9.0).min(FLIES_UP).min(room.max(0.0));
             top -= up.floor() * pixel;
             frame = 6 + (since * 11.0) as usize % 3;
             moving = true;
@@ -915,12 +916,13 @@ impl Call {
         }
         let x = (x / pixel).round() * pixel;
         let bird = Figure::new(shape, frame, (x, top)).facing(way).behind(edge);
-        // Its letter is in its beak: a little further on as its head is.
+        // Its letter is in its beak, wherever its head is.
         let (on, down) = match frame {
-            1 | 2 => (27.0, 9.0),
-            5 => (29.0, 14.0),
-            6..=8 => (27.0, 11.0),
-            _ => (26.0, 8.0),
+            0 | 2 => (28.0, 7.0),
+            1 | 3 => (25.0, 8.0),
+            4 => (27.0, 7.0),
+            5 => (29.0, 13.0),
+            _ => (28.0, 14.0),
         };
         let letter = Shape::Letter;
         let left = if way {
@@ -928,7 +930,6 @@ impl Call {
         } else {
             shape.wide() - on - letter.wide()
         };
-        let down = down - PIGEON_ABOVE;
         let at = (x + left * pixel, top + down * pixel);
         let letter = Figure::new(letter, 0, at).facing(way).behind(edge);
         // (Unless it has put it down.)
@@ -1242,9 +1243,23 @@ impl Call {
 
 /// How far before the pigeon its letter is, in its pixels.
 const PIGEON_OUT: f32 = 9.0;
-/// How many rows of the pigeon's pictures as they were drawn are not there:
-/// what its letter's place was measured from.
-const PIGEON_ABOVE: f32 = 1.0;
+/// How far the hedgehogs and the pigeon go on in each frame of their walk, in
+/// their pixels: as far as a foot that bears goes back in their pictures.
+const HEDGEHOG_STEP: f32 = 3.0;
+const PIGEON_STEP: f32 = 3.0;
+
+/// Which of the four frames of a walk it is where its picture's left side is at
+/// `x`, having set out at `from`. (By the columns it is drawn at: so it takes
+/// its step as it moves on, and never where it is, which would be a frame of
+/// the window's for that alone.)
+fn step(from: f32, x: f32, pixel: f32, every: f32) -> usize {
+    let column = |x: f32| (x / pixel).round();
+    ((column(x) - column(from)).abs() / every) as usize % 4
+}
+
+/// Where the balloon's bag hangs in each of its frames: the column its middle
+/// is at.
+const BAG_HANGS: [f32; 3] = [15.0, 12.0, 18.0];
 
 /// One that has fallen due.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1753,6 +1768,7 @@ impl Call {
         let ((x, y), (to_x, to_y)) = figure.bounds(pixel);
         let (across, down) = match figure.shape {
             Shape::Cupid(form) => form.lets_go_from(),
+            Shape::Balloon => (BAG_HANGS[figure.frame] / figure.shape.wide(), 1.0),
             _ => (0.5, 1.0),
         };
         Some(Given {

@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.9 (2026-12-28)
+  - Changed, for Valentine's (1 to 15 February): nearly everything that is seen then is drawn anew, and moves better: Cupid, on his cloud as well, and your pet in his place; the hedgehogs, the swans, the lovebirds and the balloon; the letters and the bag that are let go; nine of the thirty sweets; the roses, and what the pet wears. The pigeon is a postman now, with a cap and a bag.
+
 0.17.8 (2026-12-26)
   - New: About HexCode, in the HexCode menu, opens a screen of the app's own: a flight through a tunnel of hexagons that light up with the notes of "Unreal Superhero 3" by Rez & Kenët. M turns the music off and on, which is remembered; Esc closes it. It gives way to dictation and to a film's sound, stands still where "Reduce motion" is on, and draws nothing while it is closed or covered.
   - Changed: HexCode draws its window far less often, which spares the battery. The previews in the stack are brought up to date together, about four times a second, where each had the whole window drawn at its own moments; and a preview that waits for you pulses in ten steps a second from the beginning. The session you type in is drawn at once, as before.

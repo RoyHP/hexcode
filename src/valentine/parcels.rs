@@ -100,8 +100,8 @@ impl Parcel {
     /// is.
     pub fn mouth(self) -> (i32, i32, i32) {
         match self {
-            Parcel::Arrow => (12, 14, 6),
-            Parcel::Letter | Parcel::Card => (23, 28, 0),
+            Parcel::Arrow => (10, 11, 6),
+            Parcel::Letter | Parcel::Card => (20, 18, 0),
             Parcel::Box => (15, 20, 0),
             Parcel::Bag => (19, 16, 0),
         }
@@ -176,6 +176,25 @@ mod tests {
             // The edge what is in it comes out over is the open one's.
             let (up, wide, _) = parcel.mouth();
             assert!((up as usize) < parcel.open().len() && wide <= WIDEST as i32);
+        }
+    }
+
+    #[test]
+    fn what_comes_out_of_a_letter_is_cut_where_its_pocket_begins() {
+        // Its last row that shows has the dark inside of the letter about it, and
+        // the pocket's front is right under that: it comes out of the
+        // letter, not from behind it.
+        for parcel in [Parcel::Arrow, Parcel::Letter, Parcel::Card] {
+            let (up, _, aside) = parcel.mouth();
+            let rows = parcel.open();
+            let last = rows.len() - up as usize;
+            let middle = (rows[0].len() as i32 / 2 + aside) as usize;
+            let cell = |row: usize| rows[row].as_bytes()[middle];
+            assert_eq!(cell(last), b'p', "{parcel:?}");
+            assert!(
+                (last + 1..=last + 2).any(|row| cell(row) == b'w'),
+                "{parcel:?}"
+            );
         }
     }
 }

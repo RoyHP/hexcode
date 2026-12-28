@@ -100,16 +100,16 @@ pub const PETALS: &[&[&str]] = &[
 ];
 
 /// An open rose: `1` its petals, `2` where they are lit, `3` where they
-/// are folded in.
+/// are folded in: its heart turned in on itself, two petals before it.
 pub const ROSE: &[&str] = &[
-    "..11111..",
-    ".1223221.",
-    "123332131",
-    "123123131",
-    "113213131",
-    "131113311",
-    ".3111113.",
-    "..33133..",
+    "..2222...",
+    ".2333322.",
+    "223211312",
+    "213123312",
+    "211331122",
+    "321112213",
+    ".3222133.",
+    "..33113..",
     "...MGM...",
 ];
 
@@ -147,7 +147,7 @@ pub const FALLEN: &[&[&str]] = &[
 pub const FALLEN_BY_THE_BOX: &[&[&str]] = &[&[".R", "rh"], &["hr", "a."], &["rr"]];
 
 /// The heart cut in each board of the flower box.
-pub const BOX_HEART: &[&str] = &["hh.hh", "hhhhh", ".hhh.", "..h.."];
+pub const BOX_HEART: &[&str] = &["Hh.hh", "Hhhha", ".hha.", "..a.."];
 
 /// What Pixel wears with the paper hearts: a red band with a heart on a
 /// spring at either end. The last rows are the band's.
@@ -163,28 +163,32 @@ pub const SPRINGS: &[&str] = &[
     "......hHHHHHhhhhha......",
 ];
 
-/// And with the climbing roses: a crown of them.
+/// And with the climbing roses: a crown of them, three among their leaves.
 pub const CROWN: &[&str] = &[
-    ".........M...M..........",
-    "......M.kkk.kkk..M......",
-    ".....kkkRRrkhHhkkkkM....",
-    "....khHkRprkhahkwwck....",
-    "....khahrrkkkhkkwlwkM...",
-    "....MkhkMkkMgMkkkckM....",
-    "......MMgMMgMMgMMgM.....",
+    "....kk.kkkRRRkkkk.......",
+    "...kgGkGGRpprRgGgk......",
+    "..kkkHHkgRrpRpMkwwkkk...",
+    ".kGGHhaHMrprrRgwzfwgGk..",
+    "..kghaHagkrppkMzfwfGgk..",
+    "...kMhhGMgMGgGMgzzgGk...",
+    "....gMMgMMgMMgMMgMMg....",
 ];
 
-/// The wings of either, on the day itself.
+/// The wings of either, on the day itself: what shows of them is what is not
+/// behind the pet, so their feathers are at their outer edges.
 pub const WINGS: &[&str] = &[
-    ".kkk................kkk.",
-    "kwwwkk............kkwwwk",
-    "kwwwwwk..........kwwwwwk",
-    "kwcwwwwk........kwwwwcwk",
-    ".kwwcwwwk......kwwwcwwk.",
-    ".kkwwwcwk......kwcwwwkk.",
-    "..kwcwwwk......kwwwcwk..",
-    "...kkwwk........kwwkk...",
-    ".....kk..........kk.....",
+    "kkk..................kkk",
+    "kwwkk..............kkwwk",
+    "kwwwwkk..........kkwwwwk",
+    ".kwwwwwk........kwwwwwk.",
+    "kwwwcwwwk......kwwwcwwwk",
+    "kwwwwcwww......wwwcwwwwk",
+    ".kcwwwwcw......wcwwwwck.",
+    ".kwwwcwww......wwwcwwwk.",
+    "..kcwwwcw......wcwwwck..",
+    "..kwwwwww......wwwwwwk..",
+    "...kccwcw......wcwcck...",
+    "....kkkkk......kkkkk....",
 ];
 
 /// The same for the shepherd: the band goes between his ears.
@@ -205,11 +209,11 @@ pub const DOG_SPRINGS: &[&str] = &[
 
 /// His crown, which his ears stand up out of.
 pub const DOG_CROWN: &[&str] = &[
-    ".........M..M...........",
-    "........kkkkkkkk.M......",
-    ".....kkkRRrkHhkwckkk....",
-    "....khHkRprkhahwlkHhk...",
-    "....khahkrrkkhkkkkhak...",
-    "....MkkkMkkMMkkMMkkkM...",
-    "......gMMgMMgMMgMMg.....",
+    "..........RRR...........",
+    "........GRpprRG.........",
+    "........GRrpRpgG........",
+    ".....HH.grprrRMg.ww.....",
+    "...GHhaHM.rpp.GMwzfwG...",
+    "...ghaHaMgMGgGMgzfwfg...",
+    "....ghhgMMgMMgMMgzzg....",
 ];

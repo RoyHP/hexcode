@@ -53,12 +53,43 @@ fn on_the_head(skin: Skin, look: Look) -> Worn {
     }
 }
 
-/// How far below the row the head is found by the wings begin.
-fn wings_below(skin: Skin) -> i32 {
-    match skin {
-        Skin::Pixel => 2,
-        Skin::Shepherd => 9,
-    }
+/// The last row of a frame that has anything on it: its feet are there.
+fn lowest(skin: Skin, frame: usize) -> usize {
+    let rows = &skin.art().frames[frame];
+    let drawn = rows
+        .iter()
+        .rposition(|row| row.bytes().any(|cell| cell != b'.'));
+    drawn.unwrap_or(0)
+}
+
+/// The row of a frame the wings begin on: so far below the row the head is
+/// found by, but no part of them lower than the pet itself is in that frame. (So
+/// they are whole where it sits, and are not to be seen under its feet
+/// where it leaps.)
+fn wings_from(skin: Skin, frame: usize, top: usize) -> i32 {
+    let below = match skin {
+        Skin::Pixel => 0,
+        Skin::Shepherd => 5,
+    };
+    let feet = lowest(skin, frame) as i32;
+    (top as i32 + below).min(feet + 1 - art::WINGS.len() as i32)
+}
+
+/// How many rows of the wings are over a paw that is raised before them.
+const OVER_A_PAW: i32 = 2;
+
+/// Whether the pet has a paw raised before the wing on that side, in a frame in which the
+/// wings begin on that row: the wing is behind it then, and all of it left out. (What there
+/// would be to see is its tip over the paw, which looks like a dash. Pixel's are seen behind
+/// its arms.)
+fn paw_before(skin: Skin, frame: usize, from: i32, (across, shift): (isize, isize)) -> bool {
+    let outer = if across < WIDTH as isize / 2 {
+        1
+    } else {
+        WIDTH as isize - 2
+    };
+    let rows = &skin.art().frames[frame];
+    skin == Skin::Shepherd && at(rows, outer + shift, from + OVER_A_PAW) != b'.'
 }
 
 /// The character of a thing at a column and row of its own.
@@ -102,7 +133,11 @@ pub(super) fn colour(
     if drawn != b'.' || !costume.wings() {
         return None;
     }
-    let down = y as i32 - head.top as i32 - wings_below(skin);
+    let from = wings_from(skin, frame, head.top);
+    let down = y as i32 - from;
+    if paw_before(skin, frame, from, (across, head.shift)) {
+        return None;
+    }
     valentine::colour(at(art::WINGS, across, down))
 }
 
@@ -213,7 +248,12 @@ mod tests {
                 // All it wears is as it was, and there is more besides,
                 // and only where there was nothing.
                 assert!(without.iter().all(|at| with.contains(at)), "{frame}");
-                assert!(with.len() > without.len(), "{skin:?} {frame}");
+                // (The shepherd's are behind his paws where he raises both.)
+                let head = head(skin, frame).unwrap();
+                let from = wings_from(skin, frame, head.top);
+                let behind = |across| paw_before(skin, frame, from, (across, head.shift));
+                let hidden = behind(0) && behind(WIDTH as isize - 1);
+                assert_eq!(with.len() > without.len(), !hidden, "{skin:?} {frame}");
             }
         }
     }
@@ -261,6 +301,29 @@ mod tests {
     }
 
     #[test]
+    fn its_wings_are_whole_and_no_lower_than_it_is_in_every_frame() {
+        let outline = valentine::colour(b'k').unwrap();
+        for skin in Skin::ALL {
+            for frame in 0..frames(skin) {
+                let on = |day| {
+                    let look = Look::Roses;
+                    worn(skin, frame, Costume { look, day })
+                };
+                let without = on(13);
+                let own = on(14).into_iter().filter(|at| !without.contains(at));
+                let wings: Vec<_> = own.collect();
+                let feet = lowest(skin, frame);
+                // On the pet's own last row there is no more of them than their
+                // outline: they are not cut off there.
+                for (x, y, colour) in wings {
+                    assert!(y <= feet, "{skin:?} {frame}: {x},{y} under its feet");
+                    assert!(y < feet || colour == outline, "{skin:?} {frame}: {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn facing_the_other_way_so_does_what_it_wears() {
         let costume = Dress::Costume(Costume {
             look: Look::Roses,
@@ -274,6 +337,41 @@ mod tests {
                 let turned: Vec<_> = left.as_chunks::<4>().0.iter().rev().collect();
                 assert_eq!(right.as_chunks::<4>().0.iter().collect::<Vec<_>>(), turned);
             }
+        }
+    }
+
+    /// A wing is seen for what it is, or not at all.
+    #[test]
+    fn of_a_wing_behind_a_raised_paw_no_tip_is_left_over_it() {
+        for skin in Skin::ALL {
+            let mut hidden = Vec::new();
+            for frame in 0..frames(skin) {
+                let on = |day| {
+                    let look = Look::Hearts;
+                    worn(skin, frame, Costume { look, day })
+                };
+                let without = on(13);
+                let wings: Vec<_> = (on(14).into_iter())
+                    .filter(|at| !without.contains(at))
+                    .collect();
+                for left in [true, false] {
+                    let side = wings.iter().filter(|(x, ..)| (*x < WIDTH / 2) == left);
+                    let rows: std::collections::BTreeSet<_> = side.map(|(_, y, _)| *y).collect();
+                    assert!(
+                        rows.is_empty() || rows.len() > 3,
+                        "{skin:?} {frame}: {rows:?}"
+                    );
+                    if rows.is_empty() {
+                        hidden.push((frame, left));
+                    }
+                }
+            }
+            // One paw or both, in the poses in which he waves and cheers.
+            let few = match skin {
+                Skin::Pixel => hidden.is_empty(),
+                Skin::Shepherd => (1..=10).contains(&hidden.len()),
+            };
+            assert!(few, "{skin:?}: {hidden:?}");
         }
     }
 }

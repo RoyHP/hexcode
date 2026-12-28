@@ -85,6 +85,8 @@ pub fn present_at(design: usize) -> (i32, i32) {
 const POP: u64 = 700;
 const BURSTS: u64 = 750;
 const RISES: u64 = 800;
+/// How long one takes to go aside, once it is out of a letter that opens to a side.
+const ASIDE_MS: u64 = 360;
 /// From now the gift is out, and a click on it sends it away.
 const OUT: u64 = 1750;
 const BOX_GOES: (u64, u64) = (1700, 2200);
@@ -1254,6 +1256,45 @@ fn highest(room: Room) -> i32 {
     FOOT - room.up + 1
 }
 
+/// How far along a gift is on its way out so long after the click, the row it is over
+/// then, and how it is turned, from the row it starts at to the one it comes to rest at.
+fn risen(rise: Rise, t: u64, (start, home): (i32, i32)) -> (f64, i32, f64) {
+    let between = |p: f64| start + (f64::from(home - start) * p).round() as i32;
+    let span = |from: u64, to: u64| in_span(t, (from, to)).map(|at| at as f64 / (to - from) as f64);
+    let (mut along, mut bottom, mut turn) = (1.0, home, 1.0);
+    match rise {
+        Rise::Overshoot => {
+            if let Some(p) = span(RISES, 1500) {
+                along = overshoot(p);
+                bottom = between(along);
+            } else if let Some(p) = span(1500, OUT) {
+                bottom = home - (1.5 * (std::f64::consts::PI * p).sin()).round() as i32;
+            }
+        }
+        Rise::Bounce => {
+            let up = f64::from(BOUNCES);
+            if let Some(p) = span(RISES, 1080) {
+                along = ease_out(p);
+                bottom = start + ((f64::from(home - start) - up) * along).round() as i32;
+            } else if let Some(p) = span(1080, 1420) {
+                bottom = home - (up * (1.0 - p * p)).round() as i32;
+            } else if let Some(p) = span(1420, 1600) {
+                bottom = home - (4.0 * 4.0 * p * (1.0 - p)).round() as i32;
+            } else if let Some(p) = span(1600, OUT) {
+                bottom = home - (1.5 * 4.0 * p * (1.0 - p)).round() as i32;
+            }
+        }
+        Rise::Turning => {
+            if let Some(p) = span(RISES, 1650) {
+                along = ease_out(p);
+                bottom = between(along);
+                turn = (std::f64::consts::TAU * 2.0 * p).cos();
+            }
+        }
+    }
+    (along, bottom, turn)
+}
+
 /// The gift's pose so long after the click (`t`), or none: it is not out
 /// yet, or it is gone.
 fn gift_pose(plan: &Plan, room: Room, mouth: Mouth, t: u64, going: u64) -> Option<Pose> {
@@ -1269,7 +1310,6 @@ fn gift_pose(plan: &Plan, room: Room, mouth: Mouth, t: u64, going: u64) -> Optio
     // a box that lies on its back.
     let grows = home > rim || plan.parcel().is_some_and(Parcel::flat);
     let start = if grows { rim } else { rim + high };
-    let between = |p: f64| start + (f64::from(home - start) * p).round() as i32;
     let mut pose = Pose {
         x,
         bottom: home,
@@ -1280,44 +1320,26 @@ fn gift_pose(plan: &Plan, room: Room, mouth: Mouth, t: u64, going: u64) -> Optio
         glint: None,
     };
     let span = |from: u64, to: u64| in_span(t, (from, to)).map(|at| at as f64 / (to - from) as f64);
-    // How far along it is on its way out.
-    let mut along = 1.0;
-    match plan.rise {
-        Rise::Overshoot => {
-            if let Some(p) = span(RISES, 1500) {
-                along = overshoot(p);
-                pose.bottom = between(along);
-            } else if let Some(p) = span(1500, OUT) {
-                pose.bottom = home - (1.5 * (std::f64::consts::PI * p).sin()).round() as i32;
-            }
-        }
-        Rise::Bounce => {
-            let up = f64::from(BOUNCES);
-            if let Some(p) = span(RISES, 1080) {
-                along = ease_out(p);
-                pose.bottom = start + ((f64::from(home - start) - up) * along).round() as i32;
-            } else if let Some(p) = span(1080, 1420) {
-                pose.bottom = home - (up * (1.0 - p * p)).round() as i32;
-            } else if let Some(p) = span(1420, 1600) {
-                pose.bottom = home - (4.0 * 4.0 * p * (1.0 - p)).round() as i32;
-            } else if let Some(p) = span(1600, OUT) {
-                pose.bottom = home - (1.5 * 4.0 * p * (1.0 - p)).round() as i32;
-            }
-        }
-        Rise::Turning => {
-            if let Some(p) = span(RISES, 1650) {
-                along = ease_out(p);
-                pose.bottom = between(along);
-                pose.turn = (std::f64::consts::TAU * 2.0 * p).cos();
-            }
-        }
-    }
+    let along;
+    (along, pose.bottom, pose.turn) = risen(plan.rise, t, (start, home));
     // It comes out in the middle of the box, whichever side of that it
     // comes to rest.
     let along = along.clamp(0.0, 1.0);
     let aside = plan.parcel().map_or(0, |parcel| parcel.mouth().2);
+    // (Out of one that opens to a side it goes nowhere else before it is over
+    // the rim: there is less room there than it takes. Then it goes there
+    // by the clock, as it has only a few rows left to rise.)
+    let over = match aside != 0 && home < rim {
+        true => {
+            let up = |t: &u64| risen(plan.rise, *t, (start, home)).1 < rim;
+            let from = (RISES..OUT).step_by(10).find(up).unwrap_or(OUT);
+            let p = (t.saturating_sub(from) as f64 / ASIDE_MS as f64).min(1.0);
+            p * p * (3.0 - 2.0 * p)
+        }
+        false => along,
+    };
     let middle = MIDDLE + aside - wide / 2;
-    pose.x = middle + (f64::from(x - middle) * along).round() as i32;
+    pose.x = middle + (f64::from(x - middle) * over).round() as i32;
     if grows {
         pose.size = 0.15 + 0.85 * along;
         let tall = (f64::from(high) * pose.size).round() as i32;
@@ -2058,6 +2080,40 @@ mod tests {
                     let shown = canvas.rgba.as_chunks::<4>().0;
                     assert_eq!(shown.iter().filter(|px| px[3] != 0).count(), solid);
                 }
+            }
+        }
+    }
+
+    /// A small letter opens to a side: until it is over the rim, what is in it stays over the
+    /// middle of that.
+    #[test]
+    fn a_sweet_goes_to_no_side_before_it_is_out_of_its_letter() {
+        let parcels = (present::DESIGNS..).filter_map(|n| present::parcel_of(n).zip(Some(n)));
+        for (parcel, design) in parcels.take(Parcel::ALL.len()) {
+            let (_, _, aside) = parcel.mouth();
+            // (By itself, and as either of two.)
+            let rooms = [0, -14, 14].map(|to| Room {
+                aside: (to, 0),
+                ..Room::default()
+            });
+            for n in 0..90 {
+                let room = rooms[n / 30];
+                let plan = Plan::new(n as u64, design, n % 30, None);
+                let middle = MIDDLE + aside - plan.gift().size().0 as i32 / 2;
+                let (x, _) = gift_home(&plan, room, rim_of(plan.design));
+                let pose = |ms| alone(&plan, room, ms).1.unwrap();
+                for ms in (RISES..SETTLED).step_by(20) {
+                    let now = pose(ms);
+                    if aside != 0 && now.bottom >= rim_of(plan.design) {
+                        assert_eq!(now.x, middle, "{parcel:?} {n} {ms}");
+                    }
+                    // Nor does it get there in a jump (at thirty frames a second).
+                    let (step, far) = ((pose(ms + 33).x - now.x).abs(), (x - middle).abs());
+                    let most = far / 5 + 2;
+                    assert!(aside == 0 || step <= most, "{parcel:?} {n} {ms}: {step}");
+                }
+                // And it is where it rests in the end.
+                assert_eq!(pose(SETTLED).x, x, "{parcel:?} {n}");
             }
         }
     }
