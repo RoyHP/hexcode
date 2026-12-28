@@ -17,6 +17,8 @@ use super::*;
 pub(super) const LABEL_COLOR: [u8; 3] = [0xc8, 0xcc, 0xd4];
 /// The session's title, beside its name.
 pub(super) const TITLE_COLOR: [u8; 3] = [0x98, 0x9e, 0xab];
+/// The title of a session that is unread, under its preview.
+pub(super) const UNREAD_COLOR: [u8; 3] = [0xff; 3];
 /// A connection problem, in the title's place.
 pub(super) const PROBLEM_COLOR: [u8; 3] = [0xe0, 0xa4, 0x5a];
 /// The context meter when the window is getting full, and nearly full.
@@ -55,6 +57,8 @@ pub(super) struct LabelText {
     /// Model and effort, in the order they are dropped when space is
     /// short: the fullest form first.
     pub(super) details: Vec<String>,
+    /// It has something to say that its user has not opened yet.
+    pub(super) unread: bool,
     /// How the session is being paid for and what it has cost, when that
     /// is not a subscription plan: in full, and in short.
     pub(super) paid: Option<(String, String)>,
@@ -309,6 +313,7 @@ pub(super) fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<V
             Some(title) => {
                 let color = match (text.problem, runs.is_empty()) {
                     (true, _) => PROBLEM_COLOR,
+                    (false, _) if text.unread => UNREAD_COLOR,
                     (false, true) => LABEL_COLOR,
                     (false, false) => TITLE_COLOR,
                 };
@@ -1087,7 +1092,10 @@ impl Workspace {
             .round()
             .extend(pose.z);
         // Entries with nothing to say are set back a little.
-        let quiet = if slot.glow_level > 0.02 || slot.machine().is_some() || slot.mark_level > 0.02
+        let quiet = if slot.glow_level > 0.02
+            || slot.machine().is_some()
+            || slot.mark_level > 0.02
+            || slot.reading.shows()
         {
             0.0
         } else {
@@ -1186,6 +1194,7 @@ pub(super) mod tests {
             unsigned: false,
             rc: true,
             agents: 0,
+            unread: false,
         }
     }
 
@@ -1400,6 +1409,7 @@ mod cap_label_tests {
             unsigned: false,
             rc: false,
             agents: 0,
+            unread: false,
         }
     }
 

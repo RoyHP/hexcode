@@ -161,6 +161,9 @@ impl Workspace {
             active,
             second,
             restart: None,
+            unread: slot.reading.unread(),
+            // (On this Mac it goes when the app does.)
+            busy: slot.machine().is_some() && slot.reading.busy(),
         };
         match &slot.restart {
             Some(restart) => remembered_restarting(as_it_is, restart),
@@ -475,6 +478,8 @@ mod tests {
             active: true,
             second: false,
             restart: None,
+            unread: false,
+            busy: false,
         }
     }
 
@@ -593,6 +598,8 @@ mod tests {
             active: true,
             second: false,
             restart: None,
+            unread: false,
+            busy: false,
         };
         let restart = |launch: Launch| {
             session_options::restarted(

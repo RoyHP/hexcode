@@ -1449,6 +1449,7 @@ pub(super) mod tests {
             unsigned: false,
             rc: false,
             agents: 0,
+            unread: false,
         }
     }
 

@@ -445,6 +445,9 @@ impl Workspace {
             active: false,
             second: false,
             restart: None,
+            // (Nobody has looked at it here: if it is done, that is news.)
+            unread: false,
+            busy: true,
         };
         // Joined, and never started: if it has gone since the machine
         // was asked, that is what there is to say of it. (As for a

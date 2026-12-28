@@ -71,6 +71,15 @@ says what its session needs:
 - **Working**: an orange aura.
 - **Idle**: dimmed.
 
+A session that has finished, or asked something, while you did not have it
+open is **unread**: a white dot sits on the corner of its preview and its
+title is white. Open it (in either pane, or in a window of its own) and the
+dot is gone; so it is when the session goes back to work. It stays when the
+green aura runs out, and when the app is started again: it is there for as
+long as you have not looked. A session counts as open while its window has
+the keyboard, so what ends in front while you are in another app is unread
+until you are back.
+
 A session's own turn can end while subagents it started are still running
 in the background. While a session has subagents running, its preview
 carries a small orange marker in its bottom-left corner with their number

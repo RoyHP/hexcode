@@ -1215,6 +1215,7 @@ mod tests {
             unsigned: false,
             rc,
             agents,
+            unread: false,
         }
     }
 

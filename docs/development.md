@@ -2401,6 +2401,17 @@ for one Mac only), and can be sent to other servers on this Mac, and nowhere
 else, with `HEXCODE_ADJUTANT_SERVERS="gmail=http://127.0.0.1:4001 google=... clickup=...
 claude=..."`.
 
+## Which sessions are unread
+
+`workspace/unread.rs`. A session is marked when it goes from work to waiting (`notify::Call`)
+while it is not looked at, which is at full size in a window that has the keyboard, and until
+it is, or works again. It is gone by at every event of a session (`pumping::take_event`), as
+several can come at once and a later one hide what an earlier brought, at the end of every
+pump and as a frame is made. Nothing asks for a frame for it: what brings it about does.
+`sessions.json` says of each whether it is `unread`, and whether one on another machine was
+`busy` when the app went: if it is done by the time it is heard of again, that is news. All
+else that is told again after a start is old, and marks nothing.
+
 ## When a window is drawn
 
 A window is drawn when something arrives for it, while something in it

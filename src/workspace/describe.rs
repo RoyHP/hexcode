@@ -82,8 +82,9 @@ impl Workspace {
                     .as_ref()
                     .map(|note| format!(" note={:?}", note.text))
                     .unwrap_or_default();
+                let unread = if slot.reading.shows() { " unread" } else { "" };
                 format!(
-                    "session {id}: {place} status={status} agents={} grid={}x{} kitty_keyboard={} title={:?} launch={:?} cwd={cwd:?}{note}",
+                    "session {id}: {place} status={status} agents={} grid={}x{} kitty_keyboard={} title={:?} launch={:?} cwd={cwd:?}{note}{unread}",
                     slot.tracker.agents(),
                     grid.cols,
                     grid.rows,

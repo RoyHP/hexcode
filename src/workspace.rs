@@ -117,6 +117,7 @@ mod strand;
 mod tags;
 mod themes;
 mod turns;
+mod unread;
 mod unwrapping;
 mod valentine;
 mod viewer;
@@ -333,6 +334,8 @@ pub struct Workspace {
     hover: Hover,
     mouse_inside: bool,
     new_button: TileGpu,
+    /// The dot on the preview of a session that is unread.
+    unread_dot: TileGpu,
     /// The new-session panel, when open, and its rendered form.
     launcher: Option<Launcher>,
     /// The canned-prompt picker, when open. It shares the launcher's
@@ -491,6 +494,7 @@ impl Workspace {
         let term = TermRenderer::new(&gpu, font.load(scale)?);
         let scene = Scene::new(&gpu, target_format);
         let new_button = scene.create_button(&gpu);
+        let unread_dot = scene.create_button(&gpu);
         let backdrop = scene.create_button(&gpu);
         let pops = popout::Pops::new(&scene, &gpu);
         let mut viewer = viewer::Viewer::new(waker.clone());
@@ -587,6 +591,7 @@ impl Workspace {
             hover: Hover::None,
             mouse_inside: false,
             new_button,
+            unread_dot,
             launcher: None,
             prompts: None,
             settings: None,

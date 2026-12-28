@@ -95,6 +95,8 @@ pub(super) struct Slot {
     pub(super) last_draw: Option<Instant>,
     /// Its preview could be seen in the last frame.
     pub(super) in_sight: bool,
+    /// Whether it has something to say that its user has not opened yet.
+    pub(super) reading: unread::Reading,
     /// Its preview's turn came while its program held its output: it is drawn as soon as
     /// that is let go, and not only at the next turn.
     pub(super) owed: bool,
@@ -629,6 +631,7 @@ impl Slot {
             unsigned: self.billed() == Some(Billed::SignedOut),
             rc: self.rc,
             agents: self.tracker.agents(),
+            unread: self.reading.shows(),
         };
         // What there is to say for a while takes the title's place.
         if let Some(note) = &self.note {

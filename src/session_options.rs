@@ -1392,6 +1392,8 @@ mod tests {
             active: true,
             second: false,
             restart: None,
+            unread: false,
+            busy: false,
         }
     }
 

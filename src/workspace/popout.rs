@@ -289,6 +289,12 @@ impl Pops {
     }
 
     /// Whether a session's own window has the keyboard.
+    /// The session in the window that has the keyboard, if that is one of these.
+    pub(super) fn with_the_keyboard(&self) -> Option<SessionId> {
+        let pop = self.list.iter().find(|pop| pop.focused)?;
+        Some(pop.session)
+    }
+
     pub(super) fn focused(&self, id: SessionId) -> bool {
         self.get(id).is_some_and(|pop| pop.focused)
     }
@@ -3898,6 +3904,7 @@ mod tests {
             unsigned: false,
             rc: false,
             agents: 0,
+            unread: false,
         }
     }
 

@@ -263,6 +263,9 @@ impl Workspace {
         };
         // Sessions scrolled out of the stack are not drawn, and nothing
         // is done to keep them fit to be: their pulse, their picture.
+        // (Who is looked at may have changed with a window, and what a session does with
+        // time alone.)
+        self.tend_unread();
         let hidden: Vec<bool> = self
             .slots
             .iter()
@@ -647,6 +650,9 @@ impl Workspace {
             if let Some((marker, params)) = self.agents_mark_params(slot, pose) {
                 tiles.push((marker, clipped(params)));
             }
+            if let Some(params) = self.unread_params(slot, pose) {
+                tiles.push((&self.unread_dot, clipped(params)));
+            }
             for (badge, params) in self.badge_params(slot, pose).into_iter().flatten() {
                 tiles.push((badge, clipped(params)));
             }
@@ -711,6 +717,9 @@ impl Workspace {
             }
             if let Some(marker) = self.agents_mark_params(slot, pose) {
                 tiles.push(marker);
+            }
+            if let Some(params) = self.unread_params(slot, pose) {
+                tiles.push((&self.unread_dot, params));
             }
             tiles.extend(self.badge_params(slot, pose).into_iter().flatten());
             tiles.extend(self.name_params(slot, pose).into_iter().flatten());

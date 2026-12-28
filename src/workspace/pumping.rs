@@ -89,6 +89,7 @@ fn take_event(
     usage: &mut Usage,
     event: &HookEvent,
     at: Instant,
+    looked: bool,
 ) -> Option<(bool, bool)> {
     let said = crate::whose::Said {
         outside: event.outside,
@@ -125,7 +126,9 @@ fn take_event(
         );
     }
     let (dirty, shown) = slot.apply_seen(event, at);
-    Some((dirty, seen || shown))
+    // (At every event: of several that come at once a later may hide what an earlier brought.)
+    let read = slot.read_or_not(looked);
+    Some((dirty || read, seen || shown || read))
 }
 
 impl Workspace {
@@ -171,11 +174,12 @@ impl Workspace {
     pub(super) fn apply_hook_at(&mut self, event: &HookEvent, at: Instant) -> bool {
         self.share_plan();
         let session = event.session;
+        let looked = self.looked_at().contains(&session);
         let Some(slot) = self.slots.iter_mut().find(|s| s.session.id == session) else {
             return false;
         };
         let was = slot.tracker.busy();
-        let Some((dirty, seen)) = take_event(slot, &mut self.usage, event, at) else {
+        let Some((dirty, seen)) = take_event(slot, &mut self.usage, event, at, looked) else {
             return false;
         };
         let ended = ended_turn(was, &slot.tracker);
@@ -228,10 +232,12 @@ impl Workspace {
             .collect();
         let remote_clipboard = self.options.config.remote_clipboard;
         let up = [self.active, if self.split { self.second } else { None }];
+        let looked_at = self.looked_at();
         for (slot, hidden) in self.slots.iter_mut().zip(hidden) {
             // (What its label shows of its title, for one in a window of its
             // own: see below.)
             let titled = self.pops.has(slot.session.id).then(|| slot.title());
+            let looked = looked_at.contains(&slot.session.id);
             let result = slot.session.pump();
             // (Its connection going or coming back is such a report: the
             // markers at the stack's edges count it or leave it out.)
@@ -291,7 +297,7 @@ impl Workspace {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.busy();
-                    let taken = take_event(slot, &mut self.usage, &event, at);
+                    let taken = take_event(slot, &mut self.usage, &event, at, looked);
                     let (dirty, seen) = taken.unwrap_or_default();
                     if ended_turn(was, &slot.tracker) {
                         ended = true;
@@ -573,6 +579,7 @@ impl Workspace {
         }
         // A picture that was asked for has come, or is not coming.
         changed |= self.viewer_pump();
+        changed |= self.tend_unread();
         self.save_state(false);
         // (What a session reported may be for its own window to say.)
         if changed {

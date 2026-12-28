@@ -46,6 +46,10 @@ pub struct Saved {
     /// may still be running. The next run asks it to go once more, sees
     /// it out, and only then starts its successor with these.
     pub restart: Option<Vec<String>>,
+    /// It had something to say that its user had not opened yet; and it was at work, on
+    /// another machine, where it goes on (see `workspace::unread`).
+    pub unread: bool,
+    pub busy: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -157,6 +161,12 @@ impl Saved {
         if let Some(args) = &self.restart {
             fields.insert("restart".into(), json!({ "args": args }));
         }
+        // (These too only where they are so.)
+        for (name, so) in [("unread", self.unread), ("busy", self.busy)] {
+            if so {
+                fields.insert(name.into(), json!(true));
+            }
+        }
         Some(entry)
     }
 
@@ -234,6 +244,8 @@ impl Saved {
             active: flag("active"),
             second: flag("second"),
             restart,
+            unread: flag("unread"),
+            busy: flag("busy"),
         })
     }
 }
@@ -558,6 +570,8 @@ mod tests {
             active: true,
             second: false,
             restart: None,
+            unread: false,
+            busy: false,
         }
     }
 
@@ -719,6 +733,7 @@ mod tests {
                     resumable: false,
                     title: None,
                     active: false,
+                    unread: true,
                     ..claude(&[])
                 },
                 Saved {
@@ -735,11 +750,15 @@ mod tests {
                     project: Some("~/api".into()),
                     active: false,
                     second: true,
+                    busy: true,
                     ..claude(&[])
                 },
             ],
         };
         assert_eq!(SavedState::from_json(&state.to_json()), state);
+        // Of one that is neither unread nor at work nothing is said.
+        let plain = state.sessions[0].to_json().unwrap();
+        assert!(plain.get("unread").is_none() && plain.get("busy").is_none());
     }
 
     #[test]

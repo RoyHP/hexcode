@@ -430,6 +430,9 @@ impl Workspace {
             handed_at: None,
             last_draw: None,
             in_sight: false,
+            reading: saved.map_or_else(unread::Reading::default, |saved| {
+                unread::Reading::remembered(saved.unread, saved.busy)
+            }),
             owed: false,
             name: session_name(&launch),
             label: None,
@@ -711,6 +714,8 @@ impl Workspace {
             active: false,
             second: false,
             restart: None,
+            unread: false,
+            busy: false,
         };
         if behind {
             self.spawn_behind(launch, Some(&saved), None)
