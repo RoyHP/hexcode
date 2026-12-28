@@ -1391,16 +1391,19 @@ mod notarizing {
     /// `submit` and `info` say. (The last of them for as long as it is asked.)
     const XCRUN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
-echo "$*" >> "$here/calls"
 what=$2
+printf '[%s]' "$@" >> "$here/calls"
+echo >> "$here/calls"
 [ "$what" != log ] || { echo "the log of $3"; exit 0; }
-n=$(grep -c "^notarytool $what " "$here/calls")
+n=$(grep -c "^\[notarytool\]\[$what\]" "$here/calls")
 line=$(sed -n "${n}p" "$here/$what")
 [ -n "$line" ] || line=$(tail -1 "$here/$what")
 case $line in
-    hangs) exec sleep 60 ;;
+    hangs) exec perl -e 'sleep 60; print q({"id":"id-late","status":"Accepted"})' ;;
     fails) echo "no connection" >&2; exit 69 ;;
     garbled) echo "<html>" ;;
+    nameless) echo '{"id":"","message":"Successfully uploaded file"}' ;;
+    *-badly) echo "{\"id\":\"id-1\",\"status\":\"${line%-badly}\"}"; exit 1 ;;
     id-*) echo "{\"id\":\"$line\",\"message\":\"Successfully uploaded file\"}" ;;
     *) echo "{\"id\":\"id-1\",\"status\":\"$line\"}" ;;
 esac
@@ -1414,7 +1417,7 @@ esac
 
     impl Ran {
         fn many(&self, what: &str) -> usize {
-            let what = format!("notarytool {what} ");
+            let what = format!("[notarytool][{what}]");
             self.calls.iter().filter(|c| c.starts_with(&what)).count()
         }
     }
@@ -1463,10 +1466,10 @@ esac
         assert_eq!((ran.many("submit"), ran.many("info")), (1, 6));
         assert_eq!(
             ran.calls[0],
-            "notarytool submit An app.zip --output-format json --keychain /a keychain \
-             --keychain-profile release"
+            "[notarytool][submit][An app.zip][--output-format][json][--keychain][/a keychain]\
+             [--keychain-profile][release]"
         );
-        assert!(ran.calls[1].starts_with("notarytool info id-1 "));
+        assert!(ran.calls[1].starts_with("[notarytool][info][id-1]"));
     }
 
     #[test]
@@ -1474,20 +1477,25 @@ esac
         let ran = notarize("sent", "hangs\nfails\nid-3\n", "Accepted\n", 3000);
         assert!(ran.well, "{}", ran.said);
         assert_eq!((ran.many("submit"), ran.many("info")), (3, 1));
-        assert!(ran.calls[3].starts_with("notarytool info id-3 "));
-        // (An answer that names no submission is none.)
-        let ran = notarize("not-sent", "fails\ngarbled\nfails\n", "Accepted\n", 3000);
+        assert!(ran.calls[3].starts_with("[notarytool][info][id-3]"));
+        // (By the plain way from the second on.)
+        let plain = |call: &String| call.contains("[--no-s3-acceleration]");
+        let plain: Vec<bool> = ran.calls[..3].iter().map(plain).collect();
+        assert_eq!(plain, [false, true, true]);
+        // (An answer that names no submission is none, and what it says is shown.)
+        let ran = notarize("not-sent", "nameless\ngarbled\nfails\n", "Accepted\n", 3000);
         assert!(
             !ran.well && ran.said.contains("failed 3 times"),
             "{}",
             ran.said
         );
+        assert!(ran.said.contains("<html>") && ran.said.contains("no connection"));
         assert_eq!((ran.many("submit"), ran.many("info")), (3, 0));
     }
 
     #[test]
     fn a_refusal_ends_it_and_says_why_and_patience_has_an_end() {
-        for refused in ["Invalid", "Rejected"] {
+        for refused in ["Invalid", "Rejected", "Invalid-badly"] {
             let ran = notarize(refused, "id-1\n", refused, 3000);
             assert!(
                 !ran.well && ran.said.contains("the log of id-1"),

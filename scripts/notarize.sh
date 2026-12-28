@@ -22,7 +22,7 @@ send=${NOTARY_SEND:-600}
 ask=${NOTARY_ASK:-60}
 every=${NOTARY_EVERY:-20}
 
-answer=$(mktemp)
+answer=$(mktemp "${TMPDIR:-/tmp}/notary.XXXXXX")
 trap 'rm -f "$answer"' EXIT
 
 # notarytool, ended if it has not finished in so many seconds. (perl's alarm
@@ -43,13 +43,20 @@ said() {
     plutil -extract "$1" raw -o - "$answer" 2> /dev/null
 }
 
+# (Its id is only worth having once all of the file is there. Its help says
+# to leave Amazon's fast way out where connecting is the trouble: it is, after
+# the first try.)
 tries=1
-until notarytool "$send" submit "$file" --output-format json > "$answer" && id=$(said id); do
+plain=
+until notarytool "$send" submit "$file" ${plain:+"$plain"} --output-format json > "$answer" &&
+    id=$(said id) && [ -n "$id" ]; do
+    cat "$answer" >&2
     if [ "$tries" -ge 3 ]; then
         echo "sending $file to be notarized failed $tries times" >&2
         exit 1
     fi
     tries=$((tries + 1))
+    plain=--no-s3-acceleration
     echo "== sending it again (try $tries of 3)"
 done
 echo "== sent, as $id"
@@ -57,14 +64,13 @@ echo "== sent, as $id"
 began=$(date +%s)
 was=
 while :; do
-    if notarytool "$ask" info "$id" --output-format json > "$answer"; then
-        status=$(said status) || status="no status"
-    else
-        status="no answer"
-    fi
+    # (What it says counts, whether or not it calls that a failure.)
+    notarytool "$ask" info "$id" --output-format json > "$answer" || true
+    status=$(said status) || status="no answer"
     took=$(($(date +%s) - began))
     if [ "$status" != "$was" ]; then
         echo "== $status, after $took s"
+        [ "$status" != "no answer" ] || cat "$answer" >&2
         was=$status
     fi
     case $status in

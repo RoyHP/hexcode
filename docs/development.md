@@ -89,8 +89,12 @@ published as the release's notes, and a version without one is refused. Pushing 
 (`.github/workflows/release.yml`), given the secrets listed there. There it is
 two jobs, the tests and then the release: if the second stops, for want of a
 Mac or of an answer from Apple, `gh run rerun --failed` runs that one again
-and not the tests. What is sent to Apple is sent once and asked after for up
-to an hour (`scripts/notarize.sh`).
+and not the tests. What has been sent to Apple is asked after for up to an
+hour, and not sent again meanwhile (`scripts/notarize.sh`); a job that is run
+again builds and sends it anew. The branch goes to GitHub before the tag, never
+after: GitHub does not let a workflow publish a commit whose workflows are not
+those of the default branch. For the same reason an old tag's job is not to be
+run again once they have changed there.
 
 The icon is drawn in `packaging/icon.svg` (`packaging/logo.svg` is the mark
 on its own); `scripts/icon.sh` turns it into the `.icns` the bundle uses.

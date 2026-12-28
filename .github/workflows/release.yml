@@ -87,9 +87,10 @@ jobs:
 
       - name: Build, sign, notarize
         # (Apple's answer has taken more than half an hour. The script
-        # waits up to an hour for each of the two, see
-        # scripts/notarize.sh; this is the limit over all of it.)
-        timeout-minutes: 170
+        # waits up to an hour for each of the two, after half an hour at
+        # the most to send it, see scripts/notarize.sh; this is the limit
+        # over all of it.)
+        timeout-minutes: 240
         env:
           SIGN_IDENTITY: Developer ID Application
           NOTARY_PROFILE: release
@@ -103,6 +104,14 @@ jobs:
           . packaging/app.env
           [ -n "$RELEASE_REPO" ] || {
             echo "packaging/app.env names no RELEASE_REPO to publish in" >&2
+            exit 1
+          }
+          # Run again after the tag has been moved or taken away, this still
+          # has the program the tag was on before: that is not published.
+          tagged=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" \
+            "refs/tags/$GITHUB_REF_NAME^{}" | tail -1 | cut -f1)
+          [ "$tagged" = "$GITHUB_SHA" ] || {
+            echo "$GITHUB_REF_NAME is on ${tagged:-nothing} now, not on $GITHUB_SHA" >&2
             exit 1
           }
           gh release create "$GITHUB_REF_NAME" --repo "$RELEASE_REPO" \
