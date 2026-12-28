@@ -96,7 +96,8 @@ fn keep<K: PartialEq>(
 /// What the last frame drew, for diagnostics.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Drawn {
-    spans: usize,
+    /// Of what hangs along the top; none, if nobody has looked yet.
+    spans: Option<usize>,
     sides: usize,
     planter: Option<(f32, f32)>,
     lying: usize,
@@ -404,15 +405,15 @@ impl Workspace {
             }
         }
         // The petals, unless they hang; and a heart that changes, if there are
-        // any (the last frame drew the string) and no petals draw it often
-        // enough.
+        // any (the last frame drew the string, or this is the first for a while)
+        // and no petals draw it often enough.
         let mut wait = match dressing.hang {
             true => f64::INFINITY,
             false => petals::next(dressing.drifted, sky),
         };
         if look == Look::Hearts
             && (dressing.hang || dressing.falling.is_empty())
-            && dressing.drawn.borrow().spans > 0
+            && dressing.drawn.borrow().spans != Some(0)
             && dressing.aglow.is_none()
         {
             wait = wait.min((strand::next_change(at) - at) as f64 / 1000.0);
@@ -487,7 +488,7 @@ impl Workspace {
                 out.push((tile, TileParams { opacity, ..params }));
             }
         }
-        dressing.drawn.borrow_mut().spans = out.len();
+        dressing.drawn.borrow_mut().spans = Some(out.len());
         out
     }
 
@@ -628,7 +629,7 @@ impl Workspace {
         format!(
             "valentine: {}, day {day}: {} spans along the top; {hung}; {} petals in sight of {} in the air{}; seen for {:.1}s, looked at again in {:.1}s; {} pictures made",
             look.title(),
-            drawn.spans,
+            drawn.spans.unwrap_or(0),
             drawn.petals,
             dressing.falling.len(),
             if dressing.hang { ", hanging" } else { "" },
@@ -758,5 +759,45 @@ mod tests {
             assert_ne!(w.dressing.falling, there, "{look:?}");
             assert!(w.dressing.drifted < secs + 4.0, "{look:?}");
         }
+    }
+
+    /// Covered and seen again, or dressed up only then: with the petals still, nothing else
+    /// has the window drawn for the hearts.
+    #[test]
+    fn the_paper_hearts_go_on_in_low_power_mode_whatever_came_before() {
+        let Some(mut w) = workspace() else { return };
+        w.season.keep(Some(Today {
+            season: Season::Valentines,
+            day: 9,
+        }));
+        w.options.config.valentine = true;
+        w.options.config.valentine_look = Look::Hearts;
+        w.options.config.pet = false;
+        w.set_viewport((1200, 800), 1.0, 28.0).unwrap();
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        w.low_power = true;
+        let soon = |w: &mut Workspace| {
+            let now = Instant::now();
+            let next = w.tend_valentine(now);
+            next.is_some_and(|at| at < now + Duration::from_secs(10))
+        };
+        // The first frame there is.
+        assert!(soon(&mut w));
+        w.render(&to).unwrap();
+        assert!(w.dressing.drawn.borrow().spans > Some(0) && soon(&mut w));
+        // Covered, for nothing; and then again.
+        w.set_window_visible(false);
+        w.render(&to).unwrap();
+        assert!(!soon(&mut w));
+        w.set_window_visible(true);
+        assert!(soon(&mut w));
+        w.render(&to).unwrap();
+        assert!(soon(&mut w));
+        // With no room for the string nothing is asked for.
+        w.set_viewport((1200, 800), 1.0, 0.0).unwrap();
+        w.render(&to).unwrap();
+        w.render(&to).unwrap();
+        assert_eq!(w.dressing.drawn.borrow().spans, Some(0));
+        assert!(!soon(&mut w));
     }
 }
