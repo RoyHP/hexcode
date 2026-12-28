@@ -399,8 +399,10 @@ pub struct PumpResult {
     pub pointed_out: bool,
     /// Text the running program asked to put on the clipboard (OSC 52).
     pub clipboard: Option<String>,
-    /// Remote sessions: hook events, each with how long ago it happened.
-    pub hooks: Vec<(Duration, String)>,
+    /// Remote sessions: hook events, each with its number (they are counted
+    /// from 1 for as long as the session is there) and how long ago it
+    /// happened.
+    pub hooks: Vec<(u64, Duration, String)>,
 }
 
 /// State shared with the terminal's effect callbacks.

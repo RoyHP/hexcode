@@ -76,7 +76,7 @@ open is **unread**: a white dot sits on the corner of its preview and its
 title is white. Open it (in either pane, or in a window of its own) and the
 dot is gone; so it is when the session goes back to work. It stays when the
 green aura runs out, and when the app is started again: it is there for as
-long as you have not looked, and Cmd+J still goes to it. A session counts as open while its window has
+long as you have not looked, and Cmd+J goes to those first. A session counts as open while its window has
 the keyboard, so what ends in front while you are in another app is unread
 until you are back.
 
@@ -2004,7 +2004,7 @@ forward and do what they always do there.
 | Cmd+Shift+N | New Claude session in the active session's directory (on its machine), with the remembered options |
 | Cmd+T | New shell session |
 | Cmd+W | Close the active session; in a session's own window, bring it back instead |
-| Cmd+J | Jump to the session that has waited longest (one with a question open first) |
+| Cmd+J | Jump to the session that has waited longest (one you have not opened yet first) |
 | Cmd+1 … Cmd+9 | Show that stack entry (counted from the top) at full size |
 | Cmd+D | Switch between one full-size window and two side by side |
 | Cmd+O | With two windows, move focus to the other; and on round any sessions in windows of their own |

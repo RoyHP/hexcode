@@ -4,6 +4,10 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.10 (2026-12-28)
+  - New: a session that has finished, or asked something, while you did not have it open is marked unread in the stack: a white dot on the corner of its preview, and a white title. Open it and the mark is gone. It stays when the green has run out and when the app is started again, also for sessions on other Macs that finished meanwhile. Cmd+J goes to unread sessions first.
+  - Changed, for Valentine's: in Low Power Mode the petals in the air hang still, as the winter's snow does.
+
 0.17.9 (2026-12-28)
   - Changed, for Valentine's (1 to 15 February): nearly everything that is seen then is drawn anew, and moves better: Cupid, on his cloud as well, and your pet in his place; the hedgehogs, the swans, the lovebirds and the balloon; the letters and the bag that are let go; nine of the thirty sweets; the roses, and what the pet wears. The pigeon is a postman now, with a cap and a bag.
 

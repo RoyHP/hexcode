@@ -90,7 +90,16 @@ fn held_after_restore(read: SavedState, damaged: bool) -> Option<SavedState> {
 /// Whether the list of open sessions is to be written: it is not what the
 /// file is known to hold.
 fn unsaved(held: Option<&SavedState>, open: &SavedState) -> bool {
-    held != Some(open)
+    // (How far each has been heard is another number all the time.)
+    let alike = |a: &SavedState, b: &SavedState| {
+        let but = |state: &SavedState| {
+            let mut state = state.clone();
+            state.sessions.iter_mut().for_each(|one| one.heard = None);
+            state
+        };
+        but(a) == but(b)
+    };
+    !held.is_some_and(|held| alike(held, open))
 }
 
 impl Workspace {
@@ -134,7 +143,6 @@ impl Workspace {
         SavedState {
             sessions,
             split: self.split,
-            left: None,
             // (Of the projects there are sessions in.)
             apart: (self.spellings.apart().into_iter())
                 .filter(|(host, dir)| {
@@ -165,6 +173,7 @@ impl Workspace {
             second,
             restart: None,
             unread: slot.reading.unread(),
+            heard: slot.reading.heard(),
         };
         match &slot.restart {
             Some(restart) => remembered_restarting(as_it_is, restart),
@@ -195,18 +204,13 @@ impl Workspace {
         self.state_saved = Some(Instant::now());
         self.unread_unsaved = None;
         let state = self.saved_state();
-        // (When the app goes, that it was here until now is to be known, if what is there is
-        // known to be all of it.)
+        // (When the app goes, how far each has been heard is to be known, if what is there is
+        // known to be all of it. Until then that alone is no reason to write.)
         let goes = force && self.last_state.is_some();
         if !goes && !unsaved(self.last_state.as_ref(), &state) {
             return;
         }
-        // (When it was written is no reason to write it.)
-        let dated = SavedState {
-            left: Some(SystemTime::now()),
-            ..state.clone()
-        };
-        match dated.save(&file) {
+        match state.save(&file) {
             Ok(()) => {
                 self.last_state = Some(state);
                 self.save_pet(false);
@@ -226,7 +230,6 @@ impl Workspace {
             return 0;
         };
         let (mut state, damaged) = SavedState::load(&file);
-        self.left = state.left.take();
         let read = state.clone();
         // A machine that has been given another name in the settings
         // since, where it is reached being the same: its sessions are
@@ -492,6 +495,7 @@ mod tests {
             second: false,
             restart: None,
             unread: false,
+            heard: None,
         }
     }
 
@@ -502,13 +506,11 @@ mod tests {
         // under a new one: the file must come to say so, or nothing would
         // name a session that is running.
         let read = SavedState {
-            left: None,
             sessions: vec![on_mini(&["--effort", "low"], None)],
             split: false,
             apart: Vec::new(),
         };
         let open = SavedState {
-            left: None,
             sessions: vec![on_mini(&["--effort", "low"], Some("18ee3da9b2229280"))],
             split: false,
             apart: Vec::new(),
@@ -547,7 +549,6 @@ mod tests {
         );
         // That is what the file says, and what the next run reads.
         let state = SavedState {
-            left: None,
             sessions: vec![waiting.clone()],
             split: false,
             apart: Vec::new(),
@@ -614,6 +615,7 @@ mod tests {
             second: false,
             restart: None,
             unread: false,
+            heard: None,
         };
         let restart = |launch: Launch| {
             session_options::restarted(

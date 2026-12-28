@@ -2411,12 +2411,15 @@ gone by at every event of a session (`pumping::take_event`), as several can come
 later one hide what an earlier brought, at the end of every pump and as a frame is made.
 Nothing asks for a frame for it: what brings it about does.
 
-`sessions.json` says which are `unread`, and with `left` when it was written, which is always
-done as the app goes. Sessions on other machines tell again what they told before: what
-happened until then is no news, what happened after it is. A change of what is unread alone
-is written after a minute, with whatever is written before that, or as the app goes: at once
-would be twice for every turn of every session. An unread session counts as waiting (Cmd+J,
-the markers at the ends of the stack) also when its glow has run out.
+`sessions.json` says which are `unread`, and of a session on another machine up to which of
+its events it had been `heard`: its agent counts them, and tells those before again when the
+app has been started. Those are no news, whatever becomes of them; what comes after is. (One
+that is taken in from another machine has been heard up to none.) A change of what is unread
+alone is written after a minute, with whatever is written before that, or as the app goes: at
+once would be twice for every turn of every session. How far each has been heard is no reason
+to write, but as the app goes it always is. After a crash, then, a turn that was read since
+may be marked. An unread session counts as waiting (the markers at the ends of the stack) also
+when its glow has run out, and Cmd+J goes to those first.
 
 ## When a window is drawn
 

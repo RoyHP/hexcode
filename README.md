@@ -58,8 +58,9 @@ that.
   ([how](docs/guide.md#sessions-started-from-another-session)).
 - **Shows who needs you.** A preview glows orange while Claude is working
   and green when it is waiting for you, and says how many subagents the
-  session still has running. Cmd+J jumps to the session that has waited
-  longest. While HexCode is not in front, a notification says which
+  session still has running. One that has finished and that you have not
+  opened since has a white dot. Cmd+J jumps to the session that has waited
+  longest, to those first. While HexCode is not in front, a notification says which
   session has finished or is asking you something, and the Dock icon
   counts them.
 - **Counts down the prompt cache.** The green glow shrinks as the

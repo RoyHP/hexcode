@@ -16,9 +16,25 @@ const DOT: f32 = 13.0;
 const RING: f32 = 2.5;
 const INSIDE: f32 = 1.5;
 
-/// How long after the app went something may seem to have happened that was before: what is
-/// heard from another machine is as old as it was when it was sent.
-const ON_ITS_WAY: Duration = Duration::from_secs(2);
+/// Where an event is from: its number, of a session on another machine (whose agent counts
+/// them), and how old it is.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct From {
+    pub(super) seq: Option<u64>,
+    pub(super) age: Duration,
+}
+
+/// What of a session was heard before this run of the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Before {
+    /// Nothing: it is new, or new here.
+    #[default]
+    Nothing,
+    /// All up to that number.
+    Upto(u64),
+    /// Not known up to where: all that is older than its being here.
+    Since(Instant),
+}
 
 /// What has been heard of a session as it is gone by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,26 +58,41 @@ pub(super) struct Reading {
     unread: bool,
     /// What it was doing when this was last gone by.
     was: Call,
-    /// When the app was last here before this run, for a session it had then: all that is
-    /// older is no news.
-    left: Option<SystemTime>,
+    /// What is no news of it, and whether the last there was of it was that.
+    before: Before,
+    old: bool,
+    /// The number of the last event there was, if they are counted.
+    heard: Option<u64>,
 }
 
 impl Reading {
-    /// Of a session that is brought back, as it was remembered.
-    pub(super) fn remembered(unread: bool, left: SystemTime) -> Self {
+    /// Of a session that is brought back, as it was remembered: whether it was unread, and up
+    /// to which event it had been heard.
+    pub(super) fn remembered(unread: bool, heard: Option<u64>) -> Self {
         Self {
             unread,
             was: Call::Quiet,
-            left: Some(left),
+            before: heard.map_or_else(|| Before::Since(Instant::now()), Before::Upto),
+            old: true,
+            heard,
         }
     }
 
-    /// What an event that happened `when` tells.
-    fn told(&self, event: &HookEvent, when: SystemTime) -> Told {
-        let before = |left: SystemTime| when <= left + ON_ITS_WAY;
+    /// Up to which event it has been heard, for the next run of the app.
+    pub(super) fn heard(&self) -> Option<u64> {
+        self.heard
+    }
+
+    /// What an event tells.
+    fn told(&mut self, event: &HookEvent, from: From) -> Told {
+        self.heard = from.seq.or(self.heard);
+        let old = match self.before {
+            Before::Nothing => false,
+            Before::Upto(last) => from.seq.is_some_and(|seq| seq <= last),
+            Before::Since(then) => from.age > then.elapsed(),
+        };
         match event.name.as_str() {
-            _ if self.left.is_some_and(before) => Told::Old,
+            _ if old => Told::Old,
             "Stop" | "StopFailure" | "PermissionRequest" => Told::Says,
             "SessionStart" if event.source.as_deref() == Some("clear") => Told::Cleared,
             _ => Told::News,
@@ -73,6 +104,10 @@ impl Reading {
     pub(super) fn go_by(&mut self, call: Call, looked: bool, told: Told) -> bool {
         let before = (self.shows(), self.unread);
         let was = std::mem::replace(&mut self.was, call);
+        // (What time alone brings of what is old is old: old word may come piece by piece,
+        // and what it told of be given up on.)
+        self.old = told == Told::Old || told == Told::Nothing && self.old;
+        let told = if self.old { Told::Old } else { told };
         match (call, told) {
             (_, Told::Old) => {}
             (_, Told::Cleared) | (Call::Busy, _) => self.unread = false,
@@ -105,9 +140,9 @@ impl Slot {
         self.reading.go_by(call, looked, told)
     }
 
-    /// The same as an event has been taken in that happened `when`.
-    pub(super) fn read_after(&mut self, event: &HookEvent, when: SystemTime, looked: bool) -> bool {
-        let told = self.reading.told(event, when);
+    /// The same as an event has been taken in.
+    pub(super) fn read_after(&mut self, event: &HookEvent, from: From, looked: bool) -> bool {
+        let told = self.reading.told(event, from);
         self.read_or_not(looked, told)
     }
 }
@@ -206,39 +241,77 @@ mod tests {
         assert!(it.go_by(Call::Quiet, false, Told::Cleared) && !it.unread());
     }
 
+    fn event(name: &str) -> HookEvent {
+        let payload = format!(r#"{{"session_id":"own","hook_event_name":"{name}"}}"#);
+        HookEvent::from_payload(1, payload.as_bytes()).unwrap()
+    }
+
+    /// What a turn does whose two events have these numbers, or are so old.
+    fn turn_of(it: &mut Reading, events: [(Option<u64>, u64); 2]) {
+        let calls = [("UserPromptSubmit", Call::Busy), ("Stop", Call::Done)];
+        for ((name, call), (seq, age)) in calls.into_iter().zip(events) {
+            let age = Duration::from_secs(age);
+            let told = it.told(&event(name), From { seq, age });
+            it.go_by(call, false, told);
+            // (Every event may come by itself, with frames in between.)
+            it.go_by(call, false, Told::Nothing);
+        }
+    }
+
     #[test]
-    fn what_was_so_before_the_app_went_is_no_news_and_what_came_after_is() {
-        let left = SystemTime::now() - Duration::from_secs(1000);
-        let secs = |ago: u64| SystemTime::now() - Duration::from_secs(ago);
-        let event = |name: &str| {
-            let payload = format!(r#"{{"session_id":"own","hook_event_name":"{name}"}}"#);
-            HookEvent::from_payload(1, payload.as_bytes()).unwrap()
+    fn what_was_heard_before_the_app_went_is_no_news_and_what_was_not_is() {
+        let after = |unread: bool, heard: Option<u64>, events| {
+            let mut it = Reading::remembered(unread, heard);
+            turn_of(&mut it, events);
+            it
         };
-        // A turn that began and ended so long ago, for one left read or unread.
-        let turn = |unread: bool, began: u64, ended: u64| {
-            let mut it = Reading::remembered(unread, left);
-            for (name, call, ago) in [
-                ("UserPromptSubmit", Call::Busy, began),
-                ("Stop", Call::Done, ended),
-            ] {
-                let told = it.told(&event(name), secs(ago));
-                it.go_by(call, false, told);
-            }
+        // Whatever their age says: a Mac may have slept, or have another time.
+        for age in [0, 5, 100_000] {
+            let numbered = |a, b| [(Some(a), age), (Some(b), age)];
+            // Heard of all of it: as it was left.
+            assert!(!after(false, Some(9), numbered(8, 9)).shows());
+            assert!(after(true, Some(9), numbered(8, 9)).shows());
+            // Its end was not heard, nor any of it.
+            assert!(after(false, Some(9), numbered(9, 10)).shows());
+            assert!(after(false, Some(9), numbered(10, 11)).shows());
+            // New here: all of it is news.
+            let mut it = Reading::default();
+            turn_of(&mut it, numbered(1, 2));
+            assert!(it.shows());
+        }
+        // Remembered by an app that did not count: what is older than this run is old.
+        assert!(!after(false, None, [(Some(8), 500), (Some(9), 400)]).shows());
+        assert!(after(false, None, [(Some(8), 500), (Some(9), 0)]).shows());
+        // On this Mac nothing is counted, and nothing is told twice.
+        assert!(after(false, None, [(None, 0), (None, 0)]).shows());
+        // The number is kept for the next time, also where nothing is heard this time.
+        assert_eq!(
+            after(false, Some(9), [(Some(8), 0), (Some(12), 0)]).heard(),
+            Some(12)
+        );
+        assert_eq!(Reading::remembered(true, Some(9)).heard(), Some(9));
+    }
+
+    #[test]
+    fn what_becomes_of_old_word_with_time_alone_is_old_as_well() {
+        for unread in [true, false] {
+            // At work by old word, and then given up on.
+            let mut it = Reading::remembered(unread, Some(9));
+            let told = it.told(
+                &event("UserPromptSubmit"),
+                From {
+                    seq: Some(9),
+                    age: Duration::ZERO,
+                },
+            );
+            it.go_by(Call::Busy, false, told);
+            assert!(!it.shows());
             it.go_by(Call::Done, false, Told::Nothing);
-            it.shows()
-        };
-        // All of it while the app was there: as it was left, also if that was a moment before
-        // it went.
-        assert!(!turn(false, 5000, 4000) && turn(true, 5000, 4000));
-        assert!(!turn(false, 1010, 1000) && !turn(false, 1010, 999));
-        // It ended while the app was away, wherever it began; or since.
-        assert!(turn(false, 1100, 900) && turn(false, 800, 700) && turn(false, 800, 5));
-        // Never heard of before (taken in from another machine), all of it is news.
-        let it = Reading::default();
-        assert_eq!(it.told(&event("Stop"), secs(100_000)), Told::Says);
+            assert_eq!(it.shows(), unread);
+        }
         // One that is not heard of (its program is started again) is as it was left.
         for unread in [true, false] {
-            let mut it = Reading::remembered(unread, left);
+            let mut it = Reading::remembered(unread, None);
             it.go_by(Call::Quiet, false, Told::Nothing);
             assert_eq!(it.shows(), unread);
         }
@@ -432,5 +505,88 @@ mod tests {
         w.activate(ids[1]);
         w.pump();
         assert_eq!(w.slot(ids[1]).unwrap().rank(late), 2);
+    }
+
+    #[test]
+    fn it_comes_back_from_the_file_as_it_was_and_is_there_when_the_app_goes() {
+        let Some(mut w) = workspace() else { return };
+        let dir = std::env::temp_dir().join(format!("hexcode-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        w.options.state_dir = Some(dir.clone());
+        w.owner = crate::state::Ownership::claim(&dir);
+        w.set_window_focused(true);
+        let ids = sessions(&mut w, 2);
+        w.activate(ids[0]);
+        // (One that is remembered: what is run by a command is not.)
+        let cwd = Some("/w/tools".into());
+        w.slot_mut(ids[1]).unwrap().launch = Launch::Shell { cwd };
+        let file = w.sessions_file().unwrap();
+        let there = || {
+            let (state, damaged) = SavedState::load(&file);
+            assert!(!damaged);
+            let of = |saved: &Saved| (saved.unread, saved.heard);
+            state.sessions.iter().map(of).collect::<Vec<_>>()
+        };
+        let written = |w: &mut Workspace, goes: bool| {
+            (w.state_dirty, w.state_saved) = (true, None);
+            w.save_state(goes);
+        };
+        written(&mut w, false);
+        assert_eq!(there(), [(false, None)]);
+        // How far it has been heard is written when the app goes, or something else is.
+        let slot = w.slot_mut(ids[1]).unwrap();
+        slot.reading.told(
+            &event("StatusLine"),
+            From {
+                seq: Some(6),
+                age: Duration::ZERO,
+            },
+        );
+        written(&mut w, false);
+        assert_eq!(there(), [(false, None)]);
+        written(&mut w, true);
+        assert_eq!(there(), [(false, Some(6))]);
+        // That it is unread is written after a while.
+        turn(&mut w, ids[1]);
+        w.pump();
+        assert_eq!(there(), [(false, Some(6))]);
+        w.unread_unsaved = Instant::now().checked_sub(Duration::from_secs(61));
+        w.state_saved = None;
+        w.pump();
+        assert_eq!(there(), [(true, Some(6))]);
+        // And so it is brought back.
+        let (state, _) = SavedState::load(&file);
+        let argv = ["/bin/cat", "-"].map(str::to_owned).to_vec();
+        let again = Launch::Command { argv, cwd: None };
+        let id = w
+            .spawn_behind(again, Some(&state.sessions[0]), None)
+            .unwrap();
+        assert_eq!(unread(&w), [ids[1], id]);
+        assert_eq!(w.slot(id).unwrap().reading.heard(), Some(6));
+        // What ended there and stays to be read is not waited on.
+        let slot = w.slot_mut(id).unwrap();
+        assert_eq!(slot.rank(Instant::now()), 0);
+        slot.exited = true;
+        assert_eq!(slot.rank(Instant::now()), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn going_to_the_next_that_waits_comes_to_each_that_is_unread_once() {
+        let Some(mut w) = workspace() else { return };
+        w.set_window_focused(true);
+        let ids = sessions(&mut w, 5);
+        w.activate(ids[0]);
+        for id in &ids[1..] {
+            turn(&mut w, *id);
+        }
+        let mut gone_to = Vec::new();
+        for _ in 1..5 {
+            w.activate_next_awaiting();
+            w.pump();
+            gone_to.push(w.active.unwrap());
+        }
+        assert_eq!(gone_to, ids[1..]);
+        assert!(unread(&w).is_empty());
     }
 }

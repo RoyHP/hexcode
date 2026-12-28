@@ -139,7 +139,7 @@ struct Shared {
     output: Mutex<VecDeque<Chunk>>,
     /// Bytes waiting in `output`.
     pending: AtomicUsize,
-    hooks: Mutex<Vec<(Duration, String)>>,
+    hooks: Mutex<Vec<(u64, Duration, String)>>,
     state: AtomicU8,
     /// The session ended; holds its exit code if known.
     exit: Mutex<Option<Option<u32>>>,
@@ -2105,7 +2105,7 @@ impl RemoteLink {
 
     /// Hook events received since the last call, each with how long ago it
     /// happened on the remote machine.
-    pub fn take_hooks(&self) -> Vec<(Duration, String)> {
+    pub fn take_hooks(&self) -> Vec<(u64, Duration, String)> {
         self.shared
             .hooks
             .lock()
@@ -2819,11 +2819,12 @@ impl Worker {
                     Frame::Hook(notice) => {
                         if notice.seq > self.hook_seq {
                             self.hook_seq = notice.seq;
+                            let seq = notice.seq;
                             let joined = self.joined.map(|at| at.elapsed());
-                            if let Some(event) = passed_on(notice, joined)
+                            if let Some((age, event)) = passed_on(notice, joined)
                                 && let Ok(mut hooks) = self.shared.hooks.lock()
                             {
-                                hooks.push(event);
+                                hooks.push((seq, age, event));
                             }
                             (self.waker)();
                         }

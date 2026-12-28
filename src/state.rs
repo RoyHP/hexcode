@@ -11,7 +11,7 @@ use std::{
     io::Write,
     os::fd::AsRawFd,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -48,6 +48,8 @@ pub struct Saved {
     pub restart: Option<Vec<String>>,
     /// It had something to say that its user had not opened yet (see `workspace::unread`).
     pub unread: bool,
+    /// Up to which of its events it had been heard, of a session on another machine.
+    pub heard: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -59,8 +61,6 @@ pub struct SavedState {
     /// small letters, each by its machine's host and in any capitals (see
     /// `workspace::spelling`).
     pub apart: Vec<(String, String)>,
-    /// When this was written, to the second: the app was here until then.
-    pub left: Option<SystemTime>,
 }
 
 /// Arguments for `claude` without the ones that pick a conversation or make
@@ -165,6 +165,9 @@ impl Saved {
         if self.unread {
             fields.insert("unread".into(), json!(true));
         }
+        if let Some(heard) = self.heard {
+            fields.insert("heard".into(), json!(heard));
+        }
         Some(entry)
     }
 
@@ -243,6 +246,7 @@ impl Saved {
             second: flag("second"),
             restart,
             unread: flag("unread"),
+            heard: entry.get("heard").and_then(Value::as_u64),
         })
     }
 }
@@ -261,18 +265,12 @@ impl SavedState {
                 .map(|(host, dir)| json!({ "host": host, "dir": dir }))
                 .collect();
         }
-        let since = |left: SystemTime| left.duration_since(UNIX_EPOCH).ok();
-        if let Some(left) = self.left.and_then(since) {
-            state["left"] = json!(left.as_secs());
-        }
         state
     }
 
     pub fn from_json(value: &Value) -> Self {
         Self {
             split: value.get("split").and_then(Value::as_bool).unwrap_or(false),
-            left: (value.get("left").and_then(Value::as_u64))
-                .and_then(|secs| UNIX_EPOCH.checked_add(Duration::from_secs(secs))),
             sessions: value
                 .get("sessions")
                 .and_then(Value::as_array)
@@ -574,6 +572,7 @@ mod tests {
             second: false,
             restart: None,
             unread: false,
+            heard: None,
         }
     }
 
@@ -724,7 +723,6 @@ mod tests {
     fn the_session_list_survives_a_round_trip() {
         let state = SavedState {
             split: true,
-            left: Some(UNIX_EPOCH + Duration::from_secs(1_798_500_000)),
             apart: vec![("dev@mini.local".into(), "~/work/api".into())],
             sessions: vec![
                 claude(&["--remote-control"]),
@@ -753,6 +751,7 @@ mod tests {
                     project: Some("~/api".into()),
                     active: false,
                     second: true,
+                    heard: Some(41),
                     ..claude(&[])
                 },
             ],
@@ -780,7 +779,6 @@ mod tests {
             ..claude(&[])
         };
         let state = SavedState {
-            left: None,
             split: false,
             apart: Vec::new(),
             sessions: vec![waiting.clone()],
@@ -824,7 +822,6 @@ mod tests {
     #[test]
     fn arbitrary_commands_are_not_saved() {
         let state = SavedState {
-            left: None,
             split: false,
             apart: Vec::new(),
             sessions: vec![Saved {
@@ -953,7 +950,6 @@ mod tests {
         // No file at all is not damage.
         assert_eq!(SavedState::load(&file), (SavedState::default(), false));
         let state = SavedState {
-            left: None,
             split: false,
             apart: Vec::new(),
             sessions: vec![claude(&[])],

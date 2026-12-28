@@ -46,7 +46,8 @@ fn remote_copy(event: &str, age: Duration, wanted: bool) -> Option<String> {
 /// events its status is told by.
 ///
 /// `clipboard` is what its program asked its terminal to copy, and
-/// `events` what a session on another machine sent, each with its age.
+/// `events` what a session on another machine sent, each with its number
+/// and its age.
 /// Word of a copy among those is no event of the session's status, and is
 /// taken out here whether or not anything is done about it: what tracks
 /// the status never sees it. A copy is given only if it may be made (see
@@ -55,18 +56,18 @@ fn sort_out(
     remote: bool,
     remote_clipboard: bool,
     clipboard: Option<String>,
-    events: Vec<(Duration, String)>,
-) -> (Option<String>, Vec<(Duration, String)>) {
+    events: Vec<(u64, Duration, String)>,
+) -> (Option<String>, Vec<(u64, Duration, String)>) {
     let copies = copies_here(remote, remote_clipboard);
     let mut copy = clipboard.filter(|_| copies);
     let mut status = Vec::with_capacity(events.len());
-    for (age, event) in events {
+    for (seq, age, event) in events {
         if protocol::is_clipboard_event(event.as_bytes()) {
             if let Some(text) = remote_copy(&event, age, copies) {
                 copy = Some(text);
             }
         } else {
-            status.push((age, event));
+            status.push((seq, age, event));
         }
     }
     (copy, status)
@@ -89,7 +90,7 @@ fn take_event(
     usage: &mut Usage,
     event: &HookEvent,
     at: Instant,
-    when: SystemTime,
+    from: unread::From,
     looked: bool,
 ) -> Option<(bool, bool, bool)> {
     let said = crate::whose::Said {
@@ -128,7 +129,7 @@ fn take_event(
     }
     let (dirty, shown) = slot.apply_seen(event, at);
     // (At every event: of several that come at once a later may hide what an earlier brought.)
-    let read = slot.read_after(event, when, looked);
+    let read = slot.read_after(event, from, looked);
     Some((dirty, seen || shown || read, read))
 }
 
@@ -180,9 +181,9 @@ impl Workspace {
             return false;
         };
         let was = slot.tracker.busy();
-        let ago = Instant::now().saturating_duration_since(at);
-        let when = SystemTime::now() - ago;
-        let taken = take_event(slot, &mut self.usage, event, at, when, looked);
+        let age = Instant::now().saturating_duration_since(at);
+        let from = unread::From { seq: None, age };
+        let taken = take_event(slot, &mut self.usage, event, at, from, looked);
         let Some((dirty, seen, read)) = taken else {
             return false;
         };
@@ -295,7 +296,7 @@ impl Workspace {
             // Status events from a session on another machine arrive with
             // their age, so a status reached while disconnected is dated
             // from when it really happened.
-            for (age, payload) in events {
+            for (seq, age, payload) in events {
                 // Word that another session was started on its machine
                 // is none of this session's status (see `adopt`).
                 if self.adopting.hears(slot.machine(), &payload) {
@@ -304,8 +305,11 @@ impl Workspace {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.busy();
-                    let when = SystemTime::now() - age;
-                    let taken = take_event(slot, &mut self.usage, &event, at, when, looked);
+                    let from = unread::From {
+                        seq: Some(seq),
+                        age,
+                    };
+                    let taken = take_event(slot, &mut self.usage, &event, at, from, looked);
                     let (dirty, seen, read) = taken.unwrap_or_default();
                     if read {
                         self.unread_unsaved.get_or_insert_with(Instant::now);
@@ -727,16 +731,19 @@ mod tests {
         let status = r#"{"hook_event_name":"StatusLine","name":"Clipboard"}"#.to_owned();
         let (now, old) = (Duration::ZERO, Duration::from_secs(61));
         let broken = copy("cut short").replace("\"}", "");
-        let events = |with: &[(Duration, String)]| -> Vec<(Duration, String)> {
+        // (Each with a number, which it keeps.)
+        let numbered = |(age, event): (Duration, String)| (age.as_secs() + 7, age, event);
+        let events = |with: &[(Duration, String)]| -> Vec<(u64, Duration, String)> {
             let mut events = vec![(old, stop.clone())];
             events.extend(with.iter().cloned());
             events.push((now, status.clone()));
-            events
+            events.into_iter().map(numbered).collect()
         };
         // Whatever comes with them, the events for the session's status
         // are those that are not word of a copy, each with its age, in
         // the order they came.
-        let for_status = vec![(old, stop.clone()), (now, status.clone())];
+        let for_status = [(old, stop.clone()), (now, status.clone())];
+        let for_status: Vec<_> = for_status.into_iter().map(numbered).collect();
         // On another Mac, with such copies wanted: the copy is made, and
         // is no event.
         let (made, left) = sort_out(true, true, None, events(&[(now, copy("one"))]));
@@ -778,7 +785,7 @@ mod tests {
         assert!(
             for_status
                 .iter()
-                .all(|(_, event)| !protocol::is_clipboard_event(event.as_bytes()))
+                .all(|(.., event)| !protocol::is_clipboard_event(event.as_bytes()))
         );
     }
 

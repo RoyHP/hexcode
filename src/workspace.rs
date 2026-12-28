@@ -338,8 +338,6 @@ pub struct Workspace {
     unread_dot: TileGpu,
     /// Since when what is unread is another than the file of sessions says.
     unread_unsaved: Option<Instant>,
-    /// When the app was last here before this run, as that file says.
-    left: Option<SystemTime>,
     /// The new-session panel, when open, and its rendered form.
     launcher: Option<Launcher>,
     /// The canned-prompt picker, when open. It shares the launcher's
@@ -597,7 +595,6 @@ impl Workspace {
             new_button,
             unread_dot,
             unread_unsaved: None,
-            left: None,
             launcher: None,
             prompts: None,
             settings: None,

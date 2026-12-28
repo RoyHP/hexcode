@@ -182,6 +182,25 @@ fn wanted(id: &str, here: &[String], ending: &[(String, String)]) -> bool {
     !here.iter().any(|known| known == id) && !ending.iter().any(|(_, known)| known == id)
 }
 
+/// A session that was found on another machine, as one that is to be brought back.
+fn as_saved(launch: &Launch, found: &Adopted) -> Saved {
+    Saved {
+        launch: launch.clone(),
+        remote_id: Some(found.id.clone()),
+        claude_session: found.claude_session.clone(),
+        // Until the session itself says there is something in it.
+        resumable: false,
+        title: found.name.clone(),
+        project: None,
+        active: false,
+        second: false,
+        restart: None,
+        // (Nobody has looked at it here: all it has said is news, from its first event on.)
+        unread: false,
+        heard: Some(0),
+    }
+}
+
 impl Workspace {
     /// The sessions on other machines that are open here, each by its
     /// machine's address and its name there.
@@ -430,23 +449,11 @@ impl Workspace {
         }
         let launch = Launch::Remote {
             machine: machine.clone(),
-            dir: found.dir,
-            args: found.args,
+            dir: found.dir.clone(),
+            args: found.args.clone(),
             shell: false,
         };
-        let saved = Saved {
-            launch: launch.clone(),
-            remote_id: Some(found.id.clone()),
-            claude_session: found.claude_session,
-            // Until the session itself says there is something in it.
-            resumable: false,
-            title: found.name,
-            project: None,
-            active: false,
-            second: false,
-            restart: None,
-            unread: false,
-        };
+        let saved = as_saved(&launch, &found);
         // Joined, and never started: if it has gone since the machine
         // was asked, that is what there is to say of it. (As for a
         // session looked for at another address than it was started at.)
@@ -455,10 +462,6 @@ impl Workspace {
         self.moved.retain(|id| *id != found.id);
         match started {
             Ok(id) => {
-                // (Nobody has looked at it here: whatever it said is news, however old.)
-                if let Some(slot) = self.slot_mut(id) {
-                    slot.reading = unread::Reading::default();
-                }
                 self.adopting.here.push(found.id.clone());
                 // Noted as taken in, among those still held.
                 let mut held = held;
@@ -526,6 +529,22 @@ mod tests {
         assert!(!wanted(id, &[], &ending));
         // Another session is another session.
         assert!(wanted("00ab12", &[id.to_owned()], &ending));
+    }
+
+    #[test]
+    fn whatever_a_session_that_is_taken_in_has_said_is_news() {
+        let found = Adopted {
+            id: "18ee3da9b2229280".to_owned(),
+            dir: "~/shop".to_owned(),
+            args: Vec::new(),
+            name: Some("Cart".to_owned()),
+            claude_session: None,
+        };
+        let saved = as_saved(&Launch::Shell { cwd: None }, &found);
+        // (Its events are counted from 1.)
+        assert_eq!((saved.unread, saved.heard), (false, Some(0)));
+        assert_eq!(saved.remote_id.as_deref(), Some("18ee3da9b2229280"));
+        assert_eq!(saved.title.as_deref(), Some("Cart"));
     }
 
     #[test]

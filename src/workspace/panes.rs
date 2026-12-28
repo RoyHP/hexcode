@@ -162,7 +162,8 @@ impl Workspace {
         }
     }
 
-    /// Jump to the session that has been waiting for input the longest.
+    /// Jump to the session that has been waiting for input the longest, one that is unread
+    /// before any that is not.
     pub fn activate_next_awaiting(&mut self) {
         if let Some(id) = self.next_to_jump() {
             self.activate(id);
@@ -175,6 +176,15 @@ impl Workspace {
         // ended while their subagents work on: these will carry on by
         // themselves, and are only gone to when nothing else waits.
         let now = Instant::now();
+        // What has not been opened yet goes before what has: that is marked no
+        // more once it has been gone to, so each is come to in turn.
+        let unread = self
+            .slots
+            .iter()
+            .filter(|s| !self.in_view(s.session.id) && !s.exited && !s.offline())
+            .filter(|s| s.reading.shows())
+            .min_by_key(|s| s.tracker.since())
+            .map(|s| s.session.id);
         // One not already on screen: those need no finding.
         let fresh = self
             .slots
@@ -192,7 +202,8 @@ impl Workspace {
         // the longest-waiting each time would go back and forth between
         // two of them. So it would between those waiting on subagents,
         // which are not answered when gone to: they too are taken in turn.
-        fresh
+        unread
+            .or(fresh)
             .or_else(|| self.next_awaiting(false))
             .or_else(|| self.next_awaiting(true))
     }
