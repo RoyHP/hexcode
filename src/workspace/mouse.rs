@@ -287,12 +287,10 @@ impl Workspace {
     /// What the note about the link pointed at should say, if a note is
     /// called for: the link's text is not its target.
     pub(super) fn link_note_wanted(&self) -> Option<String> {
-        let link = self.pointer_link().filter(|link| link.masked())?;
+        let link = self.pointer_link()?;
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
         let room = (self.layout.tile.0 - 12.0 * self.scale) / cell.max(1.0);
-        // A blank cell either side of the words.
-        let room = (room as usize).clamp(8, 200) - 2;
-        Some(format!(" {} ", links::note(&link.target, room)))
+        copying::link_note(link, room as usize)
     }
 
     /// Where the note about a link sits: in the bottom-left corner of the
@@ -884,12 +882,15 @@ impl Workspace {
         if pressed {
             self.user_acts();
         }
-        let mods = self.mods;
         // The sleigh flies over everything there is, and so does a press on
         // it while it has a present to give.
         if pressed && self.press_on_santa(button, Instant::now()) {
             // (A press still kept back had its release go astray.)
             self.clicks.cancel();
+            return;
+        }
+        if !pressed && self.release_told(button) {
+            self.armed_heard();
             return;
         }
         // A picture open over the window: a click beside it closes it,
@@ -1072,26 +1073,33 @@ impl Workspace {
             {
                 slot.session.select_release(local.x, local.y);
             }
-        } else if let Some(at) = self.mouse_held.iter().position(|held| *held == button) {
-            self.mouse_held.remove(at);
-            self.mouse_captured = !self.mouse_held.is_empty();
-            let guard_on = self.options.config.billing_guard;
-            if let Some(local) = self.active_point(self.mouse, true)
-                && let Some(slot) = self.active_slot_mut()
-            {
-                let leave = slot.leave(guard_on, Sent::Passing);
-                slot.session.mouse(
-                    MouseInput {
-                        action: MouseAction::Release,
-                        button: Some(button),
-                        mods,
-                        x: local.x,
-                        y: local.y,
-                    },
-                    leave,
-                );
-            }
         }
+    }
+
+    /// A button came up that went down in the focused terminal, whose program was told
+    /// so: it is told of this too, whatever has opened over the window since.
+    fn release_told(&mut self, button: MouseButton) -> bool {
+        let Some(at) = self.mouse_held.iter().position(|held| *held == button) else {
+            return false;
+        };
+        self.mouse_held.remove(at);
+        self.mouse_captured = !self.mouse_held.is_empty();
+        let mods = self.mods;
+        let guard_on = self.options.config.billing_guard;
+        if let Some(local) = self.active_point(self.mouse, true)
+            && let Some(slot) = self.active_slot_mut()
+        {
+            let leave = slot.leave(guard_on, Sent::Passing);
+            let release = MouseInput {
+                action: MouseAction::Release,
+                button: Some(button),
+                mods,
+                x: local.x,
+                y: local.y,
+            };
+            slot.session.mouse(release, leave);
+        }
+        true
     }
 
     /// Whether the title bar has been double-clicked since last asked.

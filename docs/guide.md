@@ -811,8 +811,9 @@ runs over) or a web address written out in the text: one that begins
 `http://` or `https://`, or one written the short way, beginning `www.`
 (`www.example.org`), which is opened over `https`. Pointing at one
 underlines all of it and turns the pointer into
-a hand; when a link's text is not the address it goes to, the address is
-shown in the bottom-left corner of the terminal for as long as you point.
+a hand, and a note in the bottom-left corner of the terminal says for as long
+as you point that a right click copies it; when a link's text is not the
+address it goes to, the note has the address first.
 The link opens when you let go, at once, and the click goes no further: a
 program that has taken the mouse is not told of it. Dragging from a link
 selects text as it would anywhere else, and so does a click with Shift
@@ -827,9 +828,10 @@ path of a file, without the line after it. What is not a link can be copied in
 the same way, as it is written: a path in a session on another Mac or over
 `ssh`, or of a file that is not there, and an address no click opens
 (`ssh://studio/work`, `git@example.com:shop/web.git`, `localhost:8080/cart`).
-All of it is copied or nothing, also where it was broken over rows; where some
-of a path is missing on the screen, the note says that it was not copied. (A
-path ends at a space, though its file's name may not.) The program in the
+All of it is copied or nothing: a path is followed over the rows it was broken
+over at the window's edge, and where some of it may be cut off, the note says
+that it was not copied. (A path ends at a space, though its file's name may not,
+and at the edge of a table or a frame.) The program in the
 terminal is told nothing of such a click. One that has taken the mouse, an
 editor say, keeps the right button on what is no link; hold Shift to copy
 there.

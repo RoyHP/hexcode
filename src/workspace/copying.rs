@@ -18,7 +18,7 @@ use crate::links::Copying;
 /// How long the note stays.
 const SAID_FOR: Duration = Duration::from_millis(1800);
 const MARK: &str = " \u{2713} Copied ";
-const CUT_OFF: &str = " Not copied: the path is cut off on the screen ";
+const CUT_OFF: &str = " Not copied: part of this path may be cut off ";
 /// What is around the words, in points, and how far from the pointer's row that ends.
 const PAD: f32 = 5.0;
 const CLEAR: f32 = 4.0;
@@ -176,6 +176,26 @@ fn cells_of(copied: &Copying, across: usize) -> (Vec<Cell>, u16, String) {
     (cells, cols, words)
 }
 
+/// The note in the corner about the link pointed at, in so many cells: where it goes,
+/// if its text does not say, and what the right button does, where there is room.
+pub(super) fn link_note(link: &links::Link, across: usize) -> Option<String> {
+    const HINT: &str = "right-click to copy";
+    let room = across.clamp(8, 200) - 2;
+    let to = link.masked().then(|| links::note(&link.target, room));
+    let hint = to
+        .as_ref()
+        .map_or(0, |to| crate::session::text_cells(to) + 3)
+        + HINT.len()
+        <= room;
+    let copies = matches!(links::copied(&link.target), Some(Copying::Text(_)));
+    match (to, hint && copies) {
+        (Some(to), true) => Some(format!(" {to} \u{b7} {HINT} ")),
+        (Some(to), false) => Some(format!(" {to} ")),
+        (None, true) => Some(format!(" {HINT} ")),
+        (None, false) => None,
+    }
+}
+
 /// What a right click where the pointer is comes to in a session's terminal, which
 /// has been told where that is. A program that has the mouse keeps the click on words
 /// that are no link: it may have a menu of its own there. Claude Code has none, and
@@ -186,17 +206,7 @@ pub(super) fn wanted(slot: &Slot, shift: bool) -> Option<Copying> {
         return Some(Copying::Text(path));
     }
     if let Some(link) = session.pointer_link() {
-        let copied = links::copied(&link.target)?;
-        // (An address a program broke over rows is a link as far as its row goes.)
-        let whole = (link.shown.trim() == link.target)
-            .then(|| session.written_there())
-            .flatten();
-        return match (whole, &copied) {
-            (Some(Copying::Text(whole)), Copying::Text(row)) if whole.starts_with(row.as_str()) => {
-                Some(Copying::Text(whole))
-            }
-            _ => Some(copied),
-        };
+        return links::copied(&link.target);
     }
     let told = links::to_program(session.wants_mouse(), shift) && !slot.is_claude();
     if told { None } else { session.written_there() }
@@ -584,6 +594,35 @@ mod tests {
         assert_eq!(desk.clicks(win, "these words"), None);
         desk.w.pops.focused_at(desk.id, None);
         assert!(desk.clicks(win, "these words").is_some());
+    }
+
+    #[test]
+    fn pointing_at_a_link_says_that_it_can_be_copied_where_there_is_room() {
+        let link = |target: &str, shown: &str| links::Link {
+            target: target.to_owned(),
+            spans: Vec::new(),
+            shown: shown.to_owned(),
+        };
+        let far = link("https://example.com/far", "these words");
+        let said = |link: &links::Link, across| link_note(link, across);
+        let hint = Some(" https://example.com/far \u{b7} right-click to copy ".to_owned());
+        assert_eq!(said(&far, 80), hint);
+        assert_eq!(said(&far, 47), hint);
+        // Where it goes is said before that.
+        let to = Some(" https://example.com/far ".to_owned());
+        assert_eq!(said(&far, 46), to);
+        let plain = link("https://example.com/far", "https://example.com/far");
+        let hint = Some(" right-click to copy ".to_owned());
+        assert_eq!(said(&plain, 80), hint);
+        assert_eq!(said(&plain, 21), hint);
+        assert_eq!(said(&plain, 20), None);
+        // Not of one that copies nothing.
+        let odd = link("mailto:?subject=Hi", "mailto:?subject=Hi");
+        assert_eq!(said(&odd, 80), None);
+        let rows = ["shots/tag-under".to_owned(), "the-window.png".to_owned()];
+        let path = crate::pictures::gaps::joined(&rows, true, "(3KB)");
+        let cut_off = link(&crate::pictures::to_target(&path), "shots/tag-under");
+        assert_eq!(said(&cut_off, 80), None);
     }
 
     #[test]

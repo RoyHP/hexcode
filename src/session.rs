@@ -2389,7 +2389,9 @@ impl Session {
             Written::Run(_) | Written::Nothing => {}
         }
         let (row, read) = self.kept_from(y);
-        let text = links::find_written(row, usize::from(x), read)?;
+        let links::Copying::Text(text) = links::find_written(row, usize::from(x), read)? else {
+            return Some(links::Copying::CutOff);
+        };
         let here = (!self.file_bases.is_empty())
             .then(|| self.on_disk(&text))
             .flatten();

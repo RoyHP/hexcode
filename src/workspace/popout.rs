@@ -1801,14 +1801,10 @@ impl PopOut {
             said.draw(&mut self.term, gpu, scene, encoder, within);
         }
         // Where the link pointed at goes, when its text does not say.
-        let wanted = slot
-            .session
-            .pointer_link()
-            .filter(|link| link.masked())
-            .map(|link| {
-                let room = p.label_cols(p.tile.0 - 12.0 * self.scale, cell);
-                format!(" {} ", links::note(&link.target, room.clamp(8, 200) - 2))
-            });
+        let wanted = slot.session.pointer_link().and_then(|link| {
+            let room = p.label_cols(p.tile.0 - 12.0 * self.scale, cell);
+            copying::link_note(link, room)
+        });
         match wanted {
             None => self.link_note = None,
             Some(text) if self.link_note.as_ref().is_some_and(|l| l.text == text) => {}
@@ -3248,6 +3244,9 @@ impl Workspace {
     /// A mouse button went down or came up in a session's own window.
     fn pop_mouse_button(&mut self, id: SessionId, button: MouseButton, pressed: bool) {
         let guard_on = self.options.config.billing_guard;
+        if !pressed && self.pop_release_told(id, button) {
+            return;
+        }
         if self.viewer_button(Win::Pop(id), button, pressed) {
             return;
         }
@@ -3358,23 +3357,33 @@ impl Workspace {
             if let Some(local) = pop.term_point(pop.mouse, true) {
                 slot.session.select_release(local.x, local.y);
             }
-        } else if let Some(at) = pop.held.iter().position(|held| *held == button) {
-            pop.held.remove(at);
-            pop.captured = !pop.held.is_empty();
-            if let Some(local) = pop.term_point(pop.mouse, true) {
-                let leave = slot.leave(guard_on, Sent::Passing);
-                slot.session.mouse(
-                    MouseInput {
-                        action: MouseAction::Release,
-                        button: Some(button),
-                        mods: pop.mods,
-                        x: local.x,
-                        y: local.y,
-                    },
-                    leave,
-                );
-            }
         }
+    }
+
+    /// As in the main window: a button came up that the program was told went down.
+    fn pop_release_told(&mut self, id: SessionId, button: MouseButton) -> bool {
+        let guard_on = self.options.config.billing_guard;
+        let Some((pop, slot)) = self.pop_parts(id) else {
+            return false;
+        };
+        let Some(at) = pop.held.iter().position(|held| *held == button) else {
+            return false;
+        };
+        pop.held.remove(at);
+        pop.captured = !pop.held.is_empty();
+        pop.redraw = true;
+        if let Some(local) = pop.term_point(pop.mouse, true) {
+            let leave = slot.leave(guard_on, Sent::Passing);
+            let release = MouseInput {
+                action: MouseAction::Release,
+                button: Some(button),
+                mods: pop.mods,
+                x: local.x,
+                y: local.y,
+            };
+            slot.session.mouse(release, leave);
+        }
+        true
     }
 
     /// How high a line of a session's own window is, in physical pixels.
