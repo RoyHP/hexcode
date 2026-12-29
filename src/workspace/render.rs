@@ -242,9 +242,8 @@ impl Workspace {
             sooner(at);
         }
         // What a right click copied is said for a moment.
-        match self.said.as_ref().map(|said| said.until(self.active, now)) {
-            Some(Some(until)) => sooner(until),
-            _ => self.said = None,
+        if let Some(at) = self.tend_said(now) {
+            sooner(at);
         }
         // The line that shows how far a stack is scrolled stays a moment
         // after it last moved, then fades.
@@ -835,7 +834,6 @@ impl Workspace {
         if let Some((note, params)) = self.link_note_params() {
             tiles.push((&note.tile, params));
         }
-        tiles.extend(self.said_tiles().into_iter().flatten());
         self.add_pet_bubble(&mut tiles);
         // Its buttons appear on the preview the pointer is over, cut
         // off where the preview is.
@@ -905,6 +903,8 @@ impl Workspace {
                 .chain(self.shelf_tiles())
                 // (An open picture, or the preview of one, over that.)
                 .chain(self.viewer.tiles(canvas))
+                // (What a right click copied over the preview of that.)
+                .chain(self.said_tiles().into_iter().flatten())
                 .chain(over)
                 .chain(self.nose_glow(now)),
             self.santa_tile(now),

@@ -306,6 +306,8 @@ Testing (no window):
                        the Finder: a clipboard made up, never the real
                        one) | paste-slow:MS (which takes that long to be
                        read from then on) |
+                       copy:TEXT (click with the right button where that
+                       is written: a link is copied) |
                        view:PATH (click a picture's path where it is
                        written on screen) | hover:PATH (rest the pointer
                        on it) | view:next | view:prev | view:open |

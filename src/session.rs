@@ -2102,15 +2102,14 @@ impl Session {
     /// the terminal has kept, not only in what is on screen: the end of a
     /// path at the top is not one by itself.
     fn written(&self, x: u16, y: u16) -> crate::pictures::Written {
-        use crate::pictures::{ROWS_BACK, Written};
+        use crate::pictures::Written;
         let remote = matches!(self.backend, Backend::Remote(_));
         if !remote && self.file_bases.is_empty() {
             return Written::Nothing;
         }
-        let (top, _) = viewport(&self.term);
-        let above = top.min(ROWS_BACK);
-        let read = |row: usize| self.kept_row_text(top - above + row);
-        let mut found = crate::pictures::written(above + usize::from(y), usize::from(x), read);
+        let (row, read) = self.kept_from(y);
+        let above = row - usize::from(y);
+        let mut found = crate::pictures::written(row, usize::from(x), read);
         if let Written::Marked(text) | Written::Run(text) = &mut found {
             text.spans.retain_mut(|span| {
                 let shown = usize::from(span.row).checked_sub(above);
@@ -2368,27 +2367,43 @@ impl Session {
         })
     }
 
-    /// The path at the pointer where there is no link: one a program declared, or
-    /// with `words` one that is only written there, as it is written. It may be of
-    /// a file on another machine, or of none.
-    pub fn written_path(&self, words: bool) -> Option<String> {
+    /// The path of a file that a program declared where the pointer is, whatever
+    /// words are there.
+    pub fn declared_path(&self) -> Option<String> {
+        let (x, y) = self.pointer_cell?;
+        links::declared_path(&self.cell_target(x, y)?)
+    }
+
+    /// What is written where the pointer is that can be copied though it is no link:
+    /// the path of a file on another machine, say, or of none. As it is written; but
+    /// where there is such a file on this Mac, its whole path.
+    pub fn written_there(&self) -> Option<links::Copying> {
         use crate::pictures::Written;
         let (x, y) = self.pointer_cell?;
-        let declared = self
-            .cell_target(x, y)
-            .and_then(|target| links::declared_path(&target));
-        if declared.is_some() || !words {
-            return declared;
-        }
-        let text = match self.written(x, y) {
-            // (Of a path that is broken over rows, no part is a path.)
-            Written::Part => return None,
-            Written::Marked(text) | Written::Run(text) => text,
-            Written::Nothing => {
-                links::find_path(usize::from(y), usize::from(x), |row| self.row_text(row))?
+        let (row, read) = self.kept_from(y);
+        match crate::pictures::written(row, usize::from(x), read) {
+            Written::Part => return Some(links::Copying::CutOff),
+            Written::Marked(text) => {
+                return links::copied(&crate::pictures::to_target(&text.path));
             }
-        };
-        links::copied(&crate::pictures::to_target(&text.path))
+            Written::Run(_) | Written::Nothing => {}
+        }
+        let (row, read) = self.kept_from(y);
+        let text = links::find_written(row, usize::from(x), read)?;
+        let here = (!self.file_bases.is_empty())
+            .then(|| self.on_disk(&text))
+            .flatten();
+        let whole = here.and_then(|(path, _)| links::tidy(&path));
+        Some(links::Copying::Text(whole.unwrap_or(text)))
+    }
+
+    /// The rows the terminal has kept, from some way above the screen on, and which
+    /// of those a row of the screen is.
+    fn kept_from(&self, y: u16) -> (usize, impl Fn(usize) -> Option<links::Row>) {
+        let (top, _) = viewport(&self.term);
+        let above = top.min(crate::pictures::ROWS_BACK);
+        let read = move |row: usize| self.kept_row_text(top - above + row);
+        (above + usize::from(y), read)
     }
 
     /// Look again for the link under the pointer. Returns whether it is
@@ -4125,59 +4140,83 @@ mod tests {
         }
     }
 
+    fn text(text: &str) -> Option<links::Copying> {
+        Some(links::Copying::Text(text.to_owned()))
+    }
+
     #[test]
     fn a_path_that_is_no_link_can_still_be_copied_as_it_is_written() {
         let (works, mut session) = Works::on("copied", &["shots/here.txt"]);
-        let copied = |session: &mut Session, text: &str, x: u16| {
-            session.shows(text);
+        let there = |session: &mut Session, shown: &str, x: u16| {
+            session.shows(shown);
             session.point(x, 0);
-            (
-                session.pointed().is_some(),
-                session.written_path(true),
-                session.written_path(false),
-            )
+            (session.pointed().is_some(), session.written_there())
         };
-        let gone = Some("shots/gone.txt".to_owned());
-        let text = "see shots/gone.txt:42, and more";
-        assert_eq!(copied(&mut session, text, 8), (false, gone.clone(), None));
+        let gone = "see shots/gone.txt:42, and more";
+        assert_eq!(
+            there(&mut session, gone, 8),
+            (false, text("shots/gone.txt"))
+        );
         // (On the number after it, too; and not on the words around it.)
-        assert_eq!(copied(&mut session, text, 20), (false, gone, None));
+        assert_eq!(
+            there(&mut session, gone, 20),
+            (false, text("shots/gone.txt"))
+        );
         for x in [1, 21, 24, 40] {
-            assert_eq!(copied(&mut session, text, x), (false, None, None), "{x}");
+            assert_eq!(there(&mut session, gone, x), (false, None), "{x}");
         }
-        // One that is there is a link.
-        assert!(copied(&mut session, "see shots/here.txt", 8).0);
+        // One that is there is a link, but for brackets in it: its whole path.
+        assert!(there(&mut session, "see shots/here.txt", 8).0);
+        std::fs::create_dir_all(works.0.join("app/[id]")).unwrap();
+        std::fs::write(works.0.join("app/[id]/page.tsx"), "").unwrap();
+        let page = works.0.join("app/[id]/page.tsx");
+        let page = text(page.to_str().unwrap());
+        assert_eq!(
+            there(&mut session, "./app/[id]/page.tsx", 14),
+            (false, page)
+        );
         // And where this Mac's folders say nothing (another Mac's terminal), none is.
         session.set_file_bases(Vec::new());
-        let here = Some("shots/here.txt".to_owned());
-        assert_eq!(
-            copied(&mut session, "see shots/here.txt", 8),
-            (false, here, None)
-        );
-        let home = Some("~/work/notes".to_owned());
-        assert_eq!(copied(&mut session, "~/work/notes", 3), (false, home, None));
-        // A path a program declared, whatever the words are.
-        let declared = "\x1b]8;;file://studio/work/a%20b.txt\x1b\\the notes\x1b]8;;\x1b\\ here";
-        let path = Some("/work/a b.txt".to_owned());
-        assert_eq!(
-            copied(&mut session, declared, 5),
-            (false, path.clone(), path)
-        );
-        assert_eq!(copied(&mut session, declared, 11), (false, None, None));
+        let here = (false, text("shots/here.txt"));
+        assert_eq!(there(&mut session, "see shots/here.txt", 8), here);
         // The pointer is nowhere.
         session.point_at(None, true);
-        assert_eq!(session.written_path(true), None);
-        drop(works);
+        assert_eq!(session.written_there(), None);
+    }
+
+    #[test]
+    fn a_path_a_program_declared_goes_before_its_words() {
+        let (_works, mut session) = Works::on("declared", &["shots/here.txt"]);
+        let link = "\x1b]8;;file://studio/work/a%20b.txt\x1b\\shots/here.txt\x1b]8;;\x1b\\ here";
+        session.shows(link);
+        session.point(5, 0);
+        assert_eq!(session.declared_path().as_deref(), Some("/work/a b.txt"));
+        session.point(16, 0);
+        assert_eq!(session.declared_path(), None);
     }
 
     #[test]
     fn no_part_of_a_path_that_is_broken_over_rows_is_copied() {
         let (_works, mut session) = Works::on("copied-part", &["shots/here.png"]);
-        session.shows(CUT_OFF);
-        for (x, y) in [(12, 0), (12, 1)] {
-            session.point(x, y);
-            assert_eq!(session.written_path(true), None, "{x},{y}");
+        // (Also where there are no folders to look for its file in.)
+        for bases in [true, false] {
+            if !bases {
+                session.set_file_bases(Vec::new());
+            }
+            session.shows(CUT_OFF);
+            for (x, y) in [(12, 0), (12, 1)] {
+                session.point(x, y);
+                let there = session.written_there();
+                assert_eq!(there, Some(links::Copying::CutOff), "{x},{y}");
+            }
         }
+        // Of one whose beginning has gone up out of sight, all is copied still.
+        let cols = usize::from(session.grid().cols);
+        let long = format!("/work/{}after.txt", "deep/".repeat(cols / 5));
+        let down = "\n".repeat(usize::from(session.grid().rows) - 1);
+        session.shows(&format!("{long}{down}"));
+        session.point(2, 0);
+        assert_eq!(session.written_there(), text(&long));
     }
 
     const CUT_OFF: &str = "\u{203a} [image] shots/tag-under (3KB)\n          the-window.png\n";

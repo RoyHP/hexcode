@@ -414,7 +414,7 @@ impl Workspace {
             }
         }
         let mods = self.mods;
-        let button = self.mouse_held;
+        let button = self.mouse_held.last().copied();
         if self.selecting {
             if let Some(local) = self.active_point(self.mouse, true)
                 && let Some(slot) = self.active_slot_mut()
@@ -646,10 +646,10 @@ impl Workspace {
                 );
             }
             let sent = slot.session.mouse(press, leave);
-            self.mouse_captured = sent;
-            if sent {
-                self.mouse_held = Some(button);
+            if sent && !self.mouse_held.contains(&button) {
+                self.mouse_held.push(button);
             }
+            self.mouse_captured = !self.mouse_held.is_empty();
         } else if button == MouseButton::Left {
             if twice {
                 slot.session.select_press(local.x, local.y);
@@ -1072,9 +1072,9 @@ impl Workspace {
             {
                 slot.session.select_release(local.x, local.y);
             }
-        } else if self.mouse_captured {
-            self.mouse_captured = false;
-            self.mouse_held = None;
+        } else if let Some(at) = self.mouse_held.iter().position(|held| *held == button) {
+            self.mouse_held.remove(at);
+            self.mouse_captured = !self.mouse_held.is_empty();
             let guard_on = self.options.config.billing_guard;
             if let Some(local) = self.active_point(self.mouse, true)
                 && let Some(slot) = self.active_slot_mut()

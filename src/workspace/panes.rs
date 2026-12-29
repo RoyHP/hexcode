@@ -73,7 +73,7 @@ impl Workspace {
             old.session.set_focused(false);
         }
         self.mouse_captured = false;
-        self.mouse_held = None;
+        self.mouse_held.clear();
         self.selecting = false;
         if self.split && (self.second == Some(id) || self.second.is_none()) && self.active.is_some()
         {
@@ -283,6 +283,10 @@ impl Workspace {
         self.launcher_gpu = None;
         self.tags = Default::default();
         self.readout.label = None;
+        self.link_note = None;
+        if let Some(said) = &mut self.said {
+            said.forget_label();
+        }
         self.dictation.forget_picture();
         if let Some(find) = &mut self.find {
             find.bar = None;

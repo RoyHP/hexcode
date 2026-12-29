@@ -616,25 +616,18 @@ impl Workspace {
 
     /// The tiles of what the app itself opens over a session's window, to be
     /// read, typed in or clicked there and then: the bar to find something
-    /// with, what a dictation has heard, where a link goes, what a right click
-    /// copied, and what holds typing back. They are over any present or gift that lies there, as an
+    /// with, what a dictation has heard, where a link goes, and what holds
+    /// typing back. They are over any present or gift that lies there, as an
     /// open panel is.
     fn open_over_windows(&self) -> Vec<&TileGpu> {
         let own = [self.find_params(), self.dictation_params()];
         let own = own.into_iter().flatten().map(|(tile, _)| tile);
         let note = self.link_note_params().map(|(note, _)| &note.tile);
-        let said = self
-            .said_tiles()
-            .into_iter()
-            .flatten()
-            .map(|(tile, _)| tile);
         let guards = self.slots.iter().flat_map(|slot| {
             let words = slot.guard_note.as_ref().map(|note| &note.tile);
             [Some(&slot.guard_face), Some(&slot.guard_button), words]
         });
-        (own.chain(note).chain(said))
-            .chain(guards.flatten())
-            .collect()
+        own.chain(note).chain(guards.flatten()).collect()
     }
 
     /// Whether something of that is at a point that takes what is clicked

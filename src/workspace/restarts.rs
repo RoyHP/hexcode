@@ -420,7 +420,7 @@ impl Workspace {
             // something.
             self.clicks.cancel();
             self.mouse_captured = false;
-            self.mouse_held = None;
+            self.mouse_held.clear();
             self.selecting = false;
             let now = Instant::now();
             self.keys_quiet = Some((now + KEYS_QUIET, now + KEYS_QUIET_MOST));

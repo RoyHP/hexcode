@@ -31,6 +31,7 @@
 //! for each window apart: a press in one is never finished in another.
 
 use super::*;
+use crate::links::Copying;
 use crate::popout::{self, Bar, KeyRoute, Order, Place, Seats, Stop, Win};
 
 mod buttons;
@@ -142,9 +143,9 @@ pub(super) struct PopOut {
     mouse_inside: bool,
     mods: Mods,
     /// A press went to the session's program and its release is owed;
-    /// the button of that press; a drag is selecting text.
+    /// the buttons of those presses; a drag is selecting text.
     captured: bool,
-    held: Option<MouseButton>,
+    held: Vec<MouseButton>,
     selecting: bool,
     clicks: links::Clicks,
     hover: PopHover,
@@ -254,12 +255,16 @@ impl Pops {
         self.list.len()
     }
 
-    /// What the note of a right click in a session's own window says, once it has
-    /// been drawn.
+    /// The note of a right click in a session's own window.
     #[cfg(test)]
-    pub(super) fn said(&self, id: SessionId) -> Option<String> {
-        let words = self.get(id)?.said.as_ref()?.words()?;
-        Some(words.to_owned())
+    pub(super) fn said_mut(&mut self, id: SessionId) -> Option<&mut copying::Said> {
+        self.get_mut(id)?.said.as_mut()
+    }
+
+    /// Say when a session's own window came to the front.
+    #[cfg(test)]
+    pub(super) fn focused_at(&mut self, id: SessionId, at: Option<Instant>) {
+        self.get_mut(id).unwrap().focused_at = at;
     }
 
     fn get(&self, id: SessionId) -> Option<&PopOut> {
@@ -825,7 +830,7 @@ impl PopOut {
             mouse_inside: false,
             mods: Mods::empty(),
             captured: false,
-            held: None,
+            held: Vec::new(),
             selecting: false,
             clicks: links::Clicks::default(),
             hover: PopHover::None,
@@ -1295,24 +1300,21 @@ impl PopOut {
         press
     }
 
-    /// The right button went down in the terminal: what that copies, if it was
-    /// on something to copy.
-    fn copy_link(&mut self, slot: &mut Slot, face: impl FnOnce() -> TileGpu) -> Option<String> {
+    /// The right button went down in the terminal: what that comes to, if it was on
+    /// something to copy.
+    fn copy_link(&mut self, slot: &mut Slot, face: impl FnOnce() -> TileGpu) -> Option<Copying> {
+        // As in the main window: see `Workspace::copy_link`.
+        self.said = None;
         let now = Instant::now();
-        // The click that brings the window to the front copies nothing.
         let arriving = |at: Instant| now.duration_since(at) < FOCUS_GUARD;
-        if self.focused_at.is_some_and(arriving) {
+        if self.focused_at.is_some_and(arriving) || self.clicks.holding() {
             return None;
         }
         self.point_link(slot, true);
         slot.session.seek_at_press();
         let copied = copying::wanted(slot, self.mods.contains(Mods::SHIFT))?;
-        self.said = Some(copying::Said::new(
-            self.session,
-            copied.clone(),
-            self.mouse,
-            face(),
-        ));
+        let said = copying::Said::new(self.session, copied.clone(), self.mouse, face());
+        self.said = Some(said);
         Some(copied)
     }
 
@@ -1404,11 +1406,10 @@ impl PopOut {
                     leave,
                 );
             }
-            let sent = slot.session.mouse(press, leave);
-            self.captured = sent;
-            if sent {
-                self.held = Some(button);
+            if slot.session.mouse(press, leave) && !self.held.contains(&button) {
+                self.held.push(button);
             }
+            self.captured = !self.held.is_empty();
         } else if button == MouseButton::Left {
             if twice {
                 slot.session.select_press(local.x, local.y);
@@ -1447,7 +1448,7 @@ impl PopOut {
         self.hover = PopHover::None;
         self.clicks.cancel();
         self.captured = false;
-        self.held = None;
+        self.held.clear();
         self.selecting = false;
         self.redraw = true;
     }
@@ -1956,7 +1957,6 @@ impl PopOut {
             tiles.push((&self.guard_button, button));
             tiles.push((&label.tile, words));
         }
-        tiles.extend(self.said_tiles().into_iter().flatten());
         tiles.extend(self.bar_tiles(bar));
         // The title's line: the label from where the window's own
         // buttons end, and the count of those waiting at the right.
@@ -2061,9 +2061,13 @@ impl PopOut {
         }
         self.shown = bar;
         // What a right click copied is said for a moment.
-        match (self.said.as_ref()).map(|said| said.until(Some(self.session), now)) {
-            Some(Some(until)) => sooner(until),
-            _ => self.said = None,
+        let covered = self.panel_up() || ctx.viewer.open_in(Win::Pop(self.session));
+        let until = (self.said.as_ref())
+            .filter(|_| !covered)
+            .and_then(|said| said.until(Some(self.session), now));
+        match until {
+            Some(until) => sooner(until),
+            None => self.said = None,
         }
         // A file whose path was clicked is opened once it is plain that
         // the click was not the first of two.
@@ -2170,6 +2174,8 @@ impl PopOut {
         let mut tiles = self.tiles(slot, bar, ctx.guard_on, now);
         // (An open picture, or the preview of one, over all of it.)
         tiles.extend(ctx.viewer.tiles(canvas));
+        // (And what a right click copied over that.)
+        tiles.extend(self.said_tiles().into_iter().flatten());
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
         scene.draw(
             gpu,
@@ -2284,17 +2290,19 @@ impl Workspace {
             slot.session.select_release(local.x, local.y);
             slot.session.clear_selection();
         } else if pop.captured {
-            let leave = slot.leave(guard_on, Sent::Passing);
-            slot.session.mouse(
-                MouseInput {
-                    action: MouseAction::Release,
-                    button: pop.held.or(Some(MouseButton::Left)),
-                    mods: pop.mods,
-                    x: local.x,
-                    y: local.y,
-                },
-                leave,
-            );
+            for button in &pop.held {
+                let leave = slot.leave(guard_on, Sent::Passing);
+                slot.session.mouse(
+                    MouseInput {
+                        action: MouseAction::Release,
+                        button: Some(*button),
+                        mods: pop.mods,
+                        x: local.x,
+                        y: local.y,
+                    },
+                    leave,
+                );
+            }
         }
     }
 
@@ -2375,7 +2383,7 @@ impl Workspace {
             if self.active == Some(id) {
                 self.clicks.cancel();
                 self.mouse_captured = false;
-                self.mouse_held = None;
+                self.mouse_held.clear();
                 self.selecting = false;
             }
             let was = self.active;
@@ -3219,7 +3227,7 @@ impl Workspace {
             slot.session.mouse(
                 MouseInput {
                     action: MouseAction::Motion,
-                    button: pop.held,
+                    button: pop.held.last().copied(),
                     mods: pop.mods,
                     x: local.x,
                     y: local.y,
@@ -3334,7 +3342,9 @@ impl Workspace {
             if button == MouseButton::Right
                 && let Some(copied) = pop.copy_link(slot, || scene.create_button(gpu))
             {
-                *clipboard_out = Some(copied);
+                if let Copying::Text(text) = copied {
+                    *clipboard_out = Some(text);
+                }
                 return;
             }
             let twice = match pop.press_link(slot, button) {
@@ -3348,9 +3358,9 @@ impl Workspace {
             if let Some(local) = pop.term_point(pop.mouse, true) {
                 slot.session.select_release(local.x, local.y);
             }
-        } else if pop.captured {
-            pop.captured = false;
-            pop.held = None;
+        } else if let Some(at) = pop.held.iter().position(|held| *held == button) {
+            pop.held.remove(at);
+            pop.captured = !pop.held.is_empty();
             if let Some(local) = pop.term_point(pop.mouse, true) {
                 let leave = slot.leave(guard_on, Sent::Passing);
                 slot.session.mouse(

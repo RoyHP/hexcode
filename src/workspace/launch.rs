@@ -564,7 +564,7 @@ impl Workspace {
         if self.active == Some(id) {
             self.active = None;
             self.mouse_captured = false;
-            self.mouse_held = None;
+            self.mouse_held.clear();
             self.selecting = false;
             let second = self.second;
             // The session below it in the stack takes the closed window's

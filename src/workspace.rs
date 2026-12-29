@@ -267,8 +267,8 @@ pub struct Workspace {
     /// A button press was forwarded to the active session and its release
     /// is still owed.
     mouse_captured: bool,
-    /// The button of that press, reported with motion while it is held.
-    mouse_held: Option<MouseButton>,
+    /// The buttons of those presses, the last reported with motion while it is held.
+    mouse_held: Vec<MouseButton>,
     /// A drag is selecting text in the active terminal.
     selecting: bool,
     /// A stack entry is held: about to be clicked, or being dragged to
@@ -564,7 +564,7 @@ impl Workspace {
             mouse: Vec2::ZERO,
             mods: Mods::empty(),
             mouse_captured: false,
-            mouse_held: None,
+            mouse_held: Vec::new(),
             selecting: false,
             drag: None,
             clipboard_out: None,

@@ -823,13 +823,16 @@ nothing.
 **Click a link with the right button** (two fingers on a trackpad) to copy it.
 A note by the pointer says what was copied, for a moment: the address a link
 goes to, whatever words it is under; the mail address of a `mailto:`; the whole
-path of a file, without the line after it. A path that is not a link can be
-copied in the same way, as it is written: one in a session on another Mac or
-over `ssh`, or of a file that is not there. (Of a path that is broken over rows
-and may have lost a letter there, nothing is copied until its file has been
-found.) The program in the terminal is told nothing of such a click. One that
-has taken the mouse, an editor say, keeps the right button on words that only
-look like a path; hold Shift to copy those.
+path of a file, without the line after it. What is not a link can be copied in
+the same way, as it is written: a path in a session on another Mac or over
+`ssh`, or of a file that is not there, and an address no click opens
+(`ssh://studio/work`, `git@example.com:shop/web.git`, `localhost:8080/cart`).
+All of it is copied or nothing, also where it was broken over rows; where some
+of a path is missing on the screen, the note says that it was not copied. (A
+path ends at a space, though its file's name may not.) The program in the
+terminal is told nothing of such a click. One that has taken the mouse, an
+editor say, keeps the right button on what is no link; hold Shift to copy
+there.
 
 Only web addresses (`http`, `https`) and `mailto:` addresses are ever
 opened, whatever a link claims to be; anything else is not treated as a

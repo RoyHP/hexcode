@@ -371,7 +371,7 @@ impl Workspace {
         self.hover = Hover::None;
         self.clicks.cancel();
         self.mouse_captured = false;
-        self.mouse_held = None;
+        self.mouse_held.clear();
         self.selecting = false;
     }
 
@@ -474,7 +474,7 @@ impl Workspace {
         self.launcher_dirty = true;
         self.hover = Hover::None;
         self.mouse_captured = false;
-        self.mouse_held = None;
+        self.mouse_held.clear();
         self.selecting = false;
     }
 
@@ -711,7 +711,7 @@ impl Workspace {
         self.launcher_dirty = true;
         self.hover = Hover::None;
         self.mouse_captured = false;
-        self.mouse_held = None;
+        self.mouse_held.clear();
         self.selecting = false;
         // The folder offered has its conversations listed at once.
         self.ask_past();
