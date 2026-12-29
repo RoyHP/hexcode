@@ -554,7 +554,7 @@ fn join(
     let mut further = |at: usize| {
         let row = read(at)?;
         let edge = self::edge(&row)?;
-        Some(edge).filter(|_| path_char(row.cells[edge]) || url_char(row.cells[edge]))
+        (path_char(row.cells[edge]) || url_char(row.cells[edge])).then_some(edge)
     };
     let mut near = (number.saturating_sub(NEAR)..number).chain(number + 1..number + NEAR);
     if edge + 1 < cols && near.any(|at| further(at).is_some_and(|other| other > edge)) {
