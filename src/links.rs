@@ -282,6 +282,53 @@ pub fn note(target: &str, room: usize) -> String {
     format!("\u{2026}{tail}")
 }
 
+/// What a right click on a link copies: a web address as it is, the address of a
+/// `mailto`, and the whole path of a file. Nothing that would not be seen for what
+/// it is where it is pasted, and no path of which something may be missing (that
+/// has marks in it, which are control characters: see `pictures::gaps`).
+pub fn copied(target: &str) -> Option<String> {
+    let copied = if let Some(file) = FileTarget::from_target(target) {
+        file.path.to_str()?.to_owned()
+    } else if let Some(path) = crate::pictures::from_target(target) {
+        crate::pictures::placed(path).0.to_owned()
+    } else {
+        let address = after_scheme(target, "mailto:").and_then(|to| to.split('?').next());
+        let address = address.filter(|address| !address.is_empty());
+        address.unwrap_or(target).to_owned()
+    };
+    plain_text(&copied).then_some(copied)
+}
+
+/// The path in a link a program declared to a file (`file:///etc/hosts`), on
+/// whatever machine that is. Such a link is not to be opened (see
+/// [`valid_target`]); its path can be copied.
+pub fn declared_path(target: &str) -> Option<String> {
+    let rest = after_scheme(target, "file://")?;
+    let path = rest.get(rest.find('/')?..)?.split(['?', '#']).next()?;
+    crate::reading::unescaped(path).filter(|path| plain_text(path))
+}
+
+/// Whether there is something in it, and nothing that does not show or that a
+/// shell would take for more than text: a line's end is one.
+fn plain_text(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(|c| c.is_control() || hidden_char(c))
+}
+
+/// What was copied, in `room` cells: an address as [`note`] has it, and of a path
+/// its end, which says what file it is.
+pub fn copied_note(copied: &str, room: usize) -> String {
+    if copied.contains("://") || text_cells(copied) <= room {
+        return note(copied, room);
+    }
+    let mut used = 1;
+    let kept = copied.char_indices().rev().take_while(|(_, c)| {
+        used += usize::from(char_cells(*c));
+        used <= room
+    });
+    let from = kept.last().map_or(copied.len(), |(at, _)| at);
+    format!("\u{2026}{}", &copied[from..])
+}
+
 /// One character of a logical line, and the cell it is in.
 #[derive(Clone, Copy)]
 struct Piece {
@@ -1192,6 +1239,90 @@ mod tests {
         }
         // Nothing is found between words.
         assert_eq!(path_at(&screen(&["a.rs  b.rs"]), 0, 5), None);
+    }
+
+    #[test]
+    fn what_a_right_click_copies_is_where_a_link_goes() {
+        let file = FileTarget {
+            path: PathBuf::from("/work/shop/src/main.rs"),
+            line: Some(42),
+            column: Some(7),
+        };
+        let picture = crate::pictures::to_target_at("~/shots/two words.png", None);
+        let guide = crate::pictures::to_target_at("docs/guide.md", Some(120));
+        for (target, wanted) in [
+            (
+                "https://example.com/a?b=c#d",
+                Some("https://example.com/a?b=c#d"),
+            ),
+            (
+                "mailto:dana@example.com?subject=Hi",
+                Some("dana@example.com"),
+            ),
+            ("MAILTO:dana@example.com", Some("dana@example.com")),
+            ("mailto:?subject=Hi", Some("mailto:?subject=Hi")),
+            (
+                file.to_target().unwrap().as_str(),
+                Some("/work/shop/src/main.rs"),
+            ),
+            (picture.as_str(), Some("~/shots/two words.png")),
+            (guide.as_str(), Some("docs/guide.md")),
+        ] {
+            assert_eq!(copied(target).as_deref(), wanted, "{target}");
+        }
+        // Of a path that was cut off on the screen it is not known what it is.
+        let rows = ["shots/tag-under".to_owned(), "the-window.png".to_owned()];
+        for covered in [true, false] {
+            let path = crate::pictures::gaps::joined(&rows, covered, "(3KB)");
+            assert_eq!(copied(&crate::pictures::to_target(&path)), None);
+        }
+        // Nor is anything copied that is not seen for what it is, or that a shell
+        // would run.
+        for path in [
+            "/tmp/a\nrm b.png",
+            "/tmp/a\u{202e}gnp.b",
+            "/tmp/a\u{fffd}.png",
+        ] {
+            assert_eq!(copied(&crate::pictures::to_target(path)), None);
+        }
+    }
+
+    #[test]
+    fn the_path_in_a_declared_link_to_a_file_can_be_copied() {
+        for (target, wanted) in [
+            ("file:///work/a%20b/main.rs", Some("/work/a b/main.rs")),
+            ("file://studio/work/main.rs#L42", Some("/work/main.rs")),
+            ("FILE:///work/main.rs?line=4", Some("/work/main.rs")),
+            ("file:///work/100%25%23.txt", Some("/work/100%#.txt")),
+            ("file:///work/a%0Arm%20b", None),
+            ("file:///work/a%E2%80%AEb", None),
+            ("file:///work/%FF", None),
+            ("file://studio", None),
+            ("file:/work/main.rs", None),
+            ("https://example.com/main.rs", None),
+        ] {
+            assert_eq!(declared_path(target).as_deref(), wanted, "{target}");
+            // It is still no link to be opened.
+            assert!(target.starts_with("https") || !valid_target(target));
+        }
+    }
+
+    #[test]
+    fn the_note_of_what_was_copied_keeps_the_end_of_a_path_and_the_start_of_an_address() {
+        let path = "/work/shop/src/workspace/main.rs";
+        assert_eq!(copied_note(path, 80), path);
+        assert_eq!(copied_note(path, 32), path);
+        assert_eq!(copied_note(path, 18), "\u{2026}workspace/main.rs");
+        assert_eq!(copied_note(path, 8), "\u{2026}main.rs");
+        assert_eq!(copied_note(path, 1), "\u{2026}");
+        assert_eq!(
+            copied_note("/work/\u{6f22}\u{5b57}.rs", 7),
+            "\u{2026}\u{5b57}.rs"
+        );
+        assert_eq!(
+            copied_note("https://example.com/a/long/way/down", 24),
+            "https://example.com/a/l\u{2026}"
+        );
     }
 
     #[test]

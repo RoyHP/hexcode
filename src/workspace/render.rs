@@ -241,6 +241,11 @@ impl Workspace {
         if let Some(at) = self.tend_dictating(now) {
             sooner(at);
         }
+        // What a right click copied is said for a moment.
+        match self.said.as_ref().map(|said| said.until(self.active, now)) {
+            Some(Some(until)) => sooner(until),
+            _ => self.said = None,
+        }
         // The line that shows how far a stack is scrolled stays a moment
         // after it last moved, then fades.
         let bar = match self
@@ -594,6 +599,9 @@ impl Workspace {
                 mark.label = None;
             }
             self.link_note = None;
+            if let Some(said) = &mut self.said {
+                said.forget_label();
+            }
             self.viewer.forget_labels();
             self.redraw_cards();
             self.dictation.forget_picture();
@@ -827,6 +835,7 @@ impl Workspace {
         if let Some((note, params)) = self.link_note_params() {
             tiles.push((&note.tile, params));
         }
+        tiles.extend(self.said_tiles().into_iter().flatten());
         self.add_pet_bubble(&mut tiles);
         // Its buttons appear on the preview the pointer is over, cut
         // off where the preview is.

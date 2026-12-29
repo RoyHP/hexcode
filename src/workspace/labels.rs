@@ -1046,6 +1046,10 @@ impl Workspace {
                 tile,
             });
         }
+        let within = self.said_within();
+        if let Some(said) = &mut self.said {
+            said.draw(&mut self.term, &self.gpu, &self.scene, encoder, within);
+        }
         // Where the link pointed at goes, when its text does not say.
         let Some(text) = self.link_note_wanted() else {
             self.link_note = None;

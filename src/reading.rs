@@ -135,7 +135,7 @@ pub fn leads(to: &str) -> Leads {
 
 /// A path as it is, of one written as in an address (`two%20words.md`); none
 /// of what is no text, or has a control character in it.
-fn unescaped(text: &str) -> Option<String> {
+pub(crate) fn unescaped(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

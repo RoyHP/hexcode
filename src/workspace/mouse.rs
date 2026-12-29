@@ -513,7 +513,7 @@ impl Workspace {
     }
 
     /// The link under the pointer, as things are at this moment.
-    fn link_under_pointer(&mut self, fresh: bool) -> Option<Link> {
+    pub(super) fn link_under_pointer(&mut self, fresh: bool) -> Option<Link> {
         let hover = self.hover_at(self.mouse);
         self.point_links(hover, fresh);
         self.pointer_link().cloned()
@@ -1054,6 +1054,9 @@ impl Workspace {
                 return;
             }
             if button == MouseButton::Left && self.click_stage() {
+                return;
+            }
+            if button == MouseButton::Right && self.copy_link() {
                 return;
             }
             let twice = match self.press_link(button) {

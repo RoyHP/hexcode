@@ -106,6 +106,8 @@ pub(super) struct PopOut {
     tag: Option<Label>,
     waiting: Option<Label>,
     link_note: Option<Label>,
+    /// What a right click on a link here copied, said for a moment.
+    said: Option<copying::Said>,
     /// What lies over the terminal: the sign of no connection with its
     /// line, the line about billing, and what holds typing back.
     unlinked: TileGpu,
@@ -250,6 +252,14 @@ impl Pops {
 
     pub(super) fn len(&self) -> usize {
         self.list.len()
+    }
+
+    /// What the note of a right click in a session's own window says, once it has
+    /// been drawn.
+    #[cfg(test)]
+    pub(super) fn said(&self, id: SessionId) -> Option<String> {
+        let words = self.get(id)?.said.as_ref()?.words()?;
+        Some(words.to_owned())
     }
 
     fn get(&self, id: SessionId) -> Option<&PopOut> {
@@ -791,6 +801,7 @@ impl PopOut {
             tag: None,
             waiting: None,
             link_note: None,
+            said: None,
             unlinked: button(),
             unlinked_note: None,
             unlinked_face: button(),
@@ -841,6 +852,9 @@ impl PopOut {
         self.tag = None;
         self.waiting = None;
         self.link_note = None;
+        if let Some(said) = &mut self.said {
+            said.forget_label();
+        }
         self.unlinked_note = None;
         self.billing_note = None;
         self.guard_note = None;
@@ -1279,6 +1293,41 @@ impl PopOut {
             self.file_pending = None;
         }
         press
+    }
+
+    /// The right button went down in the terminal: what that copies, if it was
+    /// on something to copy.
+    fn copy_link(&mut self, slot: &mut Slot, face: impl FnOnce() -> TileGpu) -> Option<String> {
+        let now = Instant::now();
+        // The click that brings the window to the front copies nothing.
+        let arriving = |at: Instant| now.duration_since(at) < FOCUS_GUARD;
+        if self.focused_at.is_some_and(arriving) {
+            return None;
+        }
+        self.point_link(slot, true);
+        slot.session.seek_at_press();
+        let copied = copying::wanted(slot, self.mods.contains(Mods::SHIFT))?;
+        self.said = Some(copying::Said::new(
+            self.session,
+            copied.clone(),
+            self.mouse,
+            face(),
+        ));
+        Some(copied)
+    }
+
+    /// The terminal, as a note in it is placed.
+    fn said_within(&self) -> copying::Within {
+        copying::Within {
+            center: self.center(),
+            size: self.tile_size(),
+            label_scale: self.place.label_scale,
+            scale: self.scale,
+        }
+    }
+
+    fn said_tiles(&self) -> Option<[(&TileGpu, TileParams); 2]> {
+        self.said.as_ref()?.tiles(self.said_within())
     }
 
     /// The left button came up with a press kept back on a link. Returns
@@ -1746,6 +1795,10 @@ impl PopOut {
         } else {
             self.guard_note = None;
         }
+        let within = self.said_within();
+        if let Some(said) = &mut self.said {
+            said.draw(&mut self.term, gpu, scene, encoder, within);
+        }
         // Where the link pointed at goes, when its text does not say.
         let wanted = slot
             .session
@@ -1903,6 +1956,7 @@ impl PopOut {
             tiles.push((&self.guard_button, button));
             tiles.push((&label.tile, words));
         }
+        tiles.extend(self.said_tiles().into_iter().flatten());
         tiles.extend(self.bar_tiles(bar));
         // The title's line: the label from where the window's own
         // buttons end, and the count of those waiting at the right.
@@ -2006,6 +2060,11 @@ impl PopOut {
             sooner(at);
         }
         self.shown = bar;
+        // What a right click copied is said for a moment.
+        match (self.said.as_ref()).map(|said| said.until(Some(self.session), now)) {
+            Some(Some(until)) => sooner(until),
+            _ => self.said = None,
+        }
         // A file whose path was clicked is opened once it is plain that
         // the click was not the first of two.
         match self.file_pending.take() {
@@ -3188,6 +3247,9 @@ impl Workspace {
             pops,
             slots,
             links_out,
+            clipboard_out,
+            scene,
+            gpu,
             ..
         } = self;
         let Some(pop) = pops.list.iter_mut().find(|pop| pop.session == id) else {
@@ -3268,6 +3330,12 @@ impl Workspace {
                     }
                     PopHover::None => {}
                 }
+            }
+            if button == MouseButton::Right
+                && let Some(copied) = pop.copy_link(slot, || scene.create_button(gpu))
+            {
+                *clipboard_out = Some(copied);
+                return;
             }
             let twice = match pop.press_link(slot, button) {
                 links::Press::Held => return,

@@ -80,6 +80,7 @@ mod callers;
 mod changes;
 mod collected;
 mod composing;
+mod copying;
 mod describe;
 mod dictating;
 mod drift;
@@ -412,6 +413,8 @@ pub struct Workspace {
     /// Where the link pointed at really goes, shown in a corner of the
     /// terminal when its text says something else.
     link_note: Option<Label>,
+    /// What a right click on a link copied, said by the pointer for a moment.
+    said: Option<copying::Said>,
     /// The find bar, while it is open, and what was last looked for.
     find: Option<Find>,
     find_last: String,
@@ -628,6 +631,7 @@ impl Workspace {
             links_out: Vec::new(),
             files_out: Vec::new(),
             link_note: None,
+            said: None,
             find: None,
             find_last: String::new(),
             find_held: Vec::new(),

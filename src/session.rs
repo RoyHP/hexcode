@@ -2368,6 +2368,29 @@ impl Session {
         })
     }
 
+    /// The path at the pointer where there is no link: one a program declared, or
+    /// with `words` one that is only written there, as it is written. It may be of
+    /// a file on another machine, or of none.
+    pub fn written_path(&self, words: bool) -> Option<String> {
+        use crate::pictures::Written;
+        let (x, y) = self.pointer_cell?;
+        let declared = self
+            .cell_target(x, y)
+            .and_then(|target| links::declared_path(&target));
+        if declared.is_some() || !words {
+            return declared;
+        }
+        let text = match self.written(x, y) {
+            // (Of a path that is broken over rows, no part is a path.)
+            Written::Part => return None,
+            Written::Marked(text) | Written::Run(text) => text,
+            Written::Nothing => {
+                links::find_path(usize::from(y), usize::from(x), |row| self.row_text(row))?
+            }
+        };
+        links::copied(&crate::pictures::to_target(&text.path))
+    }
+
     /// Look again for the link under the pointer. Returns whether it is
     /// another than before, in which case the terminal is redrawn.
     /// `came`: the pointer has moved, and it is not the text that has.
@@ -4099,6 +4122,61 @@ mod tests {
                 self.pump();
             }
             self.pointed()
+        }
+    }
+
+    #[test]
+    fn a_path_that_is_no_link_can_still_be_copied_as_it_is_written() {
+        let (works, mut session) = Works::on("copied", &["shots/here.txt"]);
+        let copied = |session: &mut Session, text: &str, x: u16| {
+            session.shows(text);
+            session.point(x, 0);
+            (
+                session.pointed().is_some(),
+                session.written_path(true),
+                session.written_path(false),
+            )
+        };
+        let gone = Some("shots/gone.txt".to_owned());
+        let text = "see shots/gone.txt:42, and more";
+        assert_eq!(copied(&mut session, text, 8), (false, gone.clone(), None));
+        // (On the number after it, too; and not on the words around it.)
+        assert_eq!(copied(&mut session, text, 20), (false, gone, None));
+        for x in [1, 21, 24, 40] {
+            assert_eq!(copied(&mut session, text, x), (false, None, None), "{x}");
+        }
+        // One that is there is a link.
+        assert!(copied(&mut session, "see shots/here.txt", 8).0);
+        // And where this Mac's folders say nothing (another Mac's terminal), none is.
+        session.set_file_bases(Vec::new());
+        let here = Some("shots/here.txt".to_owned());
+        assert_eq!(
+            copied(&mut session, "see shots/here.txt", 8),
+            (false, here, None)
+        );
+        let home = Some("~/work/notes".to_owned());
+        assert_eq!(copied(&mut session, "~/work/notes", 3), (false, home, None));
+        // A path a program declared, whatever the words are.
+        let declared = "\x1b]8;;file://studio/work/a%20b.txt\x1b\\the notes\x1b]8;;\x1b\\ here";
+        let path = Some("/work/a b.txt".to_owned());
+        assert_eq!(
+            copied(&mut session, declared, 5),
+            (false, path.clone(), path)
+        );
+        assert_eq!(copied(&mut session, declared, 11), (false, None, None));
+        // The pointer is nowhere.
+        session.point_at(None, true);
+        assert_eq!(session.written_path(true), None);
+        drop(works);
+    }
+
+    #[test]
+    fn no_part_of_a_path_that_is_broken_over_rows_is_copied() {
+        let (_works, mut session) = Works::on("copied-part", &["shots/here.png"]);
+        session.shows(CUT_OFF);
+        for (x, y) in [(12, 0), (12, 1)] {
+            session.point(x, y);
+            assert_eq!(session.written_path(true), None, "{x},{y}");
         }
     }
 

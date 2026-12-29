@@ -588,6 +588,16 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     }
                 }
             }
+            // copy:TEXT is a click of the right button where that is written in
+            // the terminal that has the keyboard: on a link, it copies it.
+            "copy" => {
+                let (x, y) = workspace
+                    .picture_spot(aim, arg)
+                    .ok_or_else(|| anyhow!("copy: '{arg}' is not written on screen"))?;
+                workspace.mouse_move_in(aim, x, y);
+                workspace.mouse_button_in(aim, MouseButton::Right, true);
+                workspace.mouse_button_in(aim, MouseButton::Right, false);
+            }
             "key" => {
                 let input = parse_key(arg)?;
                 windows.heard(aim, input.mods);

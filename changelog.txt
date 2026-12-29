@@ -6,6 +6,7 @@ refuses to release a version that has none.
 
 0.17.10 (2026-12-28)
   - New: a session that has finished, or asked something, while you did not have it open is marked unread in the stack: a white dot on the corner of its preview, and a white title. Open it and the mark is gone. It stays when the green has run out and when the app is started again, also for sessions on other Macs that finished meanwhile. Cmd+J goes to unread sessions first.
+  - New: click a link in a terminal with the right button to copy it: a web address, a mail address or the path of a file, in sessions on other Macs too. A note by the pointer says what was copied.
   - Changed, for Valentine's: in Low Power Mode the petals in the air hang still, as the winter's snow does.
 
 0.17.9 (2026-12-28)
