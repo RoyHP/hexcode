@@ -751,6 +751,18 @@ fn an_attachment_is_fetched_by_the_part_it_is_and_only_up_to_a_size() {
     }
 }
 
+/// How long this thread has been at work, without what others had the machine for.
+fn worked_for() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it is written to, and nothing is kept.
+    let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+    assert_eq!(done, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
 #[test]
 fn a_mail_made_to_be_slow_holds_up_nothing_else() {
     // As large as any that is taken in, and every part of it the worst there is.
@@ -762,9 +774,9 @@ fn a_mail_made_to_be_slow_holds_up_nothing_else() {
     slow["messages"][0]["payload"]["mimeType"] = json!("multipart/mixed");
     slow["messages"][0]["payload"]["parts"] = json!(parts);
     // How long it takes to read, for whoever has nothing else to do.
-    let began = std::time::Instant::now();
+    let (began, worked) = (std::time::Instant::now(), worked_for());
     assert!(letters(&slow, "priya@example.com", &own()).is_some());
-    let whole = began.elapsed();
+    let (whole, work) = (began.elapsed(), worked_for() - worked);
     let slow = slow.to_string();
     assert!(slow.len() > 20 << 20 && slow.len() < super::super::net::ANSWER_MOST);
     let server = Standin::new(move |asked| {
@@ -796,8 +808,9 @@ fn a_mail_made_to_be_slow_holds_up_nothing_else() {
     });
     assert_eq!(found, 1);
     // (It was more than five seconds before there was a bound to it, and is less than one
-    // now; a slower machine than this is let have more.)
-    println!("{whole:?} to read it, and nothing else done for {longest:?}");
-    assert!(whole < Duration::from_secs(5), "{whole:?}");
+    // now; a slower machine than this is let have more, and what it does besides does
+    // not count.)
+    println!("{whole:?} to read it, {work:?} of work; nothing else done for {longest:?}");
+    assert!(work < Duration::from_secs(5), "{work:?}");
     assert!(longest < whole / 2, "{longest:?} of {whole:?}");
 }
