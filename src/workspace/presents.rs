@@ -1329,6 +1329,14 @@ impl Workspace {
             self.gift.present.rest(now, wall, design, home, 0.5);
             return Ok(());
         }
+        if kind != Kind::Parcel
+            && let Some(grounded) = self.santa_grounded()
+        {
+            anyhow::bail!(
+                "{name}:{command}: the sleigh cannot fly: {}",
+                grounded.why()
+            );
+        }
         let held = match verb {
             "fall" => {
                 let part = parts.next().ok_or_else(usage)?;

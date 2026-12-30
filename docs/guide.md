@@ -2343,7 +2343,7 @@ has a place there, in an order that never changes. One not opened or eaten yet i
 nothing away; one that was shows its picture. Point at one, or move to it with the arrow keys (they go from one
 group into the next), to see it larger
 with its name, the day it was first opened or eaten that year and how many times it was. The page is there all year, though the first two
-only come in the snowy months and the third in February (it is not there before the first February you have the app). It is kept in the settings file as one string (`achievements`): the gifts opened, the cookies eaten and the sweets had,
+only come until Christmas is over and the third in February (it is not there before the first February you have the app). It is kept in the settings file as one string (`achievements`): the gifts opened, the cookies eaten and the sweets had,
 each by a number of its own, when it first was and how often, in all and in each year, as JSON written in base64. A gift counts from
 the click that opens its present, and a cookie from the click that eats it, and is written there and then, so none is lost if you turn to something else before
 it is out of its box; two copies of the app open at once each add to what the

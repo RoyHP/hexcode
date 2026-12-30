@@ -581,6 +581,26 @@ mod tests {
         after_christmas: false,
     };
 
+    #[test]
+    fn in_the_snow_of_january_it_says_nothing_of_what_is_gone_with_christmas() {
+        for skin in [Skin::Pixel, Skin::Shepherd] {
+            let mut pet = Pet::new(1, Instant::now(), None, 1_000_000);
+            pet.set_skin(skin);
+            pet.room = ROOM;
+            for after_christmas in [false, true] {
+                let calendar = Calendar {
+                    month: 1,
+                    after_christmas,
+                    ..DECEMBER
+                };
+                pet.observe(World::default(), calendar);
+                let gone = pet.lines_of(|_| true);
+                let gone = gone.iter().filter(|line| OF_CHRISTMAS.contains(line));
+                assert_eq!(gone.count(), usize::from(!after_christmas), "{skin:?}");
+            }
+        }
+    }
+
     /// An ordinary fall that has gone on for a good while, with an
     /// ordinary drift and no bank.
     const ORDINARY: Snow = Snow {

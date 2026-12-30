@@ -129,9 +129,9 @@ pub(super) fn taken(viewport: (u32, u32), p: &TileParams) -> Option<(snow::Patch
 impl Workspace {
     /// Whether the Dock icon is to wear its hat: Christmas is on, the snow
     /// is on and the hat is not turned off in the config
-    /// file, as the last frame found.
+    /// file, as the last frame found; and Christmas has not ended since.
     pub fn dock_hat(&self) -> bool {
-        self.strand.hat
+        self.strand.hat && !self.season.christmas_has_ended()
     }
 
     /// Note whether it is Christmas with the snow on, and have the
@@ -339,7 +339,7 @@ impl Workspace {
     pub(super) fn dock_hat_line(&self) -> String {
         let config = &self.options.config;
         let why = match (self.in_christmas(), config.snow, config.dock_hat) {
-            _ if self.strand.hat => return "dock hat: worn".to_owned(),
+            _ if self.dock_hat() => return "dock hat: worn".to_owned(),
             (false, _, _) => "it is not the season",
             (_, false, _) => "Snow is off",
             (_, _, false) => "the hat is off in the settings",

@@ -6,9 +6,10 @@
 //! string lights took it, for the winter, and now they ask here. So a frame
 //! reads the clock no more often than it did, whatever the season, and out
 //! of season nothing else is done: no picture is made and no frame asked
-//! for. In a season other than the winter, wanted and in a window that can
-//! be seen, a frame is asked for at the next midnight and at no other time.
-//! (The winter needs none: it snows, and it is drawn ten times a second.)
+//! for. In a season, wanted and in a window that can be seen, a frame is
+//! asked for at the next midnight and at no other time. (In the winter there
+//! are frames without that, as it snows; but not on a Mac that saves power,
+//! where the snow hangs still.)
 
 use super::*;
 use crate::{
@@ -31,6 +32,8 @@ pub(super) struct Seasons {
     left: Option<f64>,
     /// When that day began, in seconds since 1970, by the same reading.
     began: Option<f64>,
+    /// When Christmas is over, by the same, where the days turn here.
+    christmas_ends: Option<f64>,
     /// Whether Valentine's has come once by the clock (see `season::has_come`).
     has_come: bool,
     /// The day a test keeps it at, whatever the clock and the month say.
@@ -48,6 +51,7 @@ impl Seasons {
             date: None,
             left: None,
             began: None,
+            christmas_ends: None,
             has_come: false,
             #[cfg(test)]
             kept: None,
@@ -73,6 +77,12 @@ impl Seasons {
     pub(super) fn keep_date(&mut self, date: crate::season::Date) {
         let today = Today::of(date, Season::Winter.has(date));
         (self.kept, self.today) = (Some((today, Some(date))), today);
+    }
+
+    /// The month of the date a test keeps it at, if it does.
+    #[cfg(test)]
+    pub(super) fn kept_month(&self) -> Option<u32> {
+        self.kept?.1.map(|(month, _)| month)
     }
 
     /// What the last frame found.
@@ -143,16 +153,25 @@ impl Seasons {
         self.left = clock
             .filter(|_| said.is_none() && (self.by_clock || pretended))
             .map(|clock| clock.left);
+        self.christmas_ends = (self.today.zip(self.left).zip(self.clock))
+            .and_then(|((today, left), clock)| Some((today.of_christmas_left()?, left, clock)))
+            .map(|(days, left, clock)| clock + left + f64::from(days) * 86_400.0);
         self.has_come |= reading.is_some_and(|reading| has_come(reading.since, reading.ahead));
         #[cfg(test)]
         if let Some(kept) = self.kept {
             (self.today, self.date) = kept;
         }
-        let season = self.today?.season;
-        if season == Season::Winter || !shown(season) {
+        if !shown(self.today?.season) {
             return None;
         }
         self.midnight(now)
+    }
+
+    /// Whether Christmas has ended since the last frame: there may have been none
+    /// for days, of a window that is covered.
+    pub(super) fn christmas_has_ended(&self) -> bool {
+        self.christmas_ends
+            .is_some_and(|ends| santa::present::wall() >= ends)
     }
 
     /// What it was found to be, in a line, for diagnostics.
@@ -172,8 +191,7 @@ impl Seasons {
 impl Workspace {
     /// Find which season it is, before anything that goes by it: the one
     /// reading of the clock a frame takes for that. Returns when the
-    /// window is to be drawn next for it, which is only in a season other
-    /// than the winter.
+    /// window is to be drawn next for it, which is only in a season.
     pub(super) fn tend_season(&mut self, now: Instant) -> Option<Instant> {
         let clock = self.eve.pretended();
         let pretended = clock.is_some();
@@ -236,6 +254,7 @@ mod tests {
             date: None,
             left: None,
             began: None,
+            christmas_ends: None,
             has_come: false,
             kept: None,
         }
@@ -269,7 +288,22 @@ mod tests {
             return;
         };
         w.options.config.snow = true;
+        w.options.config.pet = true;
         let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        // What a frame tells the elf, those along the bottom, the reindeer's
+        // pictures and the pet: all of them the same.
+        let told = |w: &Workspace| {
+            let hat = w.pet.as_ref().unwrap().life.look().hat;
+            let said = [
+                w.perches.of_christmas(),
+                w.runner_stage(false).christmas,
+                w.runners.harnessed(),
+                hat,
+                w.pet_calendar().christmas(),
+            ];
+            assert!(said.iter().all(|one| *one == said[0]), "{said:?}");
+            said[0]
+        };
         w.season.keep_date((1, 6));
         w.render(&to).unwrap();
         assert!(w.in_winter() && w.in_christmas() && w.snowing());
@@ -289,9 +323,14 @@ mod tests {
         }
         w.turn_command("off").unwrap();
         // The next day all of that is gone, but for what was let go before.
+        assert!(told(&w));
         w.season.keep_date((1, 7));
         w.render(&to).unwrap();
         assert!(w.in_winter() && !w.in_christmas() && w.snowing());
+        assert!(!told(&w));
+        // (The sleigh that was in the air flies on, and is the last.)
+        assert!(w.santa.flying() && w.santa_grounded().is_none());
+        w.santa.land();
         assert_eq!(w.santa_grounded(), Some(santa::Grounded::Season));
         assert!(!w.dock_hat());
         assert_eq!(w.dock_hat_line(), "dock hat: none: it is not the season");
@@ -324,7 +363,8 @@ mod tests {
         let mut at = seasons(true);
         assert_eq!(at.today, None);
         // The last second of January is the winter's.
-        assert_eq!(look(&mut at, -1.0, 0.0), (Some((Season::Winter, 92)), None));
+        let winters = (Some((Season::Winter, 92)), Some(1.0));
+        assert_eq!(look(&mut at, -1.0, 0.0), winters);
         assert!(at.winter());
         assert_eq!(look(&mut at, 0.0, 0.0), (Some((VALENTINES, 1)), Some(DAY)));
         assert!(!at.winter());
@@ -399,15 +439,15 @@ mod tests {
 
     #[test]
     fn it_asks_for_a_frame_only_in_its_own_days_wanted_and_seen() {
-        // Every hour of a year: in Valentine's, the next midnight; in the
-        // winter and out of season, never.
+        // Every hour of a year: in a season, the next midnight; out of
+        // season, never.
         let mut at = seasons(true);
         for hour in 0..366 * 24 {
             let secs = f64::from(hour) * 3600.0;
             let (today, wake) = look(&mut at, secs, 0.0);
             let on = today.is_some_and(|(season, _)| season == VALENTINES);
             assert_eq!(on, secs < 15.0 * DAY || secs >= 365.0 * DAY, "{hour}");
-            assert_eq!(wake, on.then_some(DAY - secs % DAY), "{hour}");
+            assert_eq!(wake, today.map(|_| DAY - secs % DAY), "{hour}");
         }
         // Put away in the settings, or the window not seen: still found,
         // and nothing asked for.
@@ -424,14 +464,35 @@ mod tests {
         });
         assert_eq!(wake, None);
         assert_eq!(at.today.map(|today| today.season), Some(VALENTINES));
-        // Out of season, and in the winter, that is not even asked.
-        for secs in [-DAY, 15.0 * DAY, 200.0 * DAY] {
+        // Out of season that is not even asked.
+        for secs in [15.0 * DAY, 200.0 * DAY] {
             let reading = Reading {
                 since: FEBRUARY + secs,
                 ahead: 0,
             };
             let wake = at.tend(now, Some(reading), false, months, |_| panic!("asked"));
             assert_eq!(wake, None);
+        }
+    }
+
+    #[test]
+    fn christmas_ends_with_the_sixth_of_january_also_where_no_frame_is_drawn() {
+        // (February began at `FEBRUARY`: 7 January was 25 days before that.)
+        let ends = FEBRUARY - 25.0 * DAY;
+        let mut at = seasons(true);
+        for days in [1.0, 3.5, 40.25] {
+            look(&mut at, -25.0 * DAY - days * DAY, 0.0);
+            assert_eq!(at.christmas_ends, Some(ends), "{days}");
+        }
+        for secs in [-25.0 * DAY, 0.0, 100.0 * DAY] {
+            look(&mut at, secs, 0.0);
+            assert_eq!(at.christmas_ends, None);
+        }
+        // The Dock icon has no hat from then on, whenever the last frame was.
+        let now = santa::present::wall();
+        for (ends, over) in [(None, false), (Some(now + 60.0), false), (Some(now), true)] {
+            at.christmas_ends = ends;
+            assert_eq!(at.christmas_has_ended(), over);
         }
     }
 

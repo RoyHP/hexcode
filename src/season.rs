@@ -154,9 +154,15 @@ impl Today {
         Some(Today { season, day })
     }
 
+    /// How many days of Christmas there are after this one, if it is one.
+    pub fn of_christmas_left(self) -> Option<u32> {
+        let last = Season::Winter.day(CHRISTMAS_ENDS);
+        (self.season == Season::Winter).then(|| last.checked_sub(self.day))?
+    }
+
     /// Whether Christmas is over, though it is the winter still.
     pub fn after_christmas(self) -> bool {
-        self.season == Season::Winter && self.day > Season::Winter.day(CHRISTMAS_ENDS)
+        self.season == Season::Winter && self.of_christmas_left().is_none()
     }
 }
 

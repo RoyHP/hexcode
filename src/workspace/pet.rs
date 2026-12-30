@@ -361,6 +361,12 @@ impl Workspace {
         } else {
             pet::Calendar::now()
         };
+        // (In a test that keeps the window at a date, the month is that one's.)
+        #[cfg(test)]
+        let calendar = pet::Calendar {
+            month: self.season.kept_month().unwrap_or(calendar.month),
+            ..calendar
+        };
         pet::Calendar {
             after_christmas: !self.in_christmas(),
             ..calendar

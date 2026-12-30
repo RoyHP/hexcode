@@ -2031,7 +2031,7 @@ impl Settings {
                 Item::Valentine => "hearts or roses, what comes by, and the Dock arrow",
                 Item::ValentineLook => "how the window is dressed up · ← → for another",
                 Item::DockArrow => "Cupid's arrow through the app's icon in the Dock",
-                Item::Snow => "snow, what comes by, the lights and the hats",
+                Item::Snow => "snow, what comes by, and Christmas until 6 January",
                 Item::Lights => "a string of lights along the top, until 6 January",
                 Item::DockHat => "a red hat on the app's icon, until 6 January",
                 _ => return None,

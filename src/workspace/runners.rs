@@ -194,6 +194,12 @@ impl Visitors {
         }
     }
 
+    /// Whether a reindeer would come in its harness, as the last frame had it.
+    #[cfg(test)]
+    pub(super) fn harnessed(&self) -> bool {
+        self.harnessed
+    }
+
     /// Whether a visit is under way.
     pub(super) fn busy(&self) -> bool {
         self.runners.busy()
@@ -401,6 +407,16 @@ impl Workspace {
             || self.pet.as_ref().is_none_or(|view| !view.life.sleeping())
     }
 
+    /// The window as the visits are told of it, with what there is along the
+    /// bottom if that is `wanted`.
+    pub(super) fn runner_stage(&self, wanted: bool) -> runners::Stage {
+        runners::Stage {
+            band: wanted.then(|| self.runner_band()),
+            dog_free: self.dog_free(),
+            christmas: self.in_christmas(),
+        }
+    }
+
     /// Let the visits' time pass: one may set out, or one under way go on
     /// or be over; have the pet do what a visit asks of it; and have a
     /// picture ready of every frame shown now, and each figure standing on
@@ -421,11 +437,7 @@ impl Workspace {
         // visits.)
         let snow = self.runner_snow();
         let wanted = grounded.is_none() && self.runners.runners.wanted(wall, snow);
-        let stage = runners::Stage {
-            band: wanted.then(|| self.runner_band()),
-            dog_free: self.dog_free(),
-            christmas: self.in_christmas(),
-        };
+        let stage = self.runner_stage(wanted);
         // (One that is here goes as it came.)
         if !self.runners.runners.busy() {
             self.runners.harnessed = stage.christmas;

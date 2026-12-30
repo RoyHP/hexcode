@@ -197,8 +197,9 @@ impl Workspace {
 
     /// Why the sleigh cannot fly now, if it cannot.
     pub(super) fn santa_grounded(&self) -> Option<santa::Grounded> {
+        // (One that is in the air as Christmas ends flies on.)
         sleigh_grounded(
-            self.in_christmas(),
+            self.in_christmas() || self.in_winter() && self.santa.flying(),
             self.options.config.snow,
             santa::pixel(self.viewport, self.scale).is_some(),
             self.window_visible,
@@ -278,7 +279,7 @@ impl Workspace {
         let seed = parts.next().map(str::parse).transpose()?.unwrap_or(1);
         if let Some(grounded) = self.santa_grounded() {
             anyhow::bail!(
-                "santa:{command}: the sleigh cannot fly: {} (it flies in November, December and January, HEXCODE_MONTH in a development build, with Snow on, in a window large enough that can be seen)",
+                "santa:{command}: the sleigh cannot fly: {} (it flies from November to 6 January, HEXCODE_DAY in a development build, with Snow on, in a window large enough that can be seen)",
                 grounded.why()
             );
         }

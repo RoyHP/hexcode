@@ -1,4 +1,4 @@
-//! Once an hour or twice, in the months it snows and with the snow turned
+//! Once an hour or twice, until Christmas is over and with the snow turned
 //! on, a sleigh flies across the window: over everything, from low on the
 //! left to high on the right, and gone in a few seconds. A click on it
 //! while it still has a present to give has it let that go there and then
@@ -326,7 +326,7 @@ impl Look {
 /// Why it cannot fly now, if it cannot: the first of these that is so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grounded {
-    /// It is not one of the months it snows.
+    /// It is not one of the months it snows, or Christmas is over.
     Season,
     /// The snow is turned off.
     Off,

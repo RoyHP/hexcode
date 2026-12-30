@@ -1735,7 +1735,7 @@ impl Perching {
     }
 
     /// Whether one may come at all, as the year goes.
-    fn comes(&self, who: Who) -> bool {
+    pub fn comes(&self, who: Who) -> bool {
         self.christmas || !Turn::of_visitor(who).of_christmas()
     }
 

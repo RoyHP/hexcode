@@ -78,7 +78,8 @@ pub enum When {
 pub const NAME: &str = "Pixel";
 
 /// The lines about something that there is only at Christmas, for an occasion that
-/// there is afterwards as well: its hat, the sleigh, and the reindeer's red nose.
+/// there is afterwards as well: its hat, the sleigh, the lights, and the reindeer's red
+/// nose.
 pub const OF_CHRISTMAS: &[&str] = &[
     "Red hat on. It suits me, I think.",
     "The hat is festive. The ears agree.",
@@ -86,6 +87,7 @@ pub const OF_CHRISTMAS: &[&str] = &[
     "That nose is very red.",
     "Lost? The sleigh went that way.",
     "Red nose. I’d like to sniff that.",
+    "The green light’s mine.",
 ];
 
 /// Every line it can say as itself. Plain text, at most 44 characters

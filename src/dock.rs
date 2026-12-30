@@ -2,7 +2,7 @@
 //! Cupid's arrow through it at Valentine's (`arrow`), which goes on and off
 //! as the hat does: what is said here of the one is so of the other.
 //!
-//! While the app runs, in the months it snows and with the snow turned on,
+//! While the app runs, until Christmas is over and with the snow turned on,
 //! the icon the Dock shows for it is the app's own with a hat put on it
 //! (`hat`). With the snow turned off, or once the season is over, the
 //! system is told to show the icon from the bundle again; and when the

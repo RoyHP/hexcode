@@ -603,10 +603,16 @@ fn address_at(line: &[char], pointer: usize) -> Option<Copying> {
         let beside = at.and_then(|at| line.get(at));
         beside.is_some_and(|c| [UNSURE, '\u{fffd}', '\u{2026}'].contains(c))
     };
+    // (And whether some of it may be missing.)
     let whole = |from: usize, to: usize| {
         let to = from + trimmed_len(&line[from..to]);
-        let seen = (from..to).contains(&pointer) && !cut(Some(to)) && !cut(from.checked_sub(1));
-        seen.then(|| line[from..to].iter().collect::<String>())
+        let part = cut(Some(to)) || cut(from.checked_sub(1));
+        let text = || line[from..to].iter().collect::<String>();
+        (from..to).contains(&pointer).then(|| (text(), part))
+    };
+    let copying = |address: String, part: bool| match part {
+        true => Copying::CutOff,
+        false => Copying::Text(address),
     };
     // With its scheme: `ssh://studio/work`.
     let (from, to) = run(url_char)?;
@@ -617,16 +623,12 @@ fn address_at(line: &[char], pointer: usize) -> Option<Copying> {
         (scheme > 1 && line[at - scheme].is_ascii_alphabetic()).then_some(at - scheme)
     });
     if let Some(begins) = scheme.filter(|begins| *begins <= pointer) {
-        let end = begins + trimmed_len(&line[begins..to]);
-        if pointer < end && cut(Some(end)) {
-            return Some(Copying::CutOff);
-        }
-        let address = whole(begins, to)?;
+        let (address, part) = whole(begins, to)?;
         let address = match after_scheme(&address, "file://") {
             Some(_) => declared_path(&address)?,
             None => address,
         };
-        return Some(Copying::Text(address));
+        return Some(copying(address, part));
     }
     // Of a machine: `localhost:8080/cart`, `10.0.0.7:3000`, `example.com:8080`.
     let begins = from
@@ -634,27 +636,25 @@ fn address_at(line: &[char], pointer: usize) -> Option<Copying> {
             .iter()
             .take_while(|c| "([{".contains(**c))
             .count();
-    if let Some(address) = whole(begins, to)
+    if let Some((address, part)) = whole(begins, to)
         && let Some((host, rest)) = address.split_once(':')
     {
-        const NAMES: [&str; 6] = [".com", ".org", ".net", ".io", ".dev", ".internal"];
+        const NAMES: [&str; 7] = [".com", ".org", ".net", ".io", ".dev", ".local", ".internal"];
         let port = rest.chars().take_while(char::is_ascii_digit).count();
         let path = rest[port..].starts_with('/');
         let known = host == "localhost"
             || host.parse::<std::net::Ipv4Addr>().is_ok()
-            || NAMES.iter().any(|name| host.ends_with(name)) && valid_authority(host)
-            // (`config.local:42` is a line of a file.)
-            || host.ends_with(".local") && port > 3 && valid_authority(host);
+            || NAMES.iter().any(|name| host.ends_with(name)) && valid_authority(host);
         let named = host.contains('.') && valid_authority(host);
         let end = path || port == rest.len();
         if (2..=5).contains(&port) && (known && end || named && path) {
-            return Some(Copying::Text(address));
+            return Some(copying(address, part));
         }
     }
     // With a user: `git@example.com:shop/web.git`, `dana@example.com`. (A shell's
     // prompt ends with a sign of its own.)
     let (from, to) = run(path_char)?;
-    let address = whole(from, to)?;
+    let (address, part) = whole(from, to)?;
     let address = address.trim_end_matches(['$', '%', '#']);
     let (user, rest) = address.split_once('@')?;
     let (host, path) = rest.split_once(':').unwrap_or((rest, ""));
@@ -662,7 +662,7 @@ fn address_at(line: &[char], pointer: usize) -> Option<Copying> {
         && (host.contains('.') || path.contains('/'));
     let mail = named && mail_address(&format!("{user}@{host}"));
     let all = path.is_empty() == !rest.contains(':');
-    (mail && all).then(|| Copying::Text(address.to_owned()))
+    (mail && all).then(|| copying(address.to_owned(), part))
 }
 
 /// What has the look of a path at a character of a line, without the place in the
@@ -1964,7 +1964,7 @@ mod tests {
             ("file:///work/a%20b.txt", "work", "/work/a b.txt"),
             ("up on example.com:8080", "80", "example.com:8080"),
             ("up on studio.local:8080", "80", "studio.local:8080"),
-            ("in config.local:42", "42", "config.local"),
+            ("up on studio.local:443", "443", "studio.local:443"),
             (
                 "dana@studio:~/work/shop$ ls",
                 "shop",
@@ -2150,12 +2150,15 @@ mod tests {
             assert_eq!(below, Some(Copying::CutOff), "{second}");
         }
         // An address of any kind that may go on is not copied either.
-        let far = "ssh://studio/work/storefront/checkout";
-        assert_eq!(
-            copied(&[far, "and more"], far.len(), 0, 8),
-            Some(Copying::CutOff)
-        );
-        assert_eq!(copied(&[far, ""], far.len(), 0, 8), is(far));
+        for far in [
+            "ssh://studio/work/storefront/checkout",
+            "git@example.com:shop/storefront/web",
+            "example.com:8080/work/storefront/web",
+        ] {
+            let below = copied(&[far, "and more"], far.len(), 0, 8);
+            assert_eq!(below, Some(Copying::CutOff), "{far}");
+            assert_eq!(copied(&[far, ""], far.len(), 0, 8), is(far));
+        }
         // A line across the window is no word, and nor is a frame.
         for line in ["-".repeat(40), "_".repeat(40), "\u{2500}".repeat(40)] {
             let lines = [line.as_str(), "src/cart/total.rs:42", line.as_str()];

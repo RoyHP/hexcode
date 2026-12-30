@@ -107,6 +107,14 @@ fn pictures(
         .collect()
 }
 
+impl Perches {
+    /// Whether the elf comes, as the last frame told them.
+    #[cfg(test)]
+    pub(super) fn of_christmas(&self) -> bool {
+        self.perching.comes(Who::Elf)
+    }
+}
+
 impl Workspace {
     /// Why there can be no visitor now, if there cannot: they come in the
     /// season for snow, with the snow turned on, to a window that can be
