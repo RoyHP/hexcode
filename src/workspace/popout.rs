@@ -3266,6 +3266,11 @@ impl Workspace {
             return;
         };
         pop.redraw = true;
+        if pressed {
+            // (It is down anew: that it came up before went astray.)
+            pop.held.retain(|held| *held != button);
+            pop.captured = !pop.held.is_empty();
+        }
         // A press kept back on a link is let go: a click on the link,
         // which opens it, or not one after all.
         if button == MouseButton::Left

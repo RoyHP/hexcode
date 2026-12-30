@@ -92,7 +92,7 @@ pub(crate) const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh
 /// itself: its own choice ("default": nothing is said), "auto", or a
 /// number of tokens (Claude Code takes 100k at the least).
 pub(crate) const AUTOCOMPACTS: &[&str] = &[
-    "default", "auto", "100k", "150k", "200k", "300k", "400k", "500k", "600k", "800k",
+    "default", "auto", "100k", "150k", "200k", "300k", "400k", "500k", "600k", "800k", "1M",
 ];
 /// How many past conversations are shown at once: as many as the window
 /// has room for, but never fewer than these nor more. The list takes as
@@ -4711,10 +4711,13 @@ mod tests {
         for value in &AUTOCOMPACTS[1..] {
             let tokens = value.strip_suffix('k').and_then(|k| k.parse::<u32>().ok());
             assert!(
-                *value == "auto" || tokens.is_some_and(|k| k >= 100),
+                ["auto", "1M"].contains(value) || tokens.is_some_and(|k| k >= 100),
                 "{value}"
             );
+            assert!(crate::protocol::autocompact_ok(value), "{value}");
         }
+        let most = Choices::from_json(&json!({ "autocompact": "1M" }));
+        assert_eq!(most.args(), ["--autocompact", "1M"]);
     }
 
     #[test]

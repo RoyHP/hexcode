@@ -1,6 +1,7 @@
 //! The seasons the window is dressed up for: the winter, from the first of
 //! November to the end of January, and Valentine's, from the first of
-//! February to the fifteenth, the day after the day itself. Each is so many
+//! February to the fifteenth, the day after the day itself. (Christmas is
+//! part of the winter, until 6 January: see `Today::after_christmas`.) Each is so many
 //! days of the year, its first and its last both in it, by this Mac's own
 //! calendar, and each has a switch in the settings.
 //!
@@ -93,6 +94,11 @@ impl Season {
     }
 }
 
+/// The last day of Christmas: Epiphany. Until then the winter has Christmas in it (the
+/// sleigh and what it lets go, the lights, the red hats, the elf, the gingerbread man
+/// and the carol singers); after it there is the snow, and the animals.
+const CHRISTMAS_ENDS: Date = (1, 6);
+
 /// Whether the pet's valentine may be given on a date: from the day itself for
 /// a week, so that nobody misses it who does not see the window then. (All the
 /// rest of Valentine's is over by then.)
@@ -146,6 +152,11 @@ impl Today {
             1
         };
         Some(Today { season, day })
+    }
+
+    /// Whether Christmas is over, though it is the winter still.
+    pub fn after_christmas(self) -> bool {
+        self.season == Season::Winter && self.day > Season::Winter.day(CHRISTMAS_ENDS)
     }
 }
 
@@ -207,6 +218,18 @@ mod tests {
             .into_iter()
             .zip(1..)
             .flat_map(|(days, month)| (1..=days).map(move |day| (month, day)))
+    }
+
+    #[test]
+    fn christmas_is_over_after_the_sixth_of_january_and_the_winter_is_not() {
+        let over: Vec<Date> = dates()
+            .filter(|date| {
+                let today = Today::of(*date, Season::Winter.has(*date));
+                today.is_some_and(Today::after_christmas)
+            })
+            .collect();
+        let days: Vec<Date> = (7..=31).map(|day| (1, day)).collect();
+        assert_eq!(over, days);
     }
 
     #[test]

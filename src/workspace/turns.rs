@@ -141,6 +141,7 @@ impl Workspace {
         };
         let grounded = match act {
             Act::Sleigh => self.santa_grounded(),
+            act if act.of_christmas() && !self.in_christmas() => Some(santa::Grounded::Season),
             _ => self.turns_grounded(),
         };
         if let Some(grounded) = grounded {

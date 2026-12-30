@@ -1625,6 +1625,8 @@ pub struct Perching {
     /// far forward.
     clocked: bool,
     shift: f64,
+    /// Whether Christmas is on still: the elf comes until it is over.
+    christmas: bool,
     /// The moment of the last visit by the clock (set out or missed), in
     /// seconds since 1970: a moment has one visit, and an earlier none.
     done: Option<f64>,
@@ -1704,6 +1706,7 @@ impl Perching {
             seed,
             clocked: false,
             shift: 0.0,
+            christmas: true,
             done: None,
             booked: Vec::new(),
             pending: None,
@@ -1724,6 +1727,16 @@ impl Perching {
             last: None,
             known: RefCell::default(),
         }
+    }
+
+    /// Say whether Christmas is on still.
+    pub fn keep_christmas(&mut self, on: bool) {
+        self.christmas = on;
+    }
+
+    /// Whether one may come at all, as the year goes.
+    fn comes(&self, who: Who) -> bool {
+        self.christmas || !Turn::of_visitor(who).of_christmas()
     }
 
     /// The visits of an hour (see `moments`), kept once worked out.
@@ -1999,7 +2012,7 @@ impl Perching {
             // (Never two of a kind waiting; and while the one of its kind
             // is still here, none comes.)
             let waits = self.booked.iter().any(|booked| booked.who == moment.who);
-            if waits || self.here(moment.who) {
+            if waits || self.here(moment.who) || !self.comes(moment.who) {
                 continue;
             }
             let booked = Booked {
@@ -2014,7 +2027,8 @@ impl Perching {
         // Let go, it sets out as soon as a frame has looked the window
         // over. (Not if the one of its kind is still here: the queue sees
         // that it never set out.)
-        if let Some(booked) = go.filter(|booked| !self.here(booked.who)) {
+        let may = |booked: &Booked| !self.here(booked.who) && self.comes(booked.who);
+        if let Some(booked) = go.filter(may) {
             self.pending = Some(Pending {
                 who: booked.who,
                 seed: booked.seed,
@@ -2953,6 +2967,42 @@ mod tests {
             by_clock(&mut perching, start, first.at, false),
             Next::Nothing
         );
+    }
+
+    #[test]
+    fn once_christmas_is_over_the_elf_comes_no_more_and_the_birds_do() {
+        let start = Instant::now();
+        for who in [Who::Elf, Who::Bird] {
+            let (hour, first) = an_hour_with(who);
+            for christmas in [true, false] {
+                let mut turns = Turns::default();
+                let mut perching = perching(one_window());
+                perching.keep_christmas(christmas);
+                let wall = wall(hour, first.at);
+                perching.tend(start, wall, None, true, None, PIXEL, &mut turns);
+                let comes = christmas || who == Who::Bird;
+                assert_eq!(perching.wants_survey(), comes, "{who:?} {christmas}");
+                assert!(!turns.waits(Turn::of_visitor(who)));
+            }
+        }
+        // Nor one that waited for his turn as it ended.
+        let mut turns = Turns::default();
+        let mut perching = perching(one_window());
+        let mut reindeer = Facts::default();
+        reindeer.on[Turn::Reindeer.index()] = true;
+        turns.tend(start, &reindeer);
+        let (hour, first) = an_hour_with(Who::Elf);
+        let at = wall(hour, first.at);
+        perching.tend(start, at, None, true, None, PIXEL, &mut turns);
+        assert!(turns.waits(Turn::Elf));
+        perching.keep_christmas(false);
+        for secs in 1..120 {
+            let now = start + Duration::from_secs(secs);
+            turns.tend(now, &Facts::default());
+            let wall = wall(hour, first.at + secs as f64);
+            perching.tend(now, wall, None, true, None, PIXEL, &mut turns);
+            assert!(!perching.wants_survey() && !perching.elf_here(), "{secs}");
+        }
     }
 
     #[test]

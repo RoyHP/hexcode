@@ -881,6 +881,9 @@ impl Workspace {
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
         if pressed {
             self.user_acts();
+            // (It is down anew: that it came up before went astray.)
+            self.mouse_held.retain(|held| *held != button);
+            self.mouse_captured = !self.mouse_held.is_empty();
         }
         // The sleigh flies over everything there is, and so does a press on
         // it while it has a present to give.

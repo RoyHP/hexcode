@@ -204,6 +204,13 @@ impl Workspace {
         snow::in_season()
     }
 
+    /// Whether it is Christmas as well: from the winter's beginning until
+    /// 6 January, by the date as the last frame found it.
+    pub(super) fn in_christmas(&self) -> bool {
+        let over = |today: Today| today.after_christmas();
+        self.in_winter() && !self.season.today().is_some_and(over)
+    }
+
     /// Which season the last frame found, in a line, for diagnostics.
     pub(super) fn describe_season(&self) -> String {
         self.season
@@ -255,6 +262,62 @@ mod tests {
     }
 
     const VALENTINES: Season = Season::Valentines;
+
+    #[test]
+    fn after_the_sixth_of_january_there_is_the_snow_and_no_christmas() {
+        let Some(mut w) = crate::workspace::dictating::tests::workspace() else {
+            return;
+        };
+        w.options.config.snow = true;
+        let (_target, to) = crate::headless::offscreen_target(w.gpu(), w.viewport);
+        w.season.keep_date((1, 6));
+        w.render(&to).unwrap();
+        assert!(w.in_winter() && w.in_christmas() && w.snowing());
+        assert_eq!(w.santa_grounded(), None);
+        assert!(w.dock_hat());
+        let lit = w.lights_line();
+        assert!(!lit.contains("not the season"), "{lit}");
+        assert_eq!(w.dock_hat_line(), "dock hat: worn");
+        w.present_command(santa::present::Kind::Present, "rest:at:300,200")
+            .unwrap();
+        w.render(&to).unwrap();
+        assert_eq!(w.gift.present.each().count(), 1);
+        for act in crate::turns::Act::ALL {
+            // (The plow, the fox and the snowball want snow that lies.)
+            let snow = ["plow", "fox", "snowball"].contains(&act.name());
+            assert!(snow || w.turn_command(&format!("due:{}", act.name())).is_ok());
+        }
+        w.turn_command("off").unwrap();
+        // The next day all of that is gone, but for what was let go before.
+        w.season.keep_date((1, 7));
+        w.render(&to).unwrap();
+        assert!(w.in_winter() && !w.in_christmas() && w.snowing());
+        assert_eq!(w.santa_grounded(), Some(santa::Grounded::Season));
+        assert!(!w.dock_hat());
+        assert_eq!(w.dock_hat_line(), "dock hat: none: it is not the season");
+        assert_eq!(w.lights_line(), "lights: none: it is not the season");
+        assert_eq!(
+            (w.presents_grounded(), w.gift.present.each().count()),
+            (None, 1)
+        );
+        let refused: Vec<&str> = crate::turns::Act::ALL
+            .into_iter()
+            .map(|act| act.name())
+            .filter(|name| {
+                let said = w.turn_command(&format!("due:{name}"));
+                said.is_err_and(|said| said.to_string().contains("not the season"))
+            })
+            .collect();
+        assert_eq!(refused, ["sleigh", "elf", "chase", "carols"]);
+        // With the theme off nothing is left, and in February nothing of it either.
+        w.options.config.snow = false;
+        w.render(&to).unwrap();
+        assert_eq!(w.gift.present.each().count(), 0);
+        w.options.config.snow = true;
+        w.season.keep_date((2, 1));
+        w.render(&to).unwrap();
+        assert!(!w.in_winter() && !w.in_christmas() && !w.snowing());
+    }
 
     #[test]
     fn it_begins_with_february_and_is_over_when_the_fifteenth_is() {

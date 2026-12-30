@@ -76,12 +76,13 @@ impl PetsCard {
 
 impl Workspace {
     /// Why there can be no present now, nor anything else that is let go: in
-    /// the winter, whatever keeps the sleigh from flying, and at Valentine's
-    /// the same of its parcels.
+    /// the winter, whatever keeps the sleigh from flying (but for Christmas
+    /// being over: what it let go before that lies its time), and at
+    /// Valentine's the same of its parcels.
     pub(super) fn presents_grounded(&self) -> Option<Grounded> {
         let winter = self.santa_grounded();
         let parcels = self.valentine().is_some() || self.card_waits();
-        if winter != Some(Grounded::Season) || !parcels {
+        if winter != Some(Grounded::Season) || !(parcels || self.snowing()) {
             return winter;
         }
         let room = santa::pixel(self.viewport, self.scale).is_some();

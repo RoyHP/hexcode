@@ -687,11 +687,27 @@ impl Shape {
 /// of its pixels has its colour by how much of it there is, and covers
 /// half as much.)
 pub fn picture(shape: Shape, frame: usize, mirrored: bool) -> Vec<u8> {
+    painted(shape, frame, mirrored, |c| c)
+}
+
+/// The same once Christmas is over: a reindeer is one like any other then, with a dark
+/// nose and no harness.
+pub fn unharnessed(shape: Shape, frame: usize, mirrored: bool) -> Vec<u8> {
+    painted(shape, frame, mirrored, |c| match (shape, c) {
+        (Shape::Reindeer, 'N') => 'e',
+        (Shape::Reindeer, 'i') => 's',
+        (Shape::Reindeer, 'h' | 'y') => 'D',
+        (Shape::Reindeer, 'a') => 'F',
+        _ => c,
+    })
+}
+
+fn painted(shape: Shape, frame: usize, mirrored: bool, means: impl Fn(char) -> char) -> Vec<u8> {
     let art = shape.art();
     let rows = art.frames[frame % art.frames.len()];
     let mut rgba = Vec::with_capacity(art.width * art.height * 4);
     for row in rows {
-        let mut line: Vec<char> = row.chars().collect();
+        let mut line: Vec<char> = row.chars().map(&means).collect();
         if mirrored {
             line.reverse();
         }
@@ -2292,18 +2308,22 @@ pub struct Look {
 pub struct Stage {
     pub band: Option<Band>,
     pub dog_free: bool,
+    /// Whether Christmas is on still.
+    pub christmas: bool,
 }
 
 impl Stage {
     /// Whether one of a kind may come now, as far as anything but the
-    /// room for it goes: a chase only while the dog is awake, a snowball
-    /// only where a proper layer lies along the bottom, the fox only where
-    /// a storm's bank does.
+    /// room for it goes: a chase and the carol singers only until Christmas is
+    /// over, and a chase only while the dog is awake; a snowball only where a
+    /// proper layer lies along the bottom, the fox only where a storm's bank
+    /// does.
     pub fn free_for(&self, kind: Kind) -> bool {
         let snow = self
             .band
             .and_then(|band| Some((band.snow?, band.viewport.0)));
         match kind {
+            _ if Act::of(kind).of_christmas() && !self.christmas => false,
             Kind::Chase => self.dog_free,
             Kind::Snowball => snow.is_some_and(|(snow, _)| snow.lies),
             Kind::Fox => snow.is_some_and(|(snow, width)| snow.deep(width as f32)),
@@ -2800,6 +2820,7 @@ impl Runners {
         let stage = Stage {
             band: Some(*band),
             dog_free: true,
+            christmas: true,
         };
         if matches!(kind, Kind::Snowball | Kind::Fox) && !stage.free_for(kind) {
             return false;

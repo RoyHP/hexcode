@@ -185,7 +185,7 @@ yawns. It cheers when a session finishes, and it works alongside sessions
 that are working. If nobody touches the app for a few minutes (sooner late
 at night), it naps. It wakes when you come back or click it. Click it and it
 does something: it is pleased, hops, waves or dances; click it many times
-quickly and it gets dizzy. In the months it snows (November to January) it
+quickly and it gets dizzy. Until Christmas is over (from November to 6 January) it
 wears a red hat, unless the winter theme is off in the settings; and from 1 to 15 February it is dressed up for
 Valentine's (see [Valentine's](#valentines)).
 
@@ -2229,7 +2229,7 @@ typed (`dictation`, `dictation_language`, `dictation_key` and
 is to know are a list of their own (`dictation_words`), each the word
 alone or with how it is `said`. Each season has a row in the settings, under "Seasons": its name, and whether it is on. While it is that season, or the focus is on its row, the row also has the switches of its own (go along it with the right arrow, or Tab). For the winter there are three. "Winter theme" (`snow` in the file) turns on and off all of
 it: first of all the few pixel flakes that fall behind the
-windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
+windows in November, December and January. Christmas is part of that, and is over after 6 January: what flies across and what it lets go, the lights, the red hats, the elf, the gingerbread man and the carol singers come until then, and the snow, the plow, the snowman and the animals until the end of January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling
 faster, bigger near you and smaller far off, driven sideways by the wind in gusts (the first storm comes within the first hour). They never cover text, and they stop while the window is covered or minimized, and hang still while the Mac is in Low Power Mode, as do presents that float; what lies goes on lying (a
 storm that was on then is still on when the window is seen again). Some of it settles: a thin layer, a pixel or two deep, along the tops
@@ -2243,7 +2243,7 @@ second on it, a head, then coal for eyes and buttons, a carrot, two sticks for a
 quarters of the way through the storm. The storm's bank snows it in a little; once the plow has been by, it melts away
 within a minute, and there is none until the next storm (and where a tag or a button of the window is in its place, there
 is none at all). Ordinary snow builds none. Where the snowball has rolled through a storm's bank, the snow fills its track again in a
-few minutes. Once an hour or twice (about every forty-five minutes) in those months, while
+few minutes. Once an hour or twice (about every forty-five minutes) until Christmas is over, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it. A click on it is its own while it still has something to leave and there
 is room for that, and otherwise goes to what is under it. About one time in
@@ -2298,7 +2298,7 @@ comes out, or a cookie is eaten, that you have not had yet that winter, a small 
 last one a glint runs over them all. The card is as large as that part of the page, or half that in a small window. It goes to an empty place near, or over the text where there is none for it, and
 never over the gift or its name, the line being typed at, a question Claude is asking, what is open over a window, a
 button or another present; if there is no such place near, there is no card. It goes when the gift does (a cookie's three seconds
-after the cookie has landed on it), or if a question or the line you type at comes to be under it. A click on it opens the page. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
+after the cookie has landed on it), or if a question or the line you type at comes to be under it. A click on it opens the page. Until Christmas is over, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
 few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. After dark,
@@ -2306,7 +2306,7 @@ from five in the evening until seven in the morning by the Mac's clock, about on
 glides in without a sound, sits on a session's window for half a minute to a minute and glides off again. Along the
 bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 45 to 60 (about every fifty-two and a
 half), each at a chance time, and one hour in two a gingerbread man chased by the dog. The reindeer, red-nosed and in
-a red harness with gold bells, trots in, stops, looks up at the pet, blinks, flicks an ear and breathes out into the
+a red harness with gold bells (after 6 January it has neither), trots in, stops, looks up at the pet, blinks, flicks an ear and breathes out into the
 cold, and gallops off with the snow flying from its hooves. Every 30 to 90 minutes
 three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. In a snowstorm, once its bank lies deep along the bottom and before the plow clears it, a red fox often trots in (three storms in four, so about once an hour), stops to listen to the snow with its head cocked, leaps and dives into the bank nose first until only its hind legs and tail kick out of it, throwing snow up about it, comes out shaking it off and trots on; for that second or two its tail may reach up over the bottom edge of a window. In about half of the snowstorms, too, while the bank lies deep and before the plow clears it, a small snowball rolls across (so about once in an hour and a half; in a storm with a fox, after the fox), growing as it goes, and leaves a bare track behind it that fills again as the snow falls. None of
 them takes a click (a click goes to what is under it), but what flies across, while it has something to leave. All of these take turns, with one another, with what flies
@@ -2321,8 +2321,8 @@ to say in those months, about a line in five, and what it says of the weather it
 days leading up to Christmas what flies across comes more often: every thirty minutes on 21 December, every twenty on the
 22nd, every fifteen on the 23rd and every five on the 24th and the 25th, by the Mac's own calendar. On those last two it leaves
 something behind each time, unless three lie there unopened; on any other day it does about one time in two, unless you catch it: click it as it goes by
-and it lets one go there and then, one at the most each time it comes. While the app runs in those months with the winter theme on, its icon
-in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
+and it lets one go there and then, one at the most each time it comes. While the app runs until Christmas is over with the winter theme on, its icon
+in the Dock wears a red hat, and the plain icon is back after that, when the theme is switched off or the app quits. The other
 two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the
 strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. From 1 to 15 February there is a theme for
 Valentine's, with a row of its own (see [Valentine's](#valentines)). "Pet" turns the small pixel creature above the stack on and off, and

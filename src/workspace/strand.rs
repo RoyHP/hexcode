@@ -127,20 +127,20 @@ pub(super) fn taken(viewport: (u32, u32), p: &TileParams) -> Option<(snow::Patch
 }
 
 impl Workspace {
-    /// Whether the Dock icon is to wear its hat: it is the season for
-    /// snow, the snow is on and the hat is not turned off in the config
+    /// Whether the Dock icon is to wear its hat: Christmas is on, the snow
+    /// is on and the hat is not turned off in the config
     /// file, as the last frame found.
     pub fn dock_hat(&self) -> bool {
         self.strand.hat
     }
 
-    /// Note whether it is the season with the snow on, and have the
+    /// Note whether it is Christmas with the snow on, and have the
     /// lights' pictures and tiles while the strand is hung (none at all
     /// while it is not). Asks for no frame: the strand's own frames are
     /// asked for where it is drawn.
     pub(super) fn tend_lights(&mut self) {
         // (As this frame found it already: see `tend_season`.)
-        let (season, snow) = (self.season.winter(), self.options.config.snow);
+        let (season, snow) = (self.in_christmas(), self.options.config.snow);
         let config = &self.options.config;
         self.strand.hat = dock::worn(season, snow, config.dock_hat);
         if !lights::hung(season, snow && config.lights, self.strand.told) {
@@ -338,7 +338,7 @@ impl Workspace {
     /// line for diagnostics: or why it does not.
     pub(super) fn dock_hat_line(&self) -> String {
         let config = &self.options.config;
-        let why = match (self.in_winter(), config.snow, config.dock_hat) {
+        let why = match (self.in_christmas(), config.snow, config.dock_hat) {
             _ if self.strand.hat => return "dock hat: worn".to_owned(),
             (false, _, _) => "it is not the season",
             (_, false, _) => "Snow is off",
@@ -352,7 +352,7 @@ impl Workspace {
     /// or why there is none.
     pub(super) fn lights_line(&self) -> String {
         let config = &self.options.config;
-        let (season, snow) = (self.in_winter(), config.snow);
+        let (season, snow) = (self.in_christmas(), config.snow);
         if !lights::hung(season, snow && config.lights, self.strand.told) {
             let why = match self.strand.told {
                 Some(false) => "a test took them down",

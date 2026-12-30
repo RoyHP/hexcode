@@ -38,6 +38,71 @@ fn stage(band: Option<Band>) -> Stage {
     Stage {
         band,
         dog_free: true,
+        christmas: true,
+    }
+}
+
+#[test]
+fn once_christmas_is_over_neither_a_chase_nor_carol_singers_come() {
+    let start = Instant::now();
+    for kind in [Kind::Chase, Kind::Carols, Kind::Penguins, Kind::Reindeer] {
+        let (hour, at) = an_hour_with(kind);
+        for christmas in [true, false] {
+            let mut runners = Runners::new(SEED, true);
+            let mut turns = Turns::default();
+            let stage = Stage {
+                christmas,
+                ..stage(Some(BAND))
+            };
+            runners.tend_in_turn(start, wall(hour, at), None, &stage, &mut turns);
+            let comes = christmas || !Act::of(kind).of_christmas();
+            assert_eq!(runners.under_way(), comes.then_some(kind), "{kind:?}");
+            assert!(!turns.waits(Act::of(kind)));
+        }
+    }
+    // One that has fallen due before, and waits for its turn as it ends, does not
+    // set out after.
+    let (hour, at) = an_hour_with(Kind::Carols);
+    let after = |secs: f64| start + Duration::from_secs_f64(secs);
+    let mut runners = Runners::new(SEED, true);
+    let mut turns = Turns::default();
+    let mut plow = crate::turns::Facts::default();
+    plow.on[Act::Plow.index()] = true;
+    turns.tend(start, &plow);
+    runners.tend_in_turn(start, wall(hour, at), None, &stage(Some(BAND)), &mut turns);
+    assert!(turns.waits(Act::Carols));
+    let over = Stage {
+        christmas: false,
+        ..stage(Some(BAND))
+    };
+    for secs in 1..200 {
+        turns.tend(after(f64::from(secs)), &crate::turns::Facts::default());
+        let now = wall(hour, at + f64::from(secs));
+        runners.tend_in_turn(after(f64::from(secs)), now, None, &over, &mut turns);
+        assert_ne!(runners.under_way(), Some(Kind::Carols));
+    }
+}
+
+#[test]
+fn a_reindeer_has_no_red_about_it_once_christmas_is_over() {
+    let red = |rgba: &[u8]| {
+        let pixels = rgba.chunks(4);
+        let red = |p: &&[u8]| p[0] > 0x80 && p[0].saturating_sub(p[1]) > 0x70 && p[2] < 0x58;
+        let gold = |p: &&[u8]| p[..3] == [0xff, 0xc8, 0x3a];
+        pixels.filter(|p| red(p) || gold(p)).count()
+    };
+    for frame in 0..Shape::Reindeer.art().frames.len() {
+        for mirrored in [false, true] {
+            let dressed = picture(Shape::Reindeer, frame, mirrored);
+            let plain = unharnessed(Shape::Reindeer, frame, mirrored);
+            assert!(red(&dressed) > 3 && red(&plain) == 0, "{frame}");
+            // It is the same animal: no pixel more or less.
+            let shape = |rgba: &[u8]| rgba.chunks(4).map(|p| p[3]).collect::<Vec<_>>();
+            assert_eq!(shape(&dressed), shape(&plain));
+            // And nobody else is any different.
+            let dog = |f: fn(Shape, usize, bool) -> Vec<u8>| f(Shape::Fox, frame % 4, mirrored);
+            assert_eq!(dog(picture), dog(unharnessed));
+        }
     }
 }
 

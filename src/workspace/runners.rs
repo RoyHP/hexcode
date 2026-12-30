@@ -137,6 +137,7 @@ fn too_little(kind: Kind, band: &runners::Band) -> Option<&'static str> {
     let stage = runners::Stage {
         band: Some(*band),
         dog_free: true,
+        christmas: true,
     };
     match kind {
         Kind::Snowball if !stage.free_for(kind) => Some(NO_SNOW),
@@ -175,6 +176,8 @@ pub(super) struct Visitors {
     room: f32,
     track_lies: RefCell<Vec<TrackLies>>,
     dive: Option<(f32, runners::Dive)>,
+    /// Whether a reindeer comes with a red nose and in its harness.
+    harnessed: bool,
 }
 
 impl Visitors {
@@ -187,6 +190,7 @@ impl Visitors {
             room: 0.0,
             track_lies: RefCell::default(),
             dive: None,
+            harnessed: true,
         }
     }
 
@@ -420,7 +424,12 @@ impl Workspace {
         let stage = runners::Stage {
             band: wanted.then(|| self.runner_band()),
             dog_free: self.dog_free(),
+            christmas: self.in_christmas(),
         };
+        // (One that is here goes as it came.)
+        if !self.runners.runners.busy() {
+            self.runners.harnessed = stage.christmas;
+        }
         let turns = &mut self.turns.turns;
         let (next, cues) = self
             .runners
@@ -562,7 +571,10 @@ impl Workspace {
             let (sprite, pixels) = self
                 .scene
                 .create_pixels(&self.gpu, width as u32, height as u32);
-            let rgba = runners::picture(figure.shape, figure.frame, figure.mirrored);
+            let rgba = match self.runners.harnessed {
+                true => runners::picture(figure.shape, figure.frame, figure.mirrored),
+                false => runners::unharnessed(figure.shape, figure.frame, figure.mirrored),
+            };
             Scene::write_pixels(&self.gpu, &pixels, &rgba);
             self.runners.pictures.push(Picture {
                 of: Visitors::pictured(figure),

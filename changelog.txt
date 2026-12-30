@@ -4,6 +4,11 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.17.11 (2026-12-30)
+  - Changed, in the winter theme: Christmas is over after 6 January. The sleigh, the presents and cookies, the lights, the red hats, the elf, the gingerbread man and the carol singers come until then; the snow, the snowman and the animals stay until the end of the month.
+  - Changed: "Auto-compact" can be set to 1M as well, for a new session and in the options of one that is open.
+  - Changed: a right click copies nothing where two paths stand one under the other and it cannot be told whether they are one, in a few more cases; it says so.
+
 0.17.10 (2026-12-29)
   - New: a session that has finished, or asked something, while you did not have it open is marked unread in the stack: a white dot on the corner of its preview, and a white title. Open it and the mark is gone. It stays when the green has run out and when the app is started again, also for sessions on other Macs that finished meanwhile. Cmd+J goes to unread sessions first.
   - New: click a link in a terminal with the right button to copy it: a web address, a mail address or the path of a file, in sessions on other Macs too. A note by the pointer says what was copied, and pointing at a link says that this can be done.

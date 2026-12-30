@@ -408,10 +408,7 @@ pub fn find_written(
     mut read: impl FnMut(usize) -> Option<Row>,
 ) -> Option<Copying> {
     let (line, pointer) = whole_line(row, col, &mut read)?;
-    if let Some(address) = address_at(&line, pointer) {
-        return plain_text(&address).then_some(Copying::Text(address));
-    }
-    match path_at(&line, pointer)? {
+    match address_at(&line, pointer).or_else(|| path_at(&line, pointer))? {
         Copying::Text(path) => plain_text(&path).then_some(Copying::Text(path)),
         Copying::CutOff => Some(Copying::CutOff),
     }
@@ -562,17 +559,28 @@ fn join(
     }
     // One that begins as paths and addresses do, a word like any other under one that
     // fills its row, or a file's name that has its ending already.
-    let begins = second.starts_with(['/', '~']) || second.contains("://");
+    let begins = second.starts_with(['/', '~']) || second.starts_with("./");
+    let begins = begins || second.starts_with("../") || second.contains("://");
+    // (Or in the folder the first is in: two of a list.)
+    let folder = |path: &str| path.split_once('/').map(|(name, _)| name.to_owned());
+    let alike =
+        folder(&second).is_some_and(|name| !name.is_empty() && folder(&first) == Some(name));
     let plain = !second.contains(|c: char| "/.-_".contains(c) || c.is_ascii_digit());
-    if begins || plain || ended(&first) {
+    if begins || alike || plain || ended(&first) {
         return Join::Unsure;
     }
     Join::Broken
 }
 
-/// Whether a path ends as the name of a file does.
+/// Whether a path ends as the name of a file does, or with a place in one.
 fn ended(path: &str) -> bool {
-    let path = path.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let mut path = path.trim_end_matches(|c: char| !c.is_alphanumeric());
+    while let Some((before, place)) = path.rsplit_once(':')
+        && !place.is_empty()
+        && place.chars().all(|c| c.is_ascii_digit())
+    {
+        path = before;
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').is_some_and(|(_, ending)| {
         (1..=8).contains(&ending.len())
@@ -582,7 +590,7 @@ fn ended(path: &str) -> bool {
 }
 
 /// An address at a character of a line that is not one a link is made of.
-fn address_at(line: &[char], pointer: usize) -> Option<String> {
+fn address_at(line: &[char], pointer: usize) -> Option<Copying> {
     let run = |of: fn(char) -> bool| {
         let from = line[..pointer].iter().rposition(|c| !of(*c));
         let to = line[pointer..].iter().position(|c| !of(*c));
@@ -609,11 +617,16 @@ fn address_at(line: &[char], pointer: usize) -> Option<String> {
         (scheme > 1 && line[at - scheme].is_ascii_alphabetic()).then_some(at - scheme)
     });
     if let Some(begins) = scheme.filter(|begins| *begins <= pointer) {
+        let end = begins + trimmed_len(&line[begins..to]);
+        if pointer < end && cut(Some(end)) {
+            return Some(Copying::CutOff);
+        }
         let address = whole(begins, to)?;
-        return match after_scheme(&address, "file://") {
-            Some(_) => declared_path(&address),
-            None => Some(address),
+        let address = match after_scheme(&address, "file://") {
+            Some(_) => declared_path(&address)?,
+            None => address,
         };
+        return Some(Copying::Text(address));
     }
     // Of a machine: `localhost:8080/cart`, `10.0.0.7:3000`, `example.com:8080`.
     let begins = from
@@ -624,16 +637,18 @@ fn address_at(line: &[char], pointer: usize) -> Option<String> {
     if let Some(address) = whole(begins, to)
         && let Some((host, rest)) = address.split_once(':')
     {
-        const NAMES: [&str; 7] = [".com", ".org", ".net", ".io", ".dev", ".local", ".internal"];
+        const NAMES: [&str; 6] = [".com", ".org", ".net", ".io", ".dev", ".internal"];
         let port = rest.chars().take_while(char::is_ascii_digit).count();
         let path = rest[port..].starts_with('/');
         let known = host == "localhost"
             || host.parse::<std::net::Ipv4Addr>().is_ok()
-            || NAMES.iter().any(|name| host.ends_with(name)) && valid_authority(host);
+            || NAMES.iter().any(|name| host.ends_with(name)) && valid_authority(host)
+            // (`config.local:42` is a line of a file.)
+            || host.ends_with(".local") && port > 3 && valid_authority(host);
         let named = host.contains('.') && valid_authority(host);
         let end = path || port == rest.len();
         if (2..=5).contains(&port) && (known && end || named && path) {
-            return Some(address);
+            return Some(Copying::Text(address));
         }
     }
     // With a user: `git@example.com:shop/web.git`, `dana@example.com`. (A shell's
@@ -646,7 +661,8 @@ fn address_at(line: &[char], pointer: usize) -> Option<String> {
     let named = host.contains(|c: char| c.is_ascii_alphabetic())
         && (host.contains('.') || path.contains('/'));
     let mail = named && mail_address(&format!("{user}@{host}"));
-    (mail && (path.is_empty() == !rest.contains(':'))).then(|| address.to_owned())
+    let all = path.is_empty() == !rest.contains(':');
+    (mail && all).then(|| Copying::Text(address.to_owned()))
 }
 
 /// What has the look of a path at a character of a line, without the place in the
@@ -1947,6 +1963,8 @@ mod tests {
             ("<dana@example.com>", "example", "dana@example.com"),
             ("file:///work/a%20b.txt", "work", "/work/a b.txt"),
             ("up on example.com:8080", "80", "example.com:8080"),
+            ("up on studio.local:8080", "80", "studio.local:8080"),
+            ("in config.local:42", "42", "config.local"),
             (
                 "dana@studio:~/work/shop$ ls",
                 "shop",
@@ -2106,6 +2124,38 @@ mod tests {
         assert_eq!(under("and more"), Some(Copying::CutOff));
         assert_eq!(under(""), is(filled));
         assert_eq!(under("Line.tsx"), is(&format!("{filled}Line.tsx")));
+        // Nor two of a list that begin alike, or that begin as paths do, whatever the
+        // first ends with.
+        for (first, second) in [
+            ("src/checkout/CartTotal.tsx:120:14", "src/index.ts:3:1"),
+            (
+                "packages/storefront/src/roundings",
+                "packages/storefront/src/refunds",
+            ),
+            (
+                "./packages/storefront/roundings",
+                "./packages/storefront/refunds",
+            ),
+            (
+                "../storefront/packages/LICENSE",
+                "../storefront/packages/NOTICE",
+            ),
+        ] {
+            let lines = [first, second];
+            // (With a place after it, all of the first is there.)
+            let all = first.split_once(':').and_then(|(path, _)| is(path));
+            let all = all.or(Some(Copying::CutOff));
+            assert_eq!(copied(&lines, first.len(), 0, 6), all, "{first}");
+            let below = copied(&lines, first.len(), 1, 6);
+            assert_eq!(below, Some(Copying::CutOff), "{second}");
+        }
+        // An address of any kind that may go on is not copied either.
+        let far = "ssh://studio/work/storefront/checkout";
+        assert_eq!(
+            copied(&[far, "and more"], far.len(), 0, 8),
+            Some(Copying::CutOff)
+        );
+        assert_eq!(copied(&[far, ""], far.len(), 0, 8), is(far));
         // A line across the window is no word, and nor is a frame.
         for line in ["-".repeat(40), "_".repeat(40), "\u{2500}".repeat(40)] {
             let lines = [line.as_str(), "src/cart/total.rs:42", line.as_str()];

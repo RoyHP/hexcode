@@ -162,6 +162,8 @@ pub struct Calendar {
     /// 0 is Sunday.
     pub weekday: u32,
     pub hour: u32,
+    /// Whether Christmas is over, if it is the winter still.
+    pub after_christmas: bool,
 }
 
 impl Calendar {
@@ -177,6 +179,7 @@ impl Calendar {
             },
             weekday,
             hour,
+            after_christmas: false,
         }
     }
 
@@ -187,6 +190,7 @@ impl Calendar {
             month: told_month().unwrap_or(6),
             weekday: 3,
             hour: 10,
+            after_christmas: false,
         }
     }
 
@@ -205,6 +209,11 @@ impl Calendar {
 
     pub fn winter(&self) -> bool {
         Season::Winter.has((self.month, 1))
+    }
+
+    /// Whether it is Christmas as well, when it wears its hat.
+    pub fn christmas(&self) -> bool {
+        self.winter() && !self.after_christmas
     }
 
     fn friday(&self) -> bool {
@@ -1013,10 +1022,12 @@ impl Pet {
             return false;
         }
         let (room, skin) = (self.room, self.skin);
+        let over = !self.calendar.christmas();
         let mut lines: Vec<&str> = skin
             .sayings()
             .iter()
             .filter(|(occasion, line)| *occasion == when && room.fits(line))
+            .filter(|(_, line)| !(over && sayings::OF_CHRISTMAS.contains(line)))
             .map(|(_, line)| *line)
             .collect();
         if when == When::Winter && self.say_in_the_snow(&mut lines) {
@@ -1304,7 +1315,7 @@ impl Pet {
             skin: self.skin,
             frame,
             mirrored: self.left,
-            hat: self.calendar.winter() && !self.bare,
+            hat: self.calendar.christmas() && !self.bare,
             costume: self.costume,
             x: self.x,
             bubble,
@@ -1851,6 +1862,47 @@ mod tests {
             }
         }
         assert!(lines >= 70, "{lines}");
+    }
+
+    #[test]
+    fn once_christmas_is_over_it_has_no_hat_and_speaks_of_nothing_that_is_gone() {
+        for skin in [Skin::Pixel, Skin::Shepherd] {
+            let mut said = std::collections::BTreeSet::new();
+            for after_christmas in [false, true] {
+                let mut life = Life::new(9);
+                life.pet.set_skin(skin);
+                let calendar = Calendar {
+                    month: 1,
+                    after_christmas,
+                    ..Calendar::fixed()
+                };
+                life.pet.observe(World::default(), calendar);
+                assert_eq!(life.pet.look().hat, !after_christmas);
+                life.run(Duration::from_secs(1), Some(ROOM), |_, _| {});
+                for _ in 0..600 {
+                    for when in [When::Winter, When::Reindeer] {
+                        life.pet.said_at = None;
+                        assert!(life.pet.say(when, 1.0));
+                        let line = life.pet.recent.back().unwrap().to_string();
+                        if sayings::OF_CHRISTMAS.contains(&line.as_str()) {
+                            assert!(!after_christmas, "{line}");
+                            said.insert(line);
+                        }
+                    }
+                }
+            }
+            assert!(said.len() >= 2, "{said:?}");
+        }
+        // Each of them is a line there is.
+        let winter = [winter::PIXEL, winter::SHEPHERD].concat();
+        let all: Vec<&str> = [Skin::Pixel, Skin::Shepherd]
+            .iter()
+            .flat_map(|skin| skin.sayings().iter().map(|(_, line)| *line))
+            .chain(winter.iter().map(|(_, line)| *line))
+            .collect();
+        for line in sayings::OF_CHRISTMAS {
+            assert!(all.contains(line), "{line}");
+        }
     }
 
     #[test]

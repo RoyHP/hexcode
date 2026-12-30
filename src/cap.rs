@@ -1248,6 +1248,7 @@ mod tests {
                 tokens(500_000),
                 tokens(600_000),
                 tokens(800_000),
+                tokens(1_000_000),
             ]
         );
         // Among a session's arguments it is what follows the flag, the

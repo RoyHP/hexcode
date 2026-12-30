@@ -670,7 +670,7 @@ impl Workspace {
     /// what is on each now. Returns what they need next.
     pub(super) fn tend_cards(&mut self, now: Instant) -> santa::Next {
         let viewport = self.viewport;
-        let grounded = self.santa_grounded().is_some();
+        let grounded = !self.snowing() || self.presents_grounded().is_some();
         let state = &mut self.gift.unwrapping;
         // Over at once with the rest of the winter things, and where the window
         // is another.

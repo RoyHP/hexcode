@@ -356,10 +356,14 @@ impl Workspace {
     /// The day and the hour as the pet has them: this Mac's, or for a pet
     /// for tests always the same.
     pub(super) fn pet_calendar(&self) -> pet::Calendar {
-        if self.options.pet_seed.is_some() {
+        let calendar = if self.options.pet_seed.is_some() {
             pet::Calendar::fixed()
         } else {
             pet::Calendar::now()
+        };
+        pet::Calendar {
+            after_christmas: !self.in_christmas(),
+            ..calendar
         }
     }
 

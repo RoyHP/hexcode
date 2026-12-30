@@ -187,6 +187,12 @@ impl Act {
         Act::ALL.into_iter().find(|act| act.name() == name)
     }
 
+    /// Whether it is Christmas's, and comes no more once that is over (see
+    /// `season::Today::after_christmas`). The rest come all winter.
+    pub fn of_christmas(self) -> bool {
+        matches!(self, Act::Sleigh | Act::Elf | Act::Chase | Act::Carols)
+    }
+
     /// The act a visitor along the bottom is.
     pub fn of(kind: runners::Kind) -> Act {
         match kind {

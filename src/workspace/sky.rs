@@ -198,7 +198,7 @@ impl Workspace {
     /// Why the sleigh cannot fly now, if it cannot.
     pub(super) fn santa_grounded(&self) -> Option<santa::Grounded> {
         sleigh_grounded(
-            self.in_winter(),
+            self.in_christmas(),
             self.options.config.snow,
             santa::pixel(self.viewport, self.scale).is_some(),
             self.window_visible,

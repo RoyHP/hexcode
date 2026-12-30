@@ -23,7 +23,10 @@
 //! What the snow is doing is handed in by the window, worked out from the
 //! same clock the flakes and the drift go by, and costs a few sums a frame.
 
-use super::{Pet, Skin, sayings::When};
+use super::{
+    Pet, Skin,
+    sayings::{OF_CHRISTMAS, When},
+};
 use crate::snow::{self, Stage};
 
 /// What a winter line is about, and so when it may be said.
@@ -445,10 +448,12 @@ impl Pet {
 
     /// Its winter lines of the kinds asked for that fit its bubble.
     fn lines_of(&self, kinds: impl Fn(Outside) -> bool) -> Vec<&'static str> {
+        let over = !self.calendar.christmas();
         lines(self.skin)
             .iter()
             .filter(|&&(kind, line)| kinds(kind) && self.room.fits(line))
             .map(|(_, line)| *line)
+            .filter(|line| !(over && OF_CHRISTMAS.contains(line)))
             .collect()
     }
 
@@ -573,6 +578,7 @@ mod tests {
         month: 12,
         weekday: 3,
         hour: 10,
+        after_christmas: false,
     };
 
     /// An ordinary fall that has gone on for a good while, with an

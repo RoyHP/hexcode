@@ -131,8 +131,10 @@ impl Workspace {
         let pointer = (self.mouse_inside && !self.panel_open()).then(|| self.mouse.into());
         let pixel = perch::pixel(self.scale);
         let by_clock = self.options.sleigh_by_clock;
+        let christmas = self.in_christmas();
         let turns = &mut self.turns.turns;
         let perches = &mut self.perches;
+        perches.perching.keep_christmas(christmas);
         let next = perches
             .perching
             .tend(now, wall, grounded, by_clock, pointer, pixel, turns);

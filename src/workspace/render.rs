@@ -347,9 +347,9 @@ impl Workspace {
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
         if self.settings.is_some() && self.window_visible {
-            // (The looks wear the hat as the pet does: in the cold
-            // months, with the winter theme on.)
-            let hat = self.pet_calendar().winter() && self.options.config.snow;
+            // (The looks wear the hat as the pet does: until Christmas is
+            // over, with the winter theme on.)
+            let hat = self.pet_calendar().christmas() && self.options.config.snow;
             let costume = self.pet_costume();
             let come = self.season.has_come();
             if let Some(panel) = &mut self.settings {
