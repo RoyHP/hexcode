@@ -1787,6 +1787,9 @@ impl ApplicationHandler<UserEvent> for App {
             state.serve_windows(event_loop, adjutant.as_deref());
             // (The Edit menu's item is named for what it would do.)
             menu::dictating(state.workspace.dictating());
+            // (And the Dock icon's hat goes with Christmas, also while the window
+            // is covered and has no frame. Nothing is done if it is as it was.)
+            crate::dock::wear(state.workspace.dock_dress());
             // (The tune gives way to whatever else is heard, or listens.)
             if let Some(about) = &mut state.about {
                 about.tend(state.workspace.wants_quiet(), Instant::now());
