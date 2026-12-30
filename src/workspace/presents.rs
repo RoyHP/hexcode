@@ -1961,7 +1961,9 @@ pub(super) mod tests {
     impl Wintry {
         pub(in crate::workspace) fn new() -> Option<Wintry> {
             let winter = snow::tests::Winter::come();
-            let w = crate::workspace::dictating::tests::workspace()?;
+            let mut w = crate::workspace::dictating::tests::workspace()?;
+            // (A day before Christmas is over, whatever day it is.)
+            w.season.tell(Some((12, 10)));
             let view = Self::target(&w.gpu, w.viewport.0, w.viewport.1);
             let mut wintry = Wintry {
                 w,
