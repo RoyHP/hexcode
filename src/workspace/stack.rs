@@ -1707,6 +1707,8 @@ mod tests {
             return;
         };
         w.options.config.pet = false;
+        // (Whatever day it is: a season has frames of its own.)
+        w.season.keep(None);
         let count = |w: &mut Alone, ms: u64| {
             let end = Instant::now() + Duration::from_millis(ms);
             let (mut frames, mut due) = (0, Some(Instant::now()));
